@@ -6,14 +6,14 @@ from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import control, metadata
+from . import control, metadata, search
 from .auth import BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
 from .store import Store
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId"}
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "validation"} | search.MEMBERS
 
 
 @dataclass
@@ -75,6 +75,7 @@ def create_app() -> Flask:
 
     control.register(app, site)
     metadata.register(app, site)
+    search.register(app, site)
     return app
 
 

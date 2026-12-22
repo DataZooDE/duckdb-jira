@@ -1,0 +1,202 @@
+"""A parsed query as SQL over the issues.
+
+A site does not refuse a condition that it cannot resolve: the condition matches nothing, and a malformed number empties
+the whole result. Such problems are collected here, for strict mode and for /jql/parse.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from dataclasses import dataclass, field
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .auth import User
+from .fields import CLAUSES, Field
+from .jql_parse import Clause, Group, Query, Value
+from .textsearch import matching_ids
+
+ORDERED = ("<", "<=", ">", ">=")
+EQUAL = ("=", "!=", "in", "not in")
+ALLOWED = {  # besides IS [NOT] EMPTY
+    "text": ("~", "!~"), "adf": ("~", "!~"), "number": EQUAL + ORDERED, "date": EQUAL + ORDERED, "datetime": EQUAL + ORDERED,
+    "issue": EQUAL + ORDERED,
+}
+NOT_FOUND = "Issue does not exist or you do not have permission to see it."
+
+
+@dataclass
+class Problem:
+    message: str
+    usual: bool = False  # a value that may simply not exist: no reason for strict mode to refuse the query
+    empties_all: bool = False
+
+
+@dataclass
+class Compiled:
+    where: str
+    params: list[Any]
+    order: str
+    problems: list[Problem] = field(default_factory=list)
+
+
+class Compiler:
+    def __init__(self, store, user: User, source: str) -> None:
+        self.store, self.user, self.source = store, user, source
+        self.params: list[Any] = []
+        self.problems: list[Problem] = []
+
+    def compile(self, query: Query) -> Compiled:
+        where = self.node(query.where) if query.where else "true"
+        if any(p.empties_all for p in self.problems):
+            where, self.params = "false", []
+        return Compiled(where, self.params, self.order(query), self.problems)
+
+    # ---------------------------------------------------------------- conditions
+    def node(self, node: Clause | Group) -> str:
+        if isinstance(node, Group):
+            return "(" + f" {node.operator} ".join(self.node(c) for c in node.children) + ")"
+        if node.field.lower() == "text":
+            return self.text(node, ["summary", "description"])
+        f = CLAUSES.get(node.field.lower())
+        if f is None:
+            return self.nothing(f"Field '{node.field}' does not exist or you do not have permission to view it.")
+        if node.operator in ("is", "is not"):
+            if not node.values[0].empty:
+                return self.nothing(f"The operator '{node.operator}' is only supported with EMPTY.")
+            return self.empty(f) if node.operator == "is" else f"(NOT {self.empty(f)})"
+        if node.operator not in ALLOWED.get(f.kind, EQUAL):
+            return self.nothing(f"The operator '{node.operator}' is not supported by the '{node.field}' field.")
+        if f.kind in ("text", "adf"):
+            return self.text(node, [f.id])
+        if node.operator in ORDERED:
+            return self.ordered(f, node)
+        return self.equality(f, node)
+
+    def nothing(self, message: str, **more: bool) -> str:
+        self.problems.append(Problem(message, **more))
+        return "false"
+
+    def bind(self, value: Any) -> str:
+        self.params.append(value)
+        return "?"
+
+    @staticmethod
+    def empty(f: Field) -> str:
+        if f.id == "issuekey":
+            return "false"
+        if f.kind in ("labels", "names", "options", "sprints"):
+            return f'(len(coalesce("{f.id}", [])) = 0)'
+        return f'("{f.id}" IS NULL)'
+
+    def equality(self, f: Field, node: Clause) -> str:
+        negative = node.operator in ("!=", "not in")
+        parts = []
+        for value in node.values:
+            if value.empty or (f.id == "resolution" and value.text.lower() == "unresolved"):
+                parts.append(self.empty(f))
+                continue
+            for stored in self.resolve(f, node, value):
+                if f.kind == "labels":
+                    parts.append(f'list_contains(list_transform("{f.id}", lambda x: lower(x)), lower({self.bind(stored)}))')
+                elif f.kind in ("names", "options", "sprints"):
+                    parts.append(f'coalesce(list_contains("{f.id}", {self.bind(stored)}), false)')
+                else:
+                    parts.append(f'coalesce("{self.column(f)}" = {self.bind(stored)}, false)')
+        found = "(" + (" or ".join(parts) or "false") + ")"
+        return f"(NOT {self.empty(f)} and NOT {found})" if negative else found
+
+    def ordered(self, f: Field, node: Clause) -> str:
+        stored = self.resolve(f, node, node.values[0])
+        if not stored:
+            if f.kind == "issue":
+                self.problems[-1].usual = False  # a range from an issue that does not exist loses its rows
+            return "false"
+        return f'coalesce("{self.column(f)}" {node.operator} {self.bind(stored[0])}, false)'
+
+    @staticmethod
+    def column(f: Field) -> str:
+        return "id" if f.id == "issuekey" else f.id
+
+    def text(self, node: Clause, columns: list[str]) -> str:
+        ids = matching_ids(self.store, self.source, columns, node.values[0].text)
+        found = f"(id IN (SELECT unnest({self.bind(ids)}::BIGINT[])))"
+        return found if node.operator == "~" else f"(NOT {found})"
+
+    # ---------------------------------------------------------------- values
+    def resolve(self, f: Field, node: Clause, value: Value) -> list[Any]:
+        """The stored values that a JQL value stands for: none if it does not exist, several versions of one name."""
+        match f.kind:
+            case "number":
+                try:
+                    return [float(value.text)]
+                except ValueError:
+                    self.nothing(f"Value '{value.text}' for the '{node.field}' field is not a valid number.", empties_all=True)
+                    return []
+            case "date" | "datetime":
+                return self.moment(f, node, value)
+            case "user":
+                return [self.user.account_id] if value.function and value.text == "currentUser" else [value.text]
+            case "labels":
+                return [value.text]
+            case "issue":
+                row = self.store.issue(self.user, value.text)
+                return [row["id"]] if row else self.missing(NOT_FOUND)
+            case "option" | "options":
+                found = [f.option_id(o) for o in f.options if o.lower() == value.text.lower()]
+                return found or self.missing(f"The option '{value.text}' for field '{node.field}' does not exist.")
+            case "project":
+                rows = self.store.rows("SELECT id FROM project WHERE key = upper(?) OR lower(name) = lower(?) OR id::VARCHAR = ?",
+                                       [value.text] * 3)
+            case _:
+                table = {"fixVersions": "version", "versions": "version", "components": "component"}.get(
+                    f.id, "sprint" if f.kind == "sprints" else f.id)
+                rows = (self.store.rows(f"SELECT id FROM {table} WHERE lower(name) = lower(?)", [value.text])
+                        or self.store.rows(f"SELECT id FROM {table} WHERE id::VARCHAR = ?", [value.text]))
+        return [r["id"] for r in rows] or self.missing(
+            f"The value '{value.text}' does not exist for the field '{node.field}'.")
+
+    def missing(self, message: str) -> list[Any]:
+        self.nothing(message, usual=True)
+        return []
+
+    def moment(self, f: Field, node: Clause, value: Value) -> list[Any]:
+        zone = ZoneInfo(self.user.time_zone)
+        local = None
+        if value.function and value.text == "now":
+            local = dt.datetime.now(zone).replace(tzinfo=None)
+        elif m := re.fullmatch(r"-(\d+)([wdhm])", value.text):
+            unit = {"w": "weeks", "d": "days", "h": "hours", "m": "minutes"}[m.group(2)]
+            local = dt.datetime.now(zone).replace(tzinfo=None) - dt.timedelta(**{unit: int(m.group(1))})
+        for pattern in ("%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M", "%Y-%m-%d", "%Y/%m/%d"):
+            try:
+                local = local or dt.datetime.strptime(value.text, pattern)
+            except ValueError:
+                pass
+        if local is None:
+            self.nothing(f"Date value '{value.text}' for field '{node.field}' is invalid. Valid formats include: "
+                         "'yyyy/MM/dd HH:mm', 'yyyy-MM-dd HH:mm', 'yyyy/MM/dd', 'yyyy-MM-dd', or a period format e.g. "
+                         "'-5d', '4w 2d'.")
+            return []
+        if f.kind == "date":
+            return [local.date()]
+        if not 1900 < local.year < 9999:  # a conversion overflows at the edges of the calendar
+            return [local]
+        return [local.replace(tzinfo=zone).astimezone(dt.timezone.utc).replace(tzinfo=None)]
+
+    # ---------------------------------------------------------------- order
+    @staticmethod
+    def order(query: Query) -> str:
+        """Fields that cannot be sorted are ignored, as observed; without an order the newest issue comes first."""
+        terms = []
+        for name, descending in query.order:
+            f = CLAUSES.get(name.lower())
+            if f is None or f.kind in ("labels", "names", "options", "sprints", "json"):
+                continue
+            down = " DESC" if descending else ""
+            if name.lower() in ("key", "issuekey"):
+                terms += ["project" + down, "num" + down]
+            else:
+                terms.append(f'"{Compiler.column(f)}"{down} NULLS LAST')
+        return ", ".join(terms + ["id DESC"])
