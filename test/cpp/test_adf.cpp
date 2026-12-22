@@ -1,0 +1,193 @@
+#include <catch2/catch_test_macros.hpp>
+#include "jira_adf.hpp"
+#include "random_input.hpp"
+
+using namespace duckdb::jira;
+
+namespace {
+
+std::string Doc(const std::string &content) {
+	return R"({"type":"doc","version":1,"content":[)" + content + "]}";
+}
+
+std::string Text(const std::string &content) {
+	std::string out;
+	INFO(content);
+	REQUIRE(AdfToText(Doc(content), out));
+	return out;
+}
+
+std::string Para(const std::string &text) {
+	return R"({"type":"paragraph","content":[{"type":"text","text":")" + text + "\"}]}";
+}
+
+std::string Node(const std::string &type, const std::string &content) {
+	return R"({"type":")" + type + R"(","content":[)" + content + "]}";
+}
+
+std::string Adf(const std::string &text) {
+	std::string out;
+	REQUIRE(TextToAdf(text, out));
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("paragraphs, headings and line breaks", "[adf]") {
+	CHECK(Text("") == "");
+	CHECK(Text(Para("Pumpe läuft heiß 🔥")) == "Pumpe läuft heiß 🔥");
+	CHECK(Text(R"({"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Steps"}]},)" + Para("one")) ==
+	      "Steps\n\none");
+	CHECK(Text(Node("paragraph", R"({"type":"text","text":"a"},{"type":"hardBreak"},{"type":"text","text":"b"})")) ==
+	      "a\nb");
+	CHECK(Text(R"({"type":"paragraph"},)" + Para("b")) == "\n\nb");
+	CHECK(Text(Para("a") + R"(,{"type":"rule"},)" + Para("b")) == "a\n\n---\n\nb");
+}
+
+TEST_CASE("lists", "[adf]") {
+	auto nested = Node("bulletList", Node("listItem", Para("inner")));
+	CHECK(Text(Node("bulletList", Node("listItem", Para("a")) + "," + Node("listItem", Para("b") + "," + nested))) ==
+	      "- a\n- b\n  - inner");
+	CHECK(Text(R"({"type":"orderedList","attrs":{"order":9},"content":[)" + Node("listItem", Para("nine")) + "," +
+	           Node("listItem", Para("ten") + "," + Para("more")) + "]}") == "9. nine\n10. ten\n    more");
+	CHECK(
+	    Text(
+	        R"({"type":"taskList","content":[{"type":"taskItem","attrs":{"state":"DONE"},"content":[{"type":"text","text":"a"}]},)"
+	        R"({"type":"taskItem","attrs":{"state":"TODO"},"content":[{"type":"text","text":"b"}]}]})") ==
+	    "[x] a\n[ ] b");
+}
+
+TEST_CASE("tables, panels, quotes and code", "[adf]") {
+	auto row = [](const std::string &a, const std::string &b) {
+		return Node("tableRow", Node("tableHeader", Para(a)) + "," + Node("tableCell", Para(b)));
+	};
+	CHECK(Text(Node("table", row("Batch", "4711") + "," + row("Rate", "3 %"))) == "Batch\t4711\nRate\t3 %");
+	CHECK(Text(Node("panel", Para("careful"))) == "careful");
+	CHECK(Text(Node("blockquote", Para("a") + "," + Para("b"))) == "a\n\nb");
+	CHECK(
+	    Text(
+	        R"({"type":"codeBlock","attrs":{"language":"sql"},"content":[{"type":"text","text":"SELECT 1;\n  -- x"}]})") ==
+	    "SELECT 1;\n  -- x");
+	CHECK(Text(R"({"type":"expand","attrs":{"title":"Log"},"content":[)" + Para("line") + "]}") == "Log\n\nline");
+}
+
+TEST_CASE("inline nodes", "[adf]") {
+	auto inline_text = [](const std::string &node) {
+		return Text(Node("paragraph", node));
+	};
+	CHECK(inline_text(R"({"type":"mention","attrs":{"id":"5b10","text":"@Mara Lindqvist"}})") == "@Mara Lindqvist");
+	CHECK(inline_text(R"({"type":"mention","attrs":{"id":"5b10"}})") == "@5b10");
+	CHECK(inline_text(R"({"type":"emoji","attrs":{"shortName":":fire:","text":"🔥"}})") == "🔥");
+	CHECK(inline_text(R"({"type":"emoji","attrs":{"shortName":":partyparrot:"}})") == ":partyparrot:");
+	CHECK(inline_text(R"({"type":"date","attrs":{"timestamp":"1767571200000"}})") == "2026-01-05");
+	CHECK(inline_text(R"({"type":"date","attrs":{"timestamp":"soon"}})") == "soon");
+	CHECK(inline_text(R"({"type":"status","attrs":{"text":"BLOCKED","color":"red"}})") == "BLOCKED");
+	CHECK(inline_text(R"({"type":"inlineCard","attrs":{"url":"https://example.com/a"}})") == "https://example.com/a");
+	CHECK(Text(R"({"type":"mediaSingle","content":[{"type":"media","attrs":{"id":"x","alt":"photo.jpg"}}]})") ==
+	      "photo.jpg");
+}
+
+TEST_CASE("a link shows its address when its text does not", "[adf]") {
+	auto link = [](const std::string &text) {
+		return Node("paragraph",
+		            R"({"type":"text","text":")" + text +
+		                R"(","marks":[{"type":"strong"},{"type":"link","attrs":{"href":"https://example.com/a"}}]})");
+	};
+	CHECK(Text(link("manual")) == "manual (https://example.com/a)");
+	CHECK(Text(link("https://example.com/a")) == "https://example.com/a");
+}
+
+TEST_CASE("unknown nodes give the text inside them", "[adf]") {
+	CHECK(Text(Node("somethingNew", Para("a") + "," + Para("b"))) == "a\n\nb");
+	CHECK(Text(R"({"type":"somethingNew"})") == "");
+	CHECK(Text(Para("a") + R"(,{"type":"extension"},)" + Para("b")) == "a\n\nb");
+}
+
+TEST_CASE("values that are no document", "[adf]") {
+	std::string out;
+	CHECK((AdfToText(R"("plain \"old\" text")", out) && out == "plain \"old\" text"));
+	for (auto bad : {"", "{", "null", "[]", "5", R"({"type":"paragraph"})", R"({"content":[]})"}) {
+		INFO(bad);
+		CHECK_FALSE(AdfToText(bad, out));
+	}
+}
+
+TEST_CASE("absurd nesting is refused, not a crash", "[adf]") {
+	std::string open, close, out;
+	for (int i = 0; i < 200000; i++) {
+		open += R"({"type":"blockquote","content":[)";
+		close += "]}";
+	}
+	CHECK_FALSE(AdfToText(Doc(open + close), out));
+	open = close = "";
+	for (int i = 0; i < 50; i++) {
+		open += R"({"type":"blockquote","content":[)";
+		close += "]}";
+	}
+	CHECK((AdfToText(Doc(open + Para("deep") + close), out) && out == "deep"));
+}
+
+TEST_CASE("plain text becomes a document", "[adf]") {
+	CHECK(Adf("") == R"({"version":1,"type":"doc","content":[]})");
+	CHECK(
+	    Adf("a \"b\" \\ {c}") ==
+	    R"({"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a \"b\" \\ {c}"}]}]})");
+	CHECK(
+	    Adf("a\r\nb\n\nc") ==
+	    R"({"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardBreak"},)"
+	    R"({"type":"text","text":"b"}]},{"type":"paragraph","content":[{"type":"text","text":"c"}]}]})");
+	CHECK(Adf(std::string("a\0\x07\tb", 5)) ==
+	      R"({"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a\tb"}]}]})");
+	std::string out;
+	CHECK_FALSE(TextToAdf("\xC3", out));
+}
+
+TEST_CASE("text written and read back is the same", "[adf][property]") {
+	Rng rng;
+	INFO("seed " << FuzzSeed());
+	for (int i = 0; i < FuzzRounds(5000); i++) {
+		auto text =
+		    rng.Text({"a", " ", "\n", "\n\n", "- ", "1. ", "ü", "😀", "\"", "\\", "\t", "{", "}", "*bold*"}, 15);
+		std::string back;
+		REQUIRE(AdfToText(Adf(text), back));
+		REQUIRE(back == text);
+	}
+}
+
+TEST_CASE("any JSON is read without a crash", "[adf][property]") {
+	Rng rng;
+	INFO("seed " << FuzzSeed());
+	const std::vector<std::string> pieces {"{",
+	                                       "}",
+	                                       "[",
+	                                       "]",
+	                                       ",",
+	                                       R"("type":"text")",
+	                                       R"("type":"paragraph")",
+	                                       R"("type":"tableRow")",
+	                                       R"("type":"listItem")",
+	                                       R"("content":)",
+	                                       R"("content":[)",
+	                                       R"("text":"x")",
+	                                       R"("text":5)",
+	                                       R"("attrs":{"text":1})",
+	                                       R"("marks":[5,{}])",
+	                                       "null",
+	                                       "1"};
+	for (int i = 0; i < FuzzRounds(20000); i++) {
+		std::string out;
+		AdfToText(Doc(rng.Text(pieces, 12)), out);
+	}
+	const std::vector<std::string> nodes {R"({"type":"tableRow","content":[null,5,"x"]})",
+	                                      R"({"type":"orderedList","content":{}})",
+	                                      R"({"type":"orderedList","attrs":{"order":"x"},"content":[{}]})",
+	                                      R"({"type":7})",
+	                                      "7",
+	                                      R"({"type":"text"})",
+	                                      R"({"type":"date"})",
+	                                      R"({"type":"taskItem","attrs":[]})"};
+	for (auto &n : nodes) {
+		std::string out;
+		CHECK(AdfToText(Doc(n), out));
+	}
+}
