@@ -1,5 +1,7 @@
 #include "jira_error.hpp"
 
+#include <algorithm>
+
 #include "jira_error_json.hpp"
 #include "jira_utf8.hpp"
 
@@ -110,6 +112,14 @@ std::string DescribeError(const JiraError &error, const FieldLabels &labels) {
 		out += (out.empty() ? "" : " ") + m;
 	}
 	for (auto &f : error.fields) {
+		const bool said = std::any_of(error.messages.begin(), error.messages.end(), [&](const std::string &m) {
+			return m == f.second ||
+			       (m.size() > f.second.size() + 2 &&
+			        m.compare(m.size() - f.second.size() - 2, std::string::npos, ": " + f.second) == 0);
+		});
+		if (said) {
+			continue;
+		}
 		auto label = labels.find(f.first);
 		const auto name = label == labels.end() ? f.first : label->second + " (" + f.first + ")";
 		out += (out.empty() ? "" : " ") + name + ": " + f.second;

@@ -20,6 +20,13 @@ TEST_CASE("messages and field errors become one line", "[error]") {
 	      "Story Points (customfield_10016): Operation value must be a number");
 }
 
+TEST_CASE("a message that Jira gives twice is shown once", "[error]") {
+	auto e = ParseError(
+	    400,
+	    R"({"errorMessages":["Summary: Summary is required."],"errors":{"summary":"Summary is required.","x":"y"}})");
+	CHECK(DescribeError(e) == "Summary: Summary is required. x: y");
+}
+
 TEST_CASE("other shapes of errors", "[error]") {
 	CHECK(DescribeError(ParseError(401, R"({"code":401,"message":"Unauthorized"})")) == "Unauthorized");
 	CHECK(DescribeError(ParseError(401, R"({"error":"invalid_grant","error_description":"Token expired"})")) ==

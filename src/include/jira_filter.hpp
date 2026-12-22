@@ -14,7 +14,7 @@ namespace jira {
 
 enum class Pushed {
 	REFUSED,  //!< not sent: DuckDB filters alone
-	SUPERSET, //!< sent; Jira may return more, so DuckDB checks again. May be dropped, e.g. after a 400
+	SUPERSET, //!< sent; Jira may return more, so DuckDB checks again. May be left out at any time
 	EXACT     //!< sent; DuckDB does not check again. Nothing is exact until a contract test proves it on a real site
 };
 
