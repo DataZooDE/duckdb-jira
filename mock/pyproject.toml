@@ -1,0 +1,27 @@
+[project]
+name = "mock-jira"
+version = "0.1.0"
+description = "Wire-compatible Jira Cloud REST API mock for duckdb-jira tests"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=1.5.4",
+    "flask>=3.1.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=8.3.0",
+    "pytest-xdist>=3.6.0",
+]
+
+[project.scripts]
+mock-jira = "mock_jira.__main__:main"
+
+[tool.pytest.ini_options]
+pythonpath = [".", "contract"]
+testpaths = ["tests"]
+markers = [
+    "mock_only: needs the mock's control endpoints, or must not be tried on a real site",
+    "assumption(id): the API assumption (J-x, docs/assumptions.md) this behaviour encodes",
+]
