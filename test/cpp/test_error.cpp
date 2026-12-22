@@ -1,0 +1,75 @@
+#include <catch2/catch_test_macros.hpp>
+#include "jira_error.hpp"
+#include "random_input.hpp"
+
+using namespace duckdb::jira;
+
+TEST_CASE("messages and field errors become one line", "[error]") {
+	auto e =
+	    ParseError(400, R"({"errorMessages":["The value 'Nope' does not exist for the field 'status'."],"errors":{}})");
+	CHECK(e.kind == ErrorKind::BAD_REQUEST);
+	CHECK(FormatError(e, "POST", "/rest/api/3/search/jql") ==
+	      "Jira 400 on POST /rest/api/3/search/jql: The value 'Nope' does not exist for the field 'status'.");
+	e = ParseError(
+	    400, R"({"errorMessages":["First.","Second."],"errors":{"summary":"You must specify a summary of the issue.",)"
+	         R"("customfield_10016":"Operation value must be a number"}})");
+	REQUIRE(e.fields.size() == 2);
+	CHECK(e.fields[0].first == "summary");
+	CHECK(DescribeError(e, {{"customfield_10016", "Story Points"}}) ==
+	      "First. Second. summary: You must specify a summary of the issue. "
+	      "Story Points (customfield_10016): Operation value must be a number");
+}
+
+TEST_CASE("other shapes of errors", "[error]") {
+	CHECK(DescribeError(ParseError(401, R"({"code":401,"message":"Unauthorized"})")) == "Unauthorized");
+	CHECK(DescribeError(ParseError(401, R"({"error":"invalid_grant","error_description":"Token expired"})")) ==
+	      "invalid_grant: Token expired");
+	CHECK(DescribeError(ParseError(500, "")) == "HTTP 500 with an empty body");
+	CHECK(DescribeError(ParseError(500, "{}")) == "HTTP 500 without a message");
+	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[],"errors":{}})")) == "HTTP 400 without a message");
+	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[5,null],"errors":{"a":{"b":1}}})")) ==
+	      "HTTP 400 without a message");
+	CHECK(DescribeError(ParseError(401, "Client must be authenticated to access this resource.")) ==
+	      "Client must be authenticated to access this resource.");
+	auto html = ParseError(200, "\n <!DOCTYPE html><html><title>Log in</title>");
+	CHECK(html.kind == ErrorKind::NOT_JSON);
+	CHECK(DescribeError(html) == "expected JSON, got HTML (a wrong site address, a login page or a proxy?)");
+}
+
+TEST_CASE("the status decides the kind", "[error]") {
+	auto kind = [](int status) {
+		return ParseError(status, "{}").kind;
+	};
+	CHECK(kind(400) == ErrorKind::BAD_REQUEST);
+	CHECK(kind(401) == ErrorKind::AUTH);
+	CHECK(kind(403) == ErrorKind::FORBIDDEN);
+	CHECK(kind(404) == ErrorKind::NOT_FOUND);
+	CHECK(kind(410) == ErrorKind::GONE);
+	CHECK(kind(429) == ErrorKind::RATE_LIMITED);
+	CHECK(kind(500) == ErrorKind::SERVER);
+	CHECK(kind(502) == ErrorKind::TRANSIENT);
+	CHECK(kind(503) == ErrorKind::TRANSIENT);
+	CHECK(kind(504) == ErrorKind::TRANSIENT);
+	CHECK(kind(418) == ErrorKind::OTHER);
+}
+
+TEST_CASE("a long or multi-line body is cut to one readable line", "[error]") {
+	std::string body;
+	for (int i = 0; i < 400; i++) {
+		body += "ü";
+	}
+	auto text = DescribeError(ParseError(500, body));
+	CHECK(text.size() == 303);
+	CHECK(text.substr(298) == "ü...");
+	CHECK(DescribeError(ParseError(500, "a\r\n\tb\x01")) == "a b");
+}
+
+TEST_CASE("any body gives a text", "[error][property]") {
+	Rng rng;
+	INFO("seed " << FuzzSeed());
+	for (int i = 0; i < FuzzRounds(5000); i++) {
+		auto body = rng.Text(
+		    {"{", "}", R"("errors")", R"("errorMessages")", ":", "[", "]", R"("x")", ",", "\n", "\xFF", "<", " "}, 12);
+		REQUIRE_FALSE(DescribeError(ParseError(rng.Int(100, 599), body)).empty());
+	}
+}
