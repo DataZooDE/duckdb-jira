@@ -1,0 +1,162 @@
+"""Records as Jira's JSON. Times are shown in the zone of the user who asks."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .fields import BY_ID, FIELDS, Field
+
+CATEGORIES = {"new": (2, "To Do"), "indeterminate": (4, "In Progress"), "done": (3, "Done")}
+
+
+class Renderer:
+    """Looks each referenced record up once, so that a page of issues needs few queries."""
+
+    def __init__(self, store, time_zone: str, base: str) -> None:
+        self.store, self.zone, self.base = store, ZoneInfo(time_zone), base.rstrip("/") + "/rest/api/3"
+        self.known: dict[tuple[str, Any], Any] = {}
+
+    def lookup(self, table: str, id_: Any, column: str = "id") -> dict[str, Any] | None:
+        if id_ is None:
+            return None
+        if (table, id_) not in self.known:
+            self.known[table, id_] = self.store.one(f"SELECT * FROM {table} WHERE {column} = ?", [id_])
+        return self.known[table, id_]
+
+    def time(self, value: dt.datetime | None) -> str | None:
+        if value is None:
+            return None
+        local = value.replace(tzinfo=dt.timezone.utc).astimezone(self.zone)
+        return local.strftime("%Y-%m-%dT%H:%M:%S.") + f"{local.microsecond // 1000:03d}" + local.strftime("%z")
+
+    def person(self, account_id: str | None) -> dict[str, Any] | None:
+        p = self.lookup("person", account_id, "account_id")
+        if p is None:
+            return None
+        out = {"self": f"{self.base}/user?accountId={account_id}", "accountId": account_id, "accountType": "atlassian",
+               "displayName": p["display_name"], "active": p["active"], "timeZone": p["time_zone"]}
+        return out | ({"emailAddress": p["email"]} if p["email"] else {})
+
+    def project(self, id_: int) -> dict[str, Any]:
+        p = self.lookup("project", id_)
+        return {"self": f"{self.base}/project/{id_}", "id": str(id_), "key": p["key"], "name": p["name"],
+                "projectTypeKey": "software", "simplified": False, "style": "classic"}
+
+    def named(self, table: str, id_: int | None) -> dict[str, Any] | None:
+        """status, priority, resolution, issuetype, version, component."""
+        r = self.lookup(table, id_)
+        if r is None:
+            return None
+        out: dict[str, Any] = {"self": f"{self.base}/{table}/{id_}", "id": str(id_), "name": r["name"]}
+        if table == "status":
+            number, name = CATEGORIES[r["category"]]
+            out["statusCategory"] = {"id": number, "key": r["category"], "name": name}
+        elif table == "issuetype":
+            out |= {"subtask": r["subtask"], "hierarchyLevel": r["level"]}
+        elif table == "version":
+            out |= {"archived": r["archived"], "released": r["released"], "projectId": r["project_id"]}
+            out |= {name: r[column].isoformat() for name, column in (("startDate", "start_date"), ("releaseDate", "release_date"))
+                    if r[column]}
+            out |= {"description": r["description"]} if r["description"] else {}
+        elif table == "component":
+            out |= {"description": r["description"]} if r["description"] else {}
+            out |= {"lead": self.person(r["lead"])} if r["lead"] else {}
+        return out
+
+    def sprint(self, id_: int) -> dict[str, Any]:
+        s = self.lookup("sprint", id_)
+        out = {"id": id_, "name": s["name"], "state": s["state"], "boardId": s["board_id"], "goal": s["goal"] or ""}
+        for name, column in (("startDate", "start_date"), ("endDate", "end_date"), ("completeDate", "complete_date")):
+            if s[column]:
+                out[name] = s[column].strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return out
+
+    # ---------------------------------------------------------------- issues
+    def value(self, field: Field, row: dict[str, Any]) -> Any:
+        if field.kind == "json":
+            return self.children(field.id, row["id"])
+        raw = row[field.id]
+        if raw is None:
+            return None
+        match field.kind:
+            case "adf":
+                return json.loads(raw)
+            case "date":
+                return raw.isoformat()
+            case "datetime":
+                return self.time(raw)
+            case "user":
+                return self.person(raw)
+            case "name":
+                return self.named(field.id, raw)
+            case "project":
+                return self.project(raw)
+            case "names":
+                return [self.named("component" if field.id == "components" else "version", v) for v in raw]
+            case "option":
+                return self.option(field, raw)
+            case "options":
+                return [self.option(field, v) for v in raw] or None
+            case "sprints":
+                return [self.sprint(v) for v in raw] or None
+            case "issue":
+                parent = self.lookup("issue", raw)
+                return {"id": str(raw), "key": parent["key"], "self": f"{self.base}/issue/{raw}",
+                        "fields": {"summary": parent["summary"], "issuetype": self.named("issuetype", parent["issuetype"])}}
+            case _:
+                return raw
+
+    def option(self, field: Field, id_: str) -> dict[str, str]:
+        return {"self": f"{self.base}/customFieldOption/{id_}", "value": field.options[int(id_) - field.number * 10], "id": id_}
+
+    def issue(self, row: dict[str, Any], wanted: list[str] | None = None) -> dict[str, Any]:
+        """wanted: field ids; None for all of them."""
+        fields = {f.id: self.value(f, row) for f in FIELDS if f.id != "issuekey" and (wanted is None or f.id in wanted)}
+        if fields.get("parent", 0) is None:
+            del fields["parent"]  # J-16: an issue without a parent has no such member
+        return {"expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields", "id": str(row["id"]),
+                "self": f"{self.base}/issue/{row['id']}", "key": row["key"], "fields": fields}
+
+    def children(self, what: str, issue_id: int) -> dict[str, Any]:
+        """The first page inside an issue: 20 worklogs, all comments."""
+        rows = self.store.rows(f"SELECT * FROM {what} WHERE issue_id = ? ORDER BY id", [issue_id])
+        limit = 20 if what == "worklog" else len(rows)
+        return {what + "s": [getattr(self, what)(r) for r in rows[:limit]], "maxResults": limit, "total": len(rows), "startAt": 0}
+
+    def comment(self, row: dict[str, Any]) -> dict[str, Any]:
+        author = self.person(row["author"])
+        return {"self": f"{self.base}/issue/{row['issue_id']}/comment/{row['id']}", "id": str(row["id"]), "author": author,
+                "body": json.loads(row["body"]), "updateAuthor": author, "created": self.time(row["created"]),
+                "updated": self.time(row["updated"]), "jsdPublic": True}
+
+    def worklog(self, row: dict[str, Any]) -> dict[str, Any]:
+        author = self.person(row["author"])
+        minutes = row["seconds"] // 60
+        spent = " ".join(p for p in (f"{minutes // 60}h" if minutes >= 60 else "", f"{minutes % 60}m" if minutes % 60 else "") if p)
+        out = {"self": f"{self.base}/issue/{row['issue_id']}/worklog/{row['id']}", "id": str(row["id"]),
+               "issueId": str(row["issue_id"]), "author": author, "updateAuthor": author, "created": self.time(row["created"]),
+               "updated": self.time(row["updated"]), "started": self.time(row["started"]), "timeSpent": spent or "0m",
+               "timeSpentSeconds": row["seconds"]}
+        return out | ({"comment": json.loads(row["comment"])} if row["comment"] else {})
+
+
+def wanted_fields(names: list[str]) -> list[str]:
+    """fields= of a request as field ids: *all, *navigable, -excluded, clause names are not accepted."""
+    names = [n.strip() for item in names for n in item.split(",") if n.strip()]
+    plus = [n for n in names if not n.startswith("-")]
+    every = [f.id for f in FIELDS if f.id != "issuekey"]
+    chosen = set(plus)
+    if "*all" in plus or not plus:
+        chosen |= set(every)
+    if "*navigable" in plus:
+        chosen |= set(every) - {"comment", "worklog"}
+    minus = {n[1:] for n in names if n.startswith("-")}
+    return [f for f in every if f in chosen - minus]
+
+
+def unknown_fields(names: list[str]) -> list[str]:
+    names = [n.strip().lstrip("-") for item in names for n in item.split(",") if n.strip()]
+    return [n for n in names if n not in BY_ID and n not in ("*all", "*navigable", "id", "key")]

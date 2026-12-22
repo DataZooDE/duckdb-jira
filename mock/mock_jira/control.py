@@ -1,0 +1,55 @@
+"""What a test can set up and look at: /__mock."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from flask import Flask, Response, jsonify, request
+
+from .errors import error
+
+
+@dataclass
+class Control:
+    max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
+    log: list[dict[str, Any]] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def record(self, user: str) -> dict[str, Any]:
+        entry = {
+            "ts": time.time(), "method": request.method, "path": request.path, "args": request.args.to_dict(),
+            "body": request.get_json(silent=True), "user": user, "conn": f"{request.remote_addr}:{request.environ.get('REMOTE_PORT')}",
+            "user_agent": request.headers.get("User-Agent"),
+        }
+        with self.lock:
+            self.log.append(entry)
+        return entry
+
+
+def register(app: Flask, site) -> None:
+    @app.post("/__mock/reset")
+    def reset() -> Response:
+        site.control = Control()
+        site.store.reset()
+        return jsonify({"ok": True})
+
+    @app.post("/__mock/config")
+    def config() -> Response:
+        body = request.get_json()
+        for name, value in body.items():
+            if name == "index_lag":
+                site.store.index_lag = float(value)
+            elif name == "max_page":
+                site.control.max_page = int(value)
+            else:
+                return error(400, f"unknown setting '{name}'")
+        return jsonify({"ok": True})
+
+    @app.route("/__mock/requests", methods=["GET", "DELETE"])
+    def requests() -> Response:
+        if request.method == "DELETE":
+            site.control.log.clear()
+        return jsonify(site.control.log)

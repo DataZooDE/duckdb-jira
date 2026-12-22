@@ -1,0 +1,108 @@
+"""Everything that describes the site: the user, fields, projects, versions, components, people, boards, sprints."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from flask import Flask, Response, g, jsonify, request
+
+from .errors import ApiError
+from .fields import FIELDS
+
+API = "/rest/api/3"
+AGILE = "/rest/agile/1.0"
+
+
+def page(values: list[Any], default: int = 50) -> dict[str, Any]:
+    """The startAt/maxResults pages of every endpoint but the search."""
+    start = max(0, request.args.get("startAt", 0, int))
+    size = min(max(1, request.args.get("maxResults", default, int)), 100)
+    return {"maxResults": size, "startAt": start, "total": len(values), "isLast": start + size >= len(values),
+            "values": values[start:start + size]}
+
+
+def register(app: Flask, site) -> None:
+    store = site.store
+
+    def project_of(key: str) -> dict[str, Any]:
+        found = next((p for p in projects() if key in (p["key"], str(p["id"]))), None)
+        if found is None:
+            raise ApiError(404, f"No project could be found with key '{key}'.")
+        return found
+
+    def projects() -> list[dict[str, Any]]:
+        return [p for p in store.rows("SELECT * FROM project ORDER BY key") if p["key"] not in g.user.hidden_projects]
+
+    @app.get(f"{API}/myself")
+    def myself() -> Response:
+        g.needs_login()
+        return jsonify(g.render.person(g.user.account_id) | {"locale": "en_US"})
+
+    @app.get(f"{API}/serverInfo")
+    def server_info() -> Response:
+        return jsonify({"baseUrl": request.host_url.rstrip("/"), "deploymentType": "Cloud", "version": "1001.0.0-SNAPSHOT",
+                        "versionNumbers": [1001, 0, 0], "serverTitle": "Mock Jira"})
+
+    @app.get(f"{API}/field")
+    def fields() -> Response:
+        return jsonify([f.describe() for f in FIELDS])
+
+    @app.get(f"{API}/<any(status, priority, resolution, issuetype):table>")
+    def names(table: str) -> Response:
+        return jsonify([g.render.named(table, r["id"]) for r in store.rows(f"SELECT id FROM {table} ORDER BY id")])
+
+    @app.get(f"{API}/project/search")
+    def project_search() -> Response:
+        return jsonify(page([g.render.project(p["id"]) for p in projects()]))
+
+    @app.get(f"{API}/project/<key>")
+    def project(key: str) -> Response:
+        p = project_of(key)
+        types = [g.render.named("issuetype", t["id"]) for t in store.rows("SELECT id FROM issuetype ORDER BY id")]
+        return jsonify(g.render.project(p["id"]) | {"lead": g.render.person(p["lead"]), "issueTypes": types})
+
+    def of_project(table: str, key: str) -> list[dict[str, Any]]:
+        rows = store.rows(f"SELECT id FROM {table} WHERE project_id = ? ORDER BY id", [project_of(key)["id"]])
+        return [g.render.named(table, r["id"]) for r in rows]
+
+    @app.get(f"{API}/project/<key>/versions")
+    def versions(key: str) -> Response:
+        return jsonify(of_project("version", key))
+
+    @app.get(f"{API}/project/<key>/version")
+    def version_page(key: str) -> Response:
+        return jsonify(page(of_project("version", key)))
+
+    @app.get(f"{API}/project/<key>/components")
+    def components(key: str) -> Response:
+        return jsonify(of_project("component", key))
+
+    @app.get(f"{API}/users/search")
+    def users() -> Response:
+        g.needs_login()
+        people = [g.render.person(p["account_id"]) for p in store.rows("SELECT account_id FROM person ORDER BY account_id")]
+        return jsonify(page(people)["values"])
+
+    @app.get(f"{AGILE}/board")
+    def boards() -> Response:
+        only = request.args.get("projectKeyOrId")
+        ids = [project_of(only)["id"]] if only else [p["id"] for p in projects()]
+        rows = [b for b in store.rows("SELECT * FROM board ORDER BY id") if b["project_id"] in ids]
+        return jsonify(page([_board(b) for b in rows]))
+
+    def _board(b: dict[str, Any]) -> dict[str, Any]:
+        p = g.render.project(b["project_id"])
+        return {"id": b["id"], "self": f"{request.host_url}rest/agile/1.0/board/{b['id']}", "name": b["name"], "type": b["type"],
+                "location": {"projectId": int(p["id"]), "projectKey": p["key"], "projectName": p["name"],
+                             "displayName": f"{p['name']} ({p['key']})"}, "isPrivate": False}
+
+    @app.get(f"{AGILE}/board/<int:board_id>/sprint")
+    def sprints(board_id: int) -> Response:
+        board = store.one("SELECT * FROM board WHERE id = ?", [board_id])
+        if board is None or board["project_id"] not in [p["id"] for p in projects()]:
+            raise ApiError(404, "Requested board cannot be viewed because it either does not exist or you do not have permission to view it.")
+        if board["type"] != "scrum":
+            raise ApiError(400, "The board does not support sprints")
+        rows = store.rows("SELECT id FROM sprint WHERE board_id = ? ORDER BY id", [board_id])
+        values = [{("originBoardId" if k == "boardId" else k): v for k, v in g.render.sprint(r["id"]).items()} for r in rows]
+        return jsonify(page(values))

@@ -24,6 +24,7 @@ ALLOWED = [
     ("GET", f"{API}/search/jql", {"jql": 'project = "DUCK" AND (key = "DUCK-1")'}, None),
     ("POST", f"{API}/search/jql", {}, {"jql": 'project = "DUCK" AND (key = "DUCK-1")'}),
     ("POST", f"{API}/search/jql", {}, {"jql": 'project = "DUCK" AND (a = ")\\"" OR (b = 1)) ORDER BY id'}),
+    ("POST", f"{API}/jql/parse", {"validation": "strict"}, {"queries": ["nonsense = 1"]}),
     ("POST", f"{API}/issue", {}, create()),
     ("POST", f"{API}/issue", {}, create(assignee=None)),
     ("POST", f"{API}/issue/bulk", {}, {"issueUpdates": [create(), create()]}),

@@ -1,0 +1,82 @@
+"""The Flask app: who asks, what is logged, what strict mode refuses; the endpoints are in their own modules."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from flask import Flask, Response, g, jsonify, request
+
+from . import control, metadata
+from .auth import BadBearer, Logins
+from .control import Control
+from .errors import ApiError, error
+from .render import Renderer
+from .store import Store
+
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId"}
+
+
+@dataclass
+class Site:
+    store: Store = field(default_factory=Store)
+    logins: Logins = field(default_factory=Logins)
+    control: Control = field(default_factory=Control)
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+    app.json.sort_keys = False
+    app.json.ensure_ascii = False
+    site = Site()
+
+    @app.before_request
+    def before() -> Response | None:
+        g.entry = None
+        if request.path.startswith("/__mock"):
+            return None
+        g.strict = request.headers.get("X-Mock-Strict", "true").lower() != "false"
+        g.login_failed = False
+        try:
+            g.user, g.login_failed = site.logins.user(request.headers.get("Authorization"))
+        except BadBearer:
+            g.entry = site.control.record("")
+            return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
+        g.entry = site.control.record(g.user.name)
+        g.needs_login = needs_login
+        g.render = Renderer(site.store, g.user.time_zone, request.host_url)
+        unknown = sorted(set(request.args) - PARAMETERS)
+        if g.strict and unknown:
+            return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")
+        return None
+
+    def needs_login() -> None:
+        if not g.user.name:
+            raise Unauthenticated
+
+    @app.after_request
+    def after(response: Response) -> Response:
+        if g.entry is not None:
+            g.entry["status"] = response.status_code
+            if g.get("login_failed"):
+                response.headers["X-Seraph-LoginReason"] = "AUTHENTICATED_FAILED"
+        return response
+
+    @app.errorhandler(ApiError)
+    def api_error(e: ApiError) -> Response:
+        return e.response()
+
+    @app.errorhandler(Unauthenticated)
+    def unauthenticated(_: Unauthenticated) -> Response:
+        return Response("Client must be authenticated to access this resource.", 401, content_type="application/json;charset=UTF-8")
+
+    @app.errorhandler(404)
+    def not_found(_) -> Response:
+        return error(404, f"no such endpoint: {request.path}")
+
+    control.register(app, site)
+    metadata.register(app, site)
+    return app
+
+
+class Unauthenticated(Exception):
+    pass

@@ -1,0 +1,107 @@
+"""The site's records in DuckDB. Times are UTC. Search reads a copy of the issues that can lag behind the writes."""
+
+from __future__ import annotations
+
+import datetime as dt
+import threading
+import time
+from typing import Any
+
+import duckdb
+
+from . import seed
+from .auth import User
+from .fields import SQL_TYPES, STORED
+
+TABLES = {
+    "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR",
+    "person": "account_id VARCHAR, display_name VARCHAR, email VARCHAR, active BOOLEAN, time_zone VARCHAR",
+    "issuetype": "id BIGINT, name VARCHAR, subtask BOOLEAN, level INTEGER",
+    "status": "id BIGINT, name VARCHAR, category VARCHAR",
+    "priority": "id BIGINT, name VARCHAR",
+    "resolution": "id BIGINT, name VARCHAR",
+    "version": "id BIGINT, project_id BIGINT, name VARCHAR, released BOOLEAN, archived BOOLEAN, start_date DATE, "
+               "release_date DATE, description VARCHAR",
+    "component": "id BIGINT, project_id BIGINT, name VARCHAR, description VARCHAR, lead VARCHAR",
+    "board": "id BIGINT, project_id BIGINT, name VARCHAR, type VARCHAR",
+    "sprint": "id BIGINT, board_id BIGINT, name VARCHAR, state VARCHAR, start_date TIMESTAMP, end_date TIMESTAMP, "
+              "complete_date TIMESTAMP, goal VARCHAR",
+    "issue": "id BIGINT, key VARCHAR, num BIGINT, restricted BOOLEAN, "
+             + ", ".join(f'"{f.id}" {SQL_TYPES[f.kind]}' for f in STORED),
+    "comment": "id BIGINT, issue_id BIGINT, author VARCHAR, body VARCHAR, created TIMESTAMP, updated TIMESTAMP",
+    "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
+               "created TIMESTAMP, updated TIMESTAMP",
+    "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
+}
+
+
+class Store:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.con = duckdb.connect(config={"allocator_background_threads": True})
+        for table, columns in TABLES.items():
+            self.con.execute(f"CREATE TABLE {table} ({columns})")
+        self.con.execute("CREATE TABLE searchable AS FROM issue")
+        seed.load(self)
+        for table in TABLES:
+            self.con.execute(f"CREATE TABLE seed_{table} AS FROM {table}")
+        self.reset()
+
+    def reset(self) -> None:
+        """Back to the seed, in milliseconds."""
+        with self.lock:
+            for table in TABLES:
+                self.con.execute(f"CREATE OR REPLACE TABLE {table} AS FROM seed_{table}")
+            self.con.execute("CREATE OR REPLACE TABLE searchable AS FROM issue")
+            self.index_lag = 0.0
+            self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
+
+    def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self.lock:
+            cursor = self.con.execute(sql, list(params))
+            names = [d[0] for d in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    def one(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        return next(iter(self.rows(sql, params)), None)
+
+    def insert(self, table: str, **values: Any) -> int:
+        """Inserts a row with the next id and returns the id."""
+        with self.lock:
+            if "id" not in values and table != "person":
+                values["id"] = self.con.execute(f"SELECT coalesce(max(id), 10000) + 1 FROM {table}").fetchone()[0]
+            columns = ", ".join(f'"{c}"' for c in values)
+            self.con.execute(f"INSERT INTO {table} ({columns}) VALUES ({', '.join('?' * len(values))})", list(values.values()))
+            return values.get("id", 0)
+
+    # ---------------------------------------------------------------- issues
+    @staticmethod
+    def visible(user: User) -> str:
+        """SQL condition on issue: what the user may browse."""
+        hidden = ", ".join(f"'{key}'" for key in sorted(user.hidden_projects)) or "''"
+        return (f"project NOT IN (SELECT id FROM project WHERE key IN ({hidden}))"
+                + ("" if user.sees_restricted else " AND NOT restricted"))
+
+    def issue(self, user: User, id_or_key: str) -> dict[str, Any] | None:
+        return self.one(f"SELECT * FROM issue WHERE (id::VARCHAR = ? OR key = upper(?)) AND {self.visible(user)}",
+                        [id_or_key, id_or_key])
+
+    def touched(self, issue_id: int) -> None:
+        """An issue was written: search sees it now, or after the lag."""
+        with self.lock:
+            self.pending[issue_id] = time.monotonic() + self.index_lag
+            self.catch_up()
+
+    def catch_up(self) -> None:
+        with self.lock:
+            due = [i for i, at in self.pending.items() if at <= time.monotonic()]
+            for issue_id in due:
+                del self.pending[issue_id]
+                self.con.execute("DELETE FROM searchable WHERE id = ?", [issue_id])
+                self.con.execute("INSERT INTO searchable FROM issue WHERE id = ?", [issue_id])
+
+
+def now() -> dt.datetime:
+    """UTC with milliseconds, as Jira stores it."""
+    t = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    return t.replace(microsecond=t.microsecond // 1000 * 1000)

@@ -1,0 +1,48 @@
+"""Who is asking: Basic with an API token, Bearer, or nobody. A wrong API token is nobody too, as on a real site."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class User:
+    name: str  # login, empty for the anonymous user
+    account_id: str = ""
+    time_zone: str = "UTC"
+    hidden_projects: frozenset[str] = frozenset({"DEV", "SUP", "HR"})
+    sees_restricted: bool = False
+
+
+ANONYMOUS = User("")
+ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True)
+AGENT = User("agent@example.com", "712020:a0000002", "America/New_York", frozenset({"HR"}))
+
+
+class BadBearer(Exception):
+    pass
+
+
+@dataclass
+class Logins:
+    tokens: dict[str, str] = field(default_factory=lambda: {ADMIN.name: "mock-token", AGENT.name: "agent-token"})
+    bearer: dict[str, User] = field(default_factory=lambda: {"mock-oauth-token": ADMIN})
+
+    def user(self, header: str | None) -> tuple[User, bool]:
+        """The user, and whether a login was tried and failed."""
+        scheme, _, credential = (header or "").partition(" ")
+        if scheme.lower() == "bearer":
+            if credential not in self.bearer:
+                raise BadBearer
+            return self.bearer[credential], False
+        if scheme.lower() != "basic":
+            return ANONYMOUS, False
+        try:
+            name, _, token = base64.b64decode(credential, validate=True).decode().partition(":")
+        except (binascii.Error, UnicodeDecodeError):
+            return ANONYMOUS, True
+        if self.tokens.get(name) != token:
+            return ANONYMOUS, True
+        return next(u for u in (ADMIN, AGENT) if u.name == name), False

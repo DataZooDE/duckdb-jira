@@ -52,6 +52,8 @@ class Guard:
                 return m.group(1) == self.project
         if path in ("/rest/api/3/search/jql", "/rest/api/3/search", "/rest/api/3/search/approximate-count"):
             return self._scoped(str((params if method == "GET" else body).get("jql", "")))
+        if (method, path) == ("POST", "/rest/api/3/jql/parse"):  # reads no issues
+            return True
         if method == "POST" and path in ("/rest/api/3/issue/bulkfetch", "/rest/api/3/changelog/bulkfetch"):
             return set(body.get("issueIdsOrKeys", [])) <= self.issues
         if method == "POST" and path == "/rest/api/3/issue":
