@@ -5,7 +5,7 @@ CMAKE_PREFIX_PATH ?= $(firstword $(wildcard ../vcpkg/packages/catch2_x64-linux v
 CONFIGURE = cmake -S . -G Ninja -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
 
 .PHONY: test unit_test sanitize fuzz mock_test check_scripts format
-test: check_scripts unit_test mock_test
+test: check_scripts unit_test mock_test mock_contract
 
 unit_test:
 	$(CONFIGURE) -B build/unit
@@ -32,3 +32,10 @@ check_scripts:
 
 format:
 	clang-format -i src/include/*.hpp src/pure/*.cpp test/cpp/*.[ch]pp
+
+# The API assumptions (docs/assumptions.md) as executable tests: against the mock, and against the real site of .env.
+.PHONY: mock_contract cloud_contract
+mock_contract:
+	cd mock && uv run --locked pytest contract -q -rs --target=mock
+cloud_contract:
+	cd mock && uv run --locked pytest contract -q -rs --target=cloud

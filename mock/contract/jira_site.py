@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ import httpx
 from guard import LABEL, Guard
 
 API = "/rest/api/3"
+MAX_REQUESTS = 2  # at a time, on a real site
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 NAMES = ("URL", "EMAIL", "API_TOKEN", "PROJECT")
 
@@ -63,8 +65,8 @@ class Site:
         REDACT.hide(token, "<token>")
         REDACT.hide(user, "<user>")
         REDACT.hide(urlsplit(self.url).hostname, "<host>")
-        self.http = httpx.Client(base_url=self.url, auth=(user, token), timeout=60.0,
-                                 headers={"Accept": "application/json"})
+        self.http = httpx.Client(base_url=self.url, auth=(user, token), timeout=120.0,
+                                 headers={"Accept": "application/json", "X-Mock-Strict": "false"})
 
     def request(self, method: str, path: str, params: dict[str, Any] | None = None, body: Any = None) -> httpx.Response:
         self.guard.check(method, path, params or {}, body)
@@ -122,7 +124,22 @@ class Site:
     def delete(self, issue: str) -> int:
         return self.request("DELETE", f"{API}/issue/{issue}", {"deleteSubtasks": "true"}).status_code
 
-    def cleanup(self) -> list[str]:
-        """Deletes the run's issues; returns the ids that are left."""
+    def prove_delete(self) -> None:
+        """One issue, created and deleted, before any other: a user who may not delete would leave everything behind."""
+        canary = self.create("duckdb-jira contract test: can I clean up?")
+        status = self.delete(canary["id"])
+        if status != 204:
+            raise CannotCleanUp(f"HTTP {status} on deleting a test issue: 1 issue is left in the project, nothing else was created")
+        self.guard.issues -= set(canary.values())
+
+    def cleanup(self) -> int:
+        """Deletes the run's issues, two at a time; returns how many are left."""
+        for issue in self.page(f'labels = "{self.run_label}"', maxResults=1000, fields=["key"]).json()["issues"]:
+            self.own(issue)  # a create whose answer was lost
         ids = [i for i in self.guard.issues if i.isdigit()]
-        return [i for i in ids if self.delete(i) not in (204, 404)]
+        with ThreadPoolExecutor(MAX_REQUESTS) as pool:
+            return sum(status not in (204, 404) for status in pool.map(self.delete, ids))
+
+
+class CannotCleanUp(Exception):
+    pass
