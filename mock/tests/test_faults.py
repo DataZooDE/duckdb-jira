@@ -1,0 +1,103 @@
+"""Search lag and injected faults."""
+
+import time
+
+import httpx
+import pytest
+
+from conftest import API
+
+
+def new(summary):
+    return {"fields": {"project": {"key": "SUP"}, "issuetype": {"name": "Task"}, "summary": summary}}
+
+
+@pytest.mark.assumption("J-19")
+def test_search_lags_behind_writes_unless_issues_are_reconciled(client, mock, search):
+    mock.post("/config", json={"index_lag": 0.4})
+    made = client.post(f"{API}/issue", json=new("Brandneu")).json()
+    client.put(f"{API}/issue/SUP-2", json={"fields": {"labels": ["fresh"]}})
+    gone = client.get(f"{API}/issue/SUP-5").json()["id"]
+    client.delete(f"{API}/issue/SUP-5")
+    assert client.get(f"{API}/issue/{made['key']}").status_code == 200  # reading by id does not lag
+    assert made["key"] not in search("project = SUP") and "SUP-5" in search("project = SUP")
+    assert search("labels = fresh") == []
+    sup2 = client.get(f"{API}/issue/SUP-2").json()["id"]
+    now = search("project = SUP", reconcileIssues=[int(made["id"]), int(gone)])
+    assert made["key"] in now and "SUP-5" not in now
+    assert search("labels = fresh", reconcileIssues=[int(sup2)]) == ["SUP-2"]
+    time.sleep(0.45)
+    assert made["key"] in search("project = SUP") and "SUP-5" not in search("project = SUP")
+    assert search("labels = fresh") == ["SUP-2"]
+
+
+@pytest.mark.assumption("J-17")
+def test_at_most_50_issues_are_reconciled(client):
+    r = client.post(f"{API}/search/jql", json={"jql": "project = SUP", "reconcileIssues": list(range(51))})
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["The max number of issues to reconcile is 50."])
+
+
+@pytest.mark.assumption("J-26")
+def test_429_with_the_headers_of_a_rate_limit(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/myself", "status": 429, "times": 2}])
+    answers = [client.get(f"{API}/myself") for _ in range(3)]
+    assert [r.status_code for r in answers] == [429, 429, 200]
+    h = answers[0].headers
+    assert (h["Retry-After"], h["RateLimit-Reason"], h["X-RateLimit-Remaining"]) == ("1", "jira-burst-based", "0")
+    assert h["X-RateLimit-Reset"].endswith("Z")
+    assert answers[2].headers["X-RateLimit-Limit"] == "25" and "Retry-After" not in answers[2].headers
+
+
+def test_server_errors_match_method_and_path_and_can_wait(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/issue", "method": "POST", "status": 503, "skip": 1,
+                                "headers": {"Retry-After": "2"}}])
+    assert client.get(f"{API}/issue/SUP-1").status_code == 200
+    assert client.post(f"{API}/issue", json=new("a")).status_code == 201
+    r = client.post(f"{API}/issue", json=new("b"))
+    assert (r.status_code, r.headers["Retry-After"]) == (503, "2")
+    assert client.post(f"{API}/issue", json=new("c")).json()["key"] == "SUP-42"  # b was not created
+
+
+def test_dropped_connections_before_and_after_the_write(client, mock, search):
+    for fault, exists in (({"drop": "before"}, False), ({"drop": "after"}, True)):
+        mock.post("/faults", json=[{"path": f"{API}/issue", "method": "POST", **fault}])
+        summary = "dropped" + fault["drop"]
+        with pytest.raises(httpx.TransportError):
+            client.post(f"{API}/issue", json=new(summary))
+        assert bool(search(f'summary ~ "{summary}"')) == exists
+
+
+def test_a_cut_off_body(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/search/jql", "cut": 40}])
+    r = client.post(f"{API}/search/jql", json={"jql": "project = SUP"})
+    assert r.status_code == 200 and len(r.content) == 40  # complete HTTP, broken JSON
+    with pytest.raises(ValueError):
+        r.json()
+
+
+def test_a_page_of_html(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/myself", "status": 200, "html": "<html>Log in</html>"}])
+    r = client.get(f"{API}/myself")
+    assert r.headers["Content-Type"].startswith("text/html") and r.text == "<html>Log in</html>"
+
+
+def test_broken_paging(client, mock):
+    body = {"jql": "project = SUP", "maxResults": 10}
+    mock.post("/faults", json=[{"path": f"{API}/search/jql", "set": {"nextPageToken": None}}])
+    r = client.post(f"{API}/search/jql", json=body).json()
+    assert r["isLast"] is False and "nextPageToken" not in r
+    token = client.post(f"{API}/search/jql", json=body).json()["nextPageToken"]
+    mock.post("/faults", json=[{"path": f"{API}/search/jql", "set": {"nextPageToken": token}}])
+    assert client.post(f"{API}/search/jql", json=body | {"nextPageToken": token}).json()["nextPageToken"] == token
+
+
+def test_delay_and_unknown_faults(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/myself", "delay_ms": 200}])
+    start = time.monotonic()
+    assert client.get(f"{API}/myself").status_code == 200
+    assert time.monotonic() - start >= 0.2
+    r = mock.post("/faults", json=[{"path": "/", "statsu": 500}])
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["unknown member of a fault: 'statsu'"])
+    mock.post("/faults", json=[{"path": "/", "status": 500, "times": 99}])
+    mock.post("/reset")
+    assert client.get(f"{API}/myself").status_code == 200

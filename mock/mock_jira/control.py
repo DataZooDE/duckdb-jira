@@ -10,12 +10,14 @@ from typing import Any
 from flask import Flask, Response, jsonify, request
 
 from .errors import error
+from .faults import Faults
 
 
 @dataclass
 class Control:
     max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
     log: list[dict[str, Any]] = field(default_factory=list)
+    faults: Faults = field(default_factory=Faults)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def record(self, user: str) -> dict[str, Any]:
@@ -46,6 +48,12 @@ def register(app: Flask, site) -> None:
                 site.control.max_page = int(value)
             else:
                 return error(400, f"unknown setting '{name}'")
+        return jsonify({"ok": True})
+
+    @app.post("/__mock/faults")
+    def faults() -> Response:
+        """Replaces the faults that are still waiting."""
+        site.control.faults = Faults(request.get_json())
         return jsonify({"ok": True})
 
     @app.route("/__mock/requests", methods=["GET", "DELETE"])

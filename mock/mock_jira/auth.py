@@ -14,10 +14,11 @@ class User:
     time_zone: str = "UTC"
     hidden_projects: frozenset[str] = frozenset({"DEV", "SUP", "HR"})
     sees_restricted: bool = False
+    may_delete: bool = False
 
 
 ANONYMOUS = User("")
-ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True)
+ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True, True)
 AGENT = User("agent@example.com", "712020:a0000002", "America/New_York", frozenset({"HR"}))
 
 

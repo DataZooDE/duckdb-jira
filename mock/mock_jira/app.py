@@ -6,14 +6,14 @@ from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import control, metadata, search
+from . import control, issues, metadata, search
 from .auth import BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
 from .store import Store
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "validation"} | search.MEMBERS
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "validation", "notifyUsers", "deleteSubtasks"} | search.MEMBERS
 
 
 @dataclass
@@ -31,7 +31,7 @@ def create_app() -> Flask:
 
     @app.before_request
     def before() -> Response | None:
-        g.entry = None
+        g.entry = g.fault = None
         if request.path.startswith("/__mock"):
             return None
         g.strict = request.headers.get("X-Mock-Strict", "true").lower() != "false"
@@ -43,6 +43,9 @@ def create_app() -> Flask:
             return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
         g.entry = site.control.record(g.user.name)
         g.needs_login = needs_login
+        g.fault = site.control.faults.take(request.method, request.path)
+        if g.fault and (instead := g.fault.instead()) is not None:
+            return instead
         g.render = Renderer(site.store, g.user.time_zone, request.host_url)
         unknown = sorted(set(request.args) - PARAMETERS)
         if g.strict and unknown:
@@ -59,6 +62,10 @@ def create_app() -> Flask:
             g.entry["status"] = response.status_code
             if g.get("login_failed"):
                 response.headers["X-Seraph-LoginReason"] = "AUTHENTICATED_FAILED"
+            response.headers.setdefault("X-RateLimit-Limit", "25")
+            response.headers.setdefault("X-RateLimit-Remaining", "24")
+        if g.fault:
+            return g.fault.change(response)
         return response
 
     @app.errorhandler(ApiError)
@@ -76,6 +83,7 @@ def create_app() -> Flask:
     control.register(app, site)
     metadata.register(app, site)
     search.register(app, site)
+    issues.register(app, site)
     return app
 
 

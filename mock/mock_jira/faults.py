@@ -1,0 +1,82 @@
+"""Faults that a test orders: {"path": prefix, "method", "times": 1, "skip": 0} and one of
+
+status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
+arrive), set (members of the JSON answer to replace; null removes one), delay_ms.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import threading
+import time
+from typing import Any
+
+from flask import Response
+
+from .errors import ApiError, error
+
+MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms"}
+
+
+class Fault:
+    def __init__(self, spec: dict[str, Any]) -> None:
+        self.spec = spec
+
+    def instead(self) -> Response | None:
+        """The answer if the request is not to be carried out."""
+        time.sleep(self.spec.get("delay_ms", 0) / 1000)
+        if self.spec.get("drop") == "before":
+            return _dropped()
+        if "html" in self.spec:
+            return Response(self.spec["html"], self.spec.get("status", 200), mimetype="text/html")
+        if "status" not in self.spec:
+            return None
+        response = error(self.spec["status"], self.spec.get("message", "Mock fault"))
+        if self.spec["status"] == 429:
+            reset = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)
+            response.headers.update({"Retry-After": "1", "RateLimit-Reason": "jira-burst-based", "X-RateLimit-Limit": "25",
+                                     "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset.strftime("%Y-%m-%dT%H:%M:%SZ")})
+        response.headers.update(self.spec.get("headers", {}))
+        return response
+
+    def change(self, response: Response) -> Response:
+        if self.spec.get("drop") == "after":
+            return _dropped()
+        if "cut" in self.spec:
+            response.set_data(response.get_data()[:self.spec["cut"]])
+        if "set" in self.spec and response.is_json:
+            body = response.get_json() | self.spec["set"]
+            response.set_data(json.dumps({k: v for k, v in body.items() if v is not None}))
+        return response
+
+
+class Faults:
+    def __init__(self, specs: list[dict[str, Any]] | None = None) -> None:
+        self.waiting = [{"times": 1, "skip": 0} | s for s in specs or []]
+        self.lock = threading.Lock()
+        for name in (n for s in self.waiting for n in s if n not in MEMBERS):
+            raise ApiError(400, f"unknown member of a fault: '{name}'")
+
+    def take(self, method: str, path: str) -> Fault | None:
+        """The first fault that fits; it is used up after `times` requests."""
+        with self.lock:
+            for f in self.waiting:
+                if f["times"] <= 0 or not path.startswith(f["path"]) or f.get("method", method) != method:
+                    continue
+                if f["skip"] > 0:
+                    f["skip"] -= 1
+                    continue
+                f["times"] -= 1
+                return Fault(f)
+        return None
+
+
+def _dropped() -> Response:
+    """Headers that promise a body, then the connection closes (see server.py)."""
+    def stream():
+        yield b'{"'
+        raise ConnectionAbortedError("mock fault: connection dropped")
+    response = Response(stream(), mimetype="application/json")
+    response.headers["Content-Length"] = "4096"
+    return response

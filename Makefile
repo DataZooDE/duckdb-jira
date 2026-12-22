@@ -24,7 +24,7 @@ fuzz:
 	JIRA_FUZZ_SEED=random JIRA_FUZZ_ROUNDS=20 build/sanitize/jira_unit_tests "[property]"
 
 mock_test:
-	cd mock && uv run --locked pytest -q
+	cd mock && uv run --locked pytest -q -n 4
 
 check_scripts:
 	scripts/test_no_credentials.sh

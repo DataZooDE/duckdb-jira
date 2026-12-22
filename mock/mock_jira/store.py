@@ -82,9 +82,14 @@ class Store:
         return (f"project NOT IN (SELECT id FROM project WHERE key IN ({hidden}))"
                 + ("" if user.sees_restricted else " AND NOT restricted"))
 
+    def issues(self, user: User, ids_or_keys: list[str]) -> list[dict[str, Any]]:
+        """The ones that exist and that the user may browse, by id."""
+        wanted = [i.upper() for i in ids_or_keys]
+        return self.rows(f"SELECT * FROM issue WHERE (id::VARCHAR IN (SELECT unnest($1::VARCHAR[])) OR "
+                         f"key IN (SELECT unnest($1::VARCHAR[]))) AND {self.visible(user)} ORDER BY id", [wanted])
+
     def issue(self, user: User, id_or_key: str) -> dict[str, Any] | None:
-        return self.one(f"SELECT * FROM issue WHERE (id::VARCHAR = ? OR key = upper(?)) AND {self.visible(user)}",
-                        [id_or_key, id_or_key])
+        return next(iter(self.issues(user, [id_or_key])), None)
 
     def touched(self, issue_id: int) -> None:
         """An issue was written: search sees it now, or after the lag."""
