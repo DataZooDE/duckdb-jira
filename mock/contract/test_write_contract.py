@@ -1,4 +1,4 @@
-"""J-14, J-15, J-18, J-19, J-21 .. J-25: writes, how soon they are seen, and records read by id."""
+"""J-14, J-15, J-18, J-19, J-21 .. J-25, J-31: writes, how soon they are seen, and records read by id."""
 
 from __future__ import annotations
 
@@ -106,6 +106,7 @@ def test_a_field_that_cannot_be_set_hides_other_errors(writable, issues):
 
 
 @pytest.mark.assumption("J-14")
+@pytest.mark.assumption("J-31")
 def test_fields(site, issues):
     fields = {f["id"]: f for f in site.get(f"{API}/field").json()}
     assert "schema" not in fields["parent"] and "schema" not in fields["issuekey"]

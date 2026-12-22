@@ -116,7 +116,7 @@ class Renderer:
         """wanted: field ids; None for all of them."""
         fields = {f.id: self.value(f, row) for f in FIELDS if f.id != "issuekey" and (wanted is None or f.id in wanted)}
         if fields.get("parent", 0) is None:
-            del fields["parent"]  # J-16: an issue without a parent has no such member
+            del fields["parent"]  # J-31: an issue without a parent has no such member
         return {"expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields", "id": str(row["id"]),
                 "self": f"{self.base}/issue/{row['id']}", "key": row["key"], "fields": fields}
 

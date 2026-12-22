@@ -1,4 +1,4 @@
-"""J-1 .. J-7, J-11 .. J-13, J-17: how the search answers."""
+"""J-1 .. J-7, J-11 .. J-13, J-17, J-20, J-28: how the search answers."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def test_tokens(site, run, issues):
         assert (r.status_code, r.json()["errorMessages"]) == (400, ["The provided next page token is invalid or expired."])
 
 
-@pytest.mark.assumption("J-3")
+@pytest.mark.assumption("J-20")
 def test_paging_while_an_issue_is_created(site, run, issues, writable):
     """The rows that were there are neither lost nor repeated, whichever way the pages are sorted."""
     orders = {order: site.page(f"{run} ORDER BY {order}", maxResults=60).json() for order in ("id", "created DESC")}

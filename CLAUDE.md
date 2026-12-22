@@ -25,9 +25,9 @@
 
 ## Mock
 - `mock/` is a wire-compatible Jira Cloud mock (Flask + DuckDB). Every behaviour that encodes an API assumption
-  (`docs/assumptions.md`) carries `@pytest.mark.assumption("J-x")`; none is checked against a real site yet.
-- Strict mode (default; header `X-Mock-Strict: false` disables) returns 400 for request parameters, body members and
-  `fields` entries it does not know. Jira ignores those silently, which would hide bugs.
+  (`docs/assumptions.md`) carries `@pytest.mark.assumption("J-x")`. That file says which ones were seen on a real site.
+- Strict mode (default; header `X-Mock-Strict: false` disables) returns 400 for request parameters, `fields` entries, JQL
+  fields and operators it does not know. Jira ignores those silently, which would hide bugs.
 - Control endpoints: `POST /__mock/reset`, `GET|DELETE /__mock/requests`, `POST /__mock/faults`, `POST /__mock/config`.
 - People, companies and hosts in the seed are invented (`example.com`, `acme.atlassian.net`).
 
@@ -36,7 +36,8 @@
 - Credentials live only in the gitignored `.env` (template: `.env.example`), read by scripts as `JIRA_TEST_URL`,
   `JIRA_TEST_EMAIL`, `JIRA_TEST_API_TOKEN`. Never print or `cat` it.
 - `scripts/check_no_credentials.sh` must be clean before every commit.
-- Tests against a real site write only in the project `JIRA_TEST_PROJECT`.
+- Tests against a real site (`make cloud_contract`) go through `mock/contract/guard.py`, write only in the project
+  `JIRA_TEST_PROJECT`, and prove that they can delete before they create more than one issue.
 
 ## Definition of done
 - Work outside-in: the end-user SQL story in `test/sql/stories/` is the first red test.
