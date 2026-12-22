@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -134,12 +135,25 @@ class Site:
 
     def cleanup(self) -> int:
         """Deletes the run's issues, two at a time; returns how many are left."""
-        for issue in self.page(f'labels = "{self.run_label}"', maxResults=1000, fields=["key"]).json()["issues"]:
-            self.own(issue)  # a create whose answer was lost
-        ids = [i for i in self.guard.issues if i.isdigit()]
+        left = self._delete_all([i for i in self.guard.issues if i.isdigit()])
+        lost = [i for i in self.ids(f'labels = "{self.run_label}"') if i not in self.guard.issues]
+        self.guard.issues |= set(lost)  # a create whose answer was lost
+        return left + self._delete_all(lost)
+
+    def _delete_all(self, ids: list[str]) -> int:
         with ThreadPoolExecutor(MAX_REQUESTS) as pool:
             return sum(status not in (204, 404) for status in pool.map(self.delete, ids))
 
 
 class CannotCleanUp(Exception):
     pass
+
+
+def seconds_until(condition) -> float:
+    """Polls gently: a real site is on the other end."""
+    start = time.monotonic()
+    while not condition():
+        if time.monotonic() - start > 60:
+            raise AssertionError("not visible after a minute")
+        time.sleep(0.2)
+    return round(time.monotonic() - start, 1)

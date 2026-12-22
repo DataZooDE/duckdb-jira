@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
-from jira_site import API, LABEL
+from jira_site import API, LABEL, seconds_until
 
 
 @pytest.mark.assumption("J-18")
@@ -27,14 +25,6 @@ def test_bulk_create_keeps_what_is_valid(writable):
     assert r.status_code == 400 and r.json()["issues"] == [] and len(r.json()["errors"]) == 2
     r = s.create_many([no_summary] * 51)
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["No more than 50 issues can be created in a single request."])
-
-
-def seconds_until(condition) -> float:
-    start = time.monotonic()
-    while not condition():
-        assert time.monotonic() - start < 60, "not visible after a minute"
-        time.sleep(0.2)
-    return round(time.monotonic() - start, 1)
 
 
 @pytest.mark.assumption("J-19")

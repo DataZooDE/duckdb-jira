@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
-from jira_site import API
+from jira_site import API, seconds_until
 
 
 @pytest.mark.assumption("J-1")
@@ -51,9 +51,7 @@ def test_paging_while_an_issue_is_created(site, run, issues, writable):
     orders = {order: site.page(f"{run} ORDER BY {order}", maxResults=60).json() for order in ("id", "created DESC")}
     new = writable.create("created between two pages")
     try:
-        for _ in range(30):
-            if site.ids(f'key = "{new["key"]}"'):
-                break
+        seconds_until(lambda: site.ids(f'key = "{new["key"]}"'))
         for order, page in orders.items():
             seen, token = [i["id"] for i in page["issues"]], page["nextPageToken"]
             while token:
@@ -63,8 +61,7 @@ def test_paging_while_an_issue_is_created(site, run, issues, writable):
             assert len(seen) == len(set(seen)) and set(issues) <= set(seen), order
     finally:
         assert writable.delete(new["id"]) == 204
-    while new["id"] in site.ids(run):  # the other tests count this run's issues
-        pass
+    seconds_until(lambda: new["id"] not in site.ids(run))  # the other tests count this run's issues
 
 
 @pytest.mark.assumption("J-4")
