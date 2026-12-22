@@ -1,0 +1,14 @@
+build/
+.venv/
+__pycache__/
+*.pyc
+.env*
+!.env.example
+.cache/
+.pytest_cache/
+.crew/
+.secrets/
+vcpkg_installed/
+duckdb_unittest_tempdir/
+mock/contract/observed/mock.json
+test/sql/live/
