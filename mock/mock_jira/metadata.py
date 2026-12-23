@@ -7,7 +7,6 @@ from typing import Any
 from flask import Flask, Response, g, jsonify, request
 
 from .errors import ApiError
-from .fields import FIELDS
 
 API = "/rest/api/3"
 AGILE = "/rest/agile/1.0"
@@ -45,7 +44,7 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/field")
     def fields() -> Response:
-        return jsonify([f.describe() for f in FIELDS])
+        return jsonify([f.describe() for f in store.fields()])
 
     @app.get(f"{API}/<any(status, priority, resolution, issuetype):table>")
     def names(table: str) -> Response:

@@ -9,6 +9,8 @@ from typing import Any
 
 from flask import Flask, Response, jsonify, request
 
+from . import changes
+from .auth import Logins
 from .errors import error
 from .faults import Faults
 
@@ -35,6 +37,7 @@ def register(app: Flask, site) -> None:
     @app.post("/__mock/reset")
     def reset() -> Response:
         site.control = Control()
+        site.logins = Logins()
         site.store.reset()
         return jsonify({"ok": True})
 
@@ -48,6 +51,11 @@ def register(app: Flask, site) -> None:
                 site.control.max_page = int(value)
             else:
                 return error(400, f"unknown setting '{name}'")
+        return jsonify({"ok": True})
+
+    @app.post("/__mock/change")
+    def change() -> Response:
+        changes.apply(site.store, request.get_json())
         return jsonify({"ok": True})
 
     @app.post("/__mock/faults")

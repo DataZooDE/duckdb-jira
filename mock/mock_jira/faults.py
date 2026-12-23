@@ -1,6 +1,7 @@
 """Faults that a test orders: {"path": prefix, "method", "times": 1, "skip": 0} and one of
 
-issue_errors (ids or keys that an issue/bulkfetch cannot deliver; only a request that asks for one of them counts; with
+do (changes made before the request is carried out, see changes.py), revoke (the asker's login stops working, from this
+request on), issue_errors (ids or keys that an issue/bulkfetch cannot deliver; only a request that asks for one of them counts; with
 message), status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
 arrive), set (members of the JSON answer to replace; null removes one), delay_ms.
 """
@@ -15,9 +16,10 @@ from typing import Any
 
 from flask import Response
 
+from .changes import check
 from .errors import ApiError, error
 
-MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors"}
+MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke"}
 
 
 class Fault:
@@ -58,6 +60,8 @@ class Faults:
         self.lock = threading.Lock()
         for name in (n for s in self.waiting for n in s if n not in MEMBERS):
             raise ApiError(400, f"unknown member of a fault: '{name}'")
+        for spec in self.waiting:
+            check(spec.get("do", []))
 
     def take(self, method: str, path: str, asked: set[str] = frozenset()) -> Fault | None:
         """The first fault that fits; it is used up after `times` requests. asked: the issues of a bulkfetch, by id and key."""

@@ -13,7 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .auth import User
-from .fields import CLAUSES, Field
+from .fields import Field
 from .jql_parse import Clause, Group, Query, Value
 from .textsearch import matching_ids
 
@@ -75,7 +75,7 @@ class Compiler:
             return "(" + f" {node.operator} ".join(self.node(c) for c in node.children) + ")"
         if node.field.lower() == "text":
             return self.text(node, ["summary", "description"])
-        f = CLAUSES.get(node.field.lower())
+        f = self.store.clause(node.field)
         if f is None:
             return self.nothing(f"Field '{node.field}' does not exist or you do not have permission to view it.")
         if node.operator in ("is", "is not"):
@@ -206,12 +206,11 @@ class Compiler:
         return [local.replace(tzinfo=zone).astimezone(dt.timezone.utc).replace(tzinfo=None)]
 
     # ---------------------------------------------------------------- order
-    @staticmethod
-    def order(query: Query) -> str:
+    def order(self, query: Query) -> str:
         """Fields that cannot be sorted are ignored. Times sort newest first unless ASC is written; so do keys at the end."""
         terms = []
         for name, direction in query.order:
-            f = CLAUSES.get(name.lower())
+            f = self.store.clause(name)
             if f is None or f.kind in ("labels", "names", "options", "sprints", "json"):
                 continue
             down = " DESC" if direction == "desc" or (direction is None and f.kind == "datetime") else ""

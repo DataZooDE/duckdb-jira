@@ -5,13 +5,15 @@ from __future__ import annotations
 import datetime as dt
 import threading
 import time
+from dataclasses import replace
 from typing import Any
 
 import duckdb
 
 from . import seed
 from .auth import User
-from .fields import SQL_TYPES, STORED
+from .errors import ApiError
+from .fields import BY_ID, FIELDS, SQL_TYPES, STORED, Field
 
 TABLES = {
     "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR",
@@ -32,6 +34,7 @@ TABLES = {
     "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
+    "moved": "id BIGINT, key VARCHAR, issue_id BIGINT",  # the keys that moved issues had
 }
 
 
@@ -55,6 +58,7 @@ class Store:
             self.con.execute("CREATE OR REPLACE TABLE searchable AS FROM issue")
             self.index_lag = 0.0
             self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
+            self.renamed: dict[str, str] = {}  # field id -> the label it has now
 
     def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         with self.lock:
@@ -86,10 +90,35 @@ class Store:
         """The ones that exist and that the user may browse, by id."""
         wanted = [i.upper() for i in ids_or_keys]
         return self.rows(f"SELECT * FROM issue WHERE (id::VARCHAR IN (SELECT unnest($1::VARCHAR[])) OR "
-                         f"key IN (SELECT unnest($1::VARCHAR[]))) AND {self.visible(user)} ORDER BY id", [wanted])
+                         f"key IN (SELECT unnest($1::VARCHAR[])) OR "
+                         f"id IN (SELECT issue_id FROM moved WHERE key IN (SELECT unnest($1::VARCHAR[])))) "
+                         f"AND {self.visible(user)} ORDER BY id", [wanted])
 
     def issue(self, user: User, id_or_key: str) -> dict[str, Any] | None:
         return next(iter(self.issues(user, [id_or_key])), None)
+
+    def next_number(self, project_id: int) -> int:
+        """The number of a project's next key; that of an issue that moved away is not used again."""
+        return self.one("SELECT greatest((SELECT coalesce(max(num), 0) FROM issue WHERE project = $1), "
+                        "(SELECT coalesce(max(split_part(m.key, '-', 2)::BIGINT), 0) FROM moved m JOIN project p "
+                        "ON m.key LIKE p.key || '-%' WHERE p.id = $1)) + 1 AS n", [project_id])["n"]
+
+    # ---------------------------------------------------------------- fields
+    def field(self, field_id: str) -> Field:
+        f = BY_ID[field_id]
+        return replace(f, name=self.renamed[field_id]) if field_id in self.renamed else f
+
+    def fields(self) -> list[Field]:
+        return [self.field(f.id) for f in FIELDS]
+
+    def clause(self, name: str) -> Field | None:
+        """The field that a JQL name stands for."""
+        return next((f for f in self.fields() if name.lower() in (c.lower() for c in f.describe()["clauseNames"])), None)
+
+    def rename_field(self, field_id: str, name: str) -> None:
+        if field_id not in BY_ID or not BY_ID[field_id].custom:
+            raise ApiError(400, f"no custom field '{field_id}'")
+        self.renamed[field_id] = name
 
     def touched(self, issue_id: int) -> None:
         """An issue was written: search sees it now, or after the lag."""

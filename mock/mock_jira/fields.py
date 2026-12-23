@@ -91,7 +91,6 @@ FIELDS = [
 ]
 
 BY_ID = {f.id: f for f in FIELDS}
-CLAUSES = {name.lower(): f for f in FIELDS for name in f.describe()["clauseNames"]}
 
 SQL_TYPES = {
     "text": "VARCHAR", "adf": "VARCHAR", "number": "DOUBLE", "date": "DATE", "datetime": "TIMESTAMP", "user": "VARCHAR",

@@ -8,12 +8,13 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
+from . import changes
 from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
 from .render import wanted_fields
 from .store import now
-from .write_fields import FieldError, FieldWriter, change_item, check_document, parse_time
+from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
 NOT_FOUND = "Issue does not exist or you do not have permission to see it."
 MAX_CREATE = 50
@@ -57,7 +58,7 @@ def register(app: Flask, site) -> None:
             raise ApiError(400, **errors)
         with store.lock:
             project = store.one("SELECT key FROM project WHERE id = ?", [values["project"]])["key"]
-            number = store.one("SELECT coalesce(max(num), 0) + 1 AS n FROM issue WHERE project = ?", [values["project"]])["n"]
+            number = store.next_number(values["project"])
             at = now()
             lists = {f.id: [] for f in BY_ID.values() if f.kind in ("labels", "names", "options", "sprints")}
             defaults = {"status": 10010, "priority": 3, "creator": g.user.account_id, "reporter": g.user.account_id,
@@ -91,21 +92,6 @@ def register(app: Flask, site) -> None:
         return response
 
     # ---------------------------------------------------------------- change
-    def change(row: dict[str, Any], values: dict[str, Any]) -> None:
-        """Stores the values that differ, and one changelog entry for all of them."""
-        values = {name: v for name, v in values.items() if v != row[name]}
-        logged = [n for n in values if n not in ("resolutiondate", "statuscategorychangedate")]
-        items = [change_item(g.render, BY_ID[n], row[n], values[n]) for n in logged]
-        at = now()
-        with store.lock:
-            values["updated"] = at
-            assignments = ", ".join(f'"{n}" = ?' for n in values)
-            store.con.execute(f"UPDATE issue SET {assignments} WHERE id = ?", [*values.values(), row["id"]])
-            if items:
-                store.insert("changelog", issue_id=row["id"], author=g.user.account_id, created=at,
-                             items=json.dumps(items, ensure_ascii=False))
-            store.touched(row["id"])
-
     @app.put(f"{API}/issue/<id_or_key>")
     def edit(id_or_key: str) -> Response:
         row = issue_of(id_or_key)
@@ -117,7 +103,7 @@ def register(app: Flask, site) -> None:
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
             raise ApiError(400, **errors)
-        change(row, values)
+        changes.change(store, g.render, g.user, row, values)
         return Response(status=204)
 
     @app.delete(f"{API}/issue/<id_or_key>")
@@ -131,11 +117,7 @@ def register(app: Flask, site) -> None:
             raise ApiError(400, f"The issue '{row['key']}' has subtasks. You must specify the 'deleteSubtasks' parameter to delete "
                                 "this issue and all its subtasks.")
         for id_ in [row["id"], *(c["id"] for c in children)]:
-            with store.lock:
-                store.con.execute("DELETE FROM issue WHERE id = ?", [id_])
-                for table in ("comment", "worklog", "changelog"):
-                    store.con.execute(f"DELETE FROM {table} WHERE issue_id = ?", [id_])
-                store.touched(id_)
+            changes.delete(store, id_)
         return Response(status=204)
 
     @app.get(f"{API}/issue/<id_or_key>/transitions")
@@ -154,8 +136,8 @@ def register(app: Flask, site) -> None:
         if target is None:
             raise ApiError(400, f"Transition id '{wanted}' is not valid for this issue.")
         done, at = target["category"] == "done", now()
-        change(row, {"resolution": 10000 if done else None, "status": target["id"], "resolutiondate": at if done else None,
-                     "statuscategorychangedate": at})
+        changes.change(store, g.render, g.user, row, {"resolution": 10000 if done else None, "status": target["id"],
+                                                      "resolutiondate": at if done else None, "statuscategorychangedate": at})
         return Response(status=204)
 
     # ---------------------------------------------------------------- comments and worklogs

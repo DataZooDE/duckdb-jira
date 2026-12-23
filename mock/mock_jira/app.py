@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import control, issues, metadata, search
-from .auth import BadBearer, Logins
+from . import changes, control, issues, metadata, search
+from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
@@ -36,14 +36,19 @@ def create_app() -> Flask:
             return None
         g.strict = request.headers.get("X-Mock-Strict", "true").lower() != "false"
         g.login_failed = False
+        g.fault = site.control.faults.take(request.method, request.path, asked_issues())
         try:
             g.user, g.login_failed = site.logins.user(request.headers.get("Authorization"))
+            if g.fault and g.fault.spec.get("revoke"):
+                site.logins.revoke(g.user.name)
+                g.user, g.login_failed = site.logins.user(request.headers.get("Authorization"))
         except BadBearer:
             g.entry = site.control.record("")
             return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
         g.entry = site.control.record(g.user.name)
         g.needs_login = needs_login
-        g.fault = site.control.faults.take(request.method, request.path, asked_issues())
+        if g.fault and "do" in g.fault.spec:
+            changes.apply(site.store, g.fault.spec["do"])
         if g.fault and (instead := g.fault.instead()) is not None:
             return instead
         g.render = Renderer(site.store, g.user.time_zone, request.host_url)
@@ -58,7 +63,7 @@ def create_app() -> Flask:
             return set()
         sent = request.get_json(silent=True)
         written = [str(i) for i in sent.get("issueIdsOrKeys", [])] if isinstance(sent, dict) else []
-        rows = site.store.issues(g.user, written)
+        rows = site.store.issues(ADMIN, written)  # who asks is not known yet
         return {w.upper() for w in written} | {str(r["id"]) for r in rows} | {r["key"] for r in rows}
 
     def needs_login() -> None:

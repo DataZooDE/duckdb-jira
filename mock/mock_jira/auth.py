@@ -31,6 +31,11 @@ class Logins:
     tokens: dict[str, str] = field(default_factory=lambda: {ADMIN.name: "mock-token", AGENT.name: "agent-token"})
     bearer: dict[str, User] = field(default_factory=lambda: {"mock-oauth-token": ADMIN})
 
+    def revoke(self, name: str) -> None:
+        """Every credential of this user stops working."""
+        self.tokens.pop(name, None)
+        self.bearer = {token: u for token, u in self.bearer.items() if u.name != name}
+
     def user(self, header: str | None) -> tuple[User, bool]:
         """The user, and whether a login was tried and failed."""
         scheme, _, credential = (header or "").partition(" ")
