@@ -51,13 +51,13 @@ TEST_CASE("a 400 names every row, or refuses the request as a whole", "[bulk]") 
 	CHECK((r[1].outcome == Outcome::REJECTED && r[1].message == "summary: b"));
 	CHECK(All(ParseBulkCreate(2, 400, R"({"errorMessages":["Too many issues"],"errors":{}})"), Outcome::REJECTED,
 	          "Too many issues"));
-	CHECK(All(ParseBulkCreate(2, 401, ""), Outcome::REJECTED, "HTTP 401 with an empty body"));
-	CHECK(All(ParseBulkCreate(1, 429, "{}"), Outcome::REJECTED, "HTTP 429 without a message"));
+	CHECK(All(ParseBulkCreate(2, 401, ""), Outcome::REJECTED, "status 401 with an empty body"));
+	CHECK(All(ParseBulkCreate(1, 429, "{}"), Outcome::REJECTED, "status 429 without a message"));
 }
 
 TEST_CASE("without a trustworthy answer the outcome is unknown", "[bulk]") {
 	CHECK(All(ParseBulkCreate(2, 0, ""), Outcome::UNKNOWN, "no answer arrived"));
-	CHECK(All(ParseBulkCreate(2, 503, "{}"), Outcome::UNKNOWN, "HTTP 503 without a message"));
+	CHECK(All(ParseBulkCreate(2, 503, "{}"), Outcome::UNKNOWN, "status 503 without a message"));
 	const std::string odd = "the answer does not name one result per row";
 	CHECK(All(ParseBulkCreate(2, 201, R"({"issues":[{"id":"1")"), Outcome::UNKNOWN, odd)); // cut off
 	CHECK(All(ParseBulkCreate(2, 201, R"({"issues":[)" + Issue(1) + R"(],"errors":[]})"), Outcome::UNKNOWN, odd));
@@ -79,7 +79,7 @@ TEST_CASE("a server error for one row leaves its outcome open", "[bulk]") {
 	auto r = ParseBulkCreate(2, 201,
 	                         R"({"issues":[)" + Issue(1) +
 	                             R"(],"errors":[{"status":500,"failedElementNumber":0,"elementErrors":{}}]})");
-	CHECK((r[0].outcome == Outcome::UNKNOWN && r[0].message == "HTTP 500 without a message"));
+	CHECK((r[0].outcome == Outcome::UNKNOWN && r[0].message == "status 500 without a message"));
 	CHECK(r[1].outcome == Outcome::CREATED);
 }
 

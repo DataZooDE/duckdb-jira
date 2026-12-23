@@ -2,10 +2,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "jira_retry.hpp"
 
-// The exchange itself, as test/cpp/CMakeLists.txt links only the library's requests; and the library's own fake site.
-#include "../../datazoo-http/src/http/exchange.cpp"
-#include "../../datazoo-http/src/http/governor.cpp"
-#include "../../datazoo-http/src/http/pool.cpp"
 #include "../../datazoo-http/test/http_script.hpp"
 
 using namespace duckdb::jira;

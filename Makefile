@@ -33,7 +33,7 @@ endif
 TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test
-test: check_scripts unit_test test_release decode_test mock_test mock_contract test_mock smoke_loadable
+test: check_scripts unit_test test_release decode_test site_test mock_test mock_contract test_mock smoke_loadable
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -55,6 +55,15 @@ decode_test: release
 	cmake -S test/cpp/decode -G Ninja -B build/decode -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
 	cmake --build build/decode -j $(JOBS)
 	build/decode/jira_decode_tests
+
+# What a Site promises, in a real DuckDB and against the mock: threads, lifetime, changed secrets, interrupts.
+.PHONY: site_test site_sanitize
+SITE_TEST = JOBS=$(JOBS) test/duckdb/run.sh
+site_test: release
+	$(SITE_TEST) build/site -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
+
+site_sanitize: release
+	$(SITE_TEST) build/site-sanitize -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH)) -DSANITIZE=address,undefined
 
 sanitize:
 	$(UNIT_CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON

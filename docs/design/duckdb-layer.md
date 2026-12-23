@@ -644,6 +644,14 @@ The headers in `src/include` are the interfaces of slices 1 to 4, with their own
 
 ### Slice 1
 
+What 1B, 1C and 1F found, for the others:
+- **All SQL tests** reach the mock's log and faults with `jira_mock(method, path[, body])`. It exists only if `JIRA_MOCK_URL` is an address on this computer when the extension loads. Tests that throttle use `JIRA_MOCK_URL2`: a pause is remembered per address and process.
+- **1D and 1E:** `PresentSite` for each statement, at bind and again at start.
+- **1E:** vectors are made with `TypeOf`; if `DecodeField` returns false, call `RecordConversionFailure`. `Me()` before the scan, `Proven(answer)` for each empty answer, `ProveLogin` once before the last rows. `CheckAnswer` in `Accept`, `NoAnswer` in `Failed`. A JSON answer with half a surrogate pair (`"\ud83d"`) makes yyjson refuse all of it: the scan has to name the issue or read it otherwise, with a test; nobody has seen Jira send one.
+- **1D:** `BuildColumns` orders the columns. `AttachedAs` throws for an unknown catalog or one that is not Jira's; `SuggestAttach` quotes names.
+- `test/sql/pending_1e` and `test/sql/pending` hold finished tests that wait for the scan and the catalog.
+- **Slice 6, before any write is allowed:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused.
+
 What the spike found, for **1D** and **1E**: "Virtual columns for custom fields" in `docs/decisions.md` lists what the table entry and the scan have to do. A column id
 is not an index; a query can ask for a field by both names, and then it is asked for once and filled in twice. For **slice 6**: `DELETE ... RETURNING customfield_10035` is an
 internal error of DuckDB 2.0.1 while it plans; it needs a refusal before that, with a test.

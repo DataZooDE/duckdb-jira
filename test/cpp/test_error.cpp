@@ -33,11 +33,11 @@ TEST_CASE("other shapes of errors", "[error]") {
 	      "invalid_grant: Token expired");
 	CHECK(DescribeError(ParseError(400, R"(["You are requesting to load too many issues.",5,"Second."])")) ==
 	      "You are requesting to load too many issues. Second."); // issue/bulkfetch
-	CHECK(DescribeError(ParseError(500, "")) == "HTTP 500 with an empty body");
-	CHECK(DescribeError(ParseError(500, "{}")) == "HTTP 500 without a message");
-	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[],"errors":{}})")) == "HTTP 400 without a message");
+	CHECK(DescribeError(ParseError(500, "")) == "status 500 with an empty body");
+	CHECK(DescribeError(ParseError(500, "{}")) == "status 500 without a message");
+	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[],"errors":{}})")) == "status 400 without a message");
 	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[5,null],"errors":{"a":{"b":1}}})")) ==
-	      "HTTP 400 without a message");
+	      "status 400 without a message");
 	CHECK(DescribeError(ParseError(401, "Client must be authenticated to access this resource.")) ==
 	      "Client must be authenticated to access this resource.");
 	auto html = ParseError(200, "\n <!DOCTYPE html><html><title>Log in</title>");

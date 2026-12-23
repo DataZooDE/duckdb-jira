@@ -81,7 +81,7 @@ JiraError ParseError(int http_status, const std::string &body) {
 	e.http_status = http_status;
 	e.kind = KindFor(http_status);
 	if (body.empty()) {
-		e.messages.push_back("HTTP " + std::to_string(http_status) + " with an empty body");
+		e.messages.push_back("status " + std::to_string(http_status) + " with an empty body");
 		return e;
 	}
 	auto doc = ReadJson(body);
@@ -125,7 +125,7 @@ std::string DescribeError(const JiraError &error, const FieldLabels &labels) {
 		const auto name = label == labels.end() ? f.first : label->second + " (" + f.first + ")";
 		out += (out.empty() ? "" : " ") + name + ": " + f.second;
 	}
-	return out.empty() ? "HTTP " + std::to_string(error.http_status) + " without a message" : out;
+	return out.empty() ? "status " + std::to_string(error.http_status) + " without a message" : out;
 }
 
 std::string FormatError(const JiraError &error, const std::string &method, const std::string &path,
