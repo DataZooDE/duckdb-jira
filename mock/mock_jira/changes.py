@@ -3,6 +3,8 @@ a fault. One change or a list of them, each a verb with its argument:
 
 {"delete": "SUP-2"}                 {"edit": "SUP-2", "fields": {...}}        {"move": "SUP-2", "to": "DEV"}
 {"rename_field": "customfield_10038", "name": "Coolant"}
+{"add_status": "Fertig", "category": "indeterminate", "issues": ["SUP-2"]}      (the issues are moved into it)
+{"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
 
 The administrator makes them, and the search sees them after the index lag, like any write.
 """
@@ -17,11 +19,11 @@ from flask import request
 from .auth import ADMIN, User
 from .errors import ApiError
 from .fields import BY_ID
-from .render import Renderer
+from .render import CATEGORIES, Renderer
 from .store import now
 from .write_fields import FieldWriter, change_item
 
-VERBS = ("delete", "edit", "move", "rename_field")
+VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
@@ -66,6 +68,28 @@ def move(store, render: Renderer, user: User, row: dict[str, Any], key: str) -> 
                                       "versions": [], "components": []}, items)
 
 
+def add_status(store, wanted: dict[str, Any], issues: list[dict[str, Any]], render: Renderer) -> None:
+    category = wanted.get("category", "new")
+    if category not in CATEGORIES:
+        raise ApiError(400, f"no status category '{category}'")
+    status = store.insert("status", name=wanted["add_status"], category=category)
+    for row in issues:
+        change(store, render, ADMIN, row, {"status": status})
+
+
+def add_board(store, wanted: dict[str, Any]) -> None:
+    project = store.one("SELECT id FROM project WHERE key = ?", [wanted["add_board"]])
+    if project is None:
+        raise ApiError(400, f"no project '{wanted['add_board']}'")
+    with store.lock:
+        board = store.insert("board", project_id=project["id"], name=f"{wanted['add_board']} board",
+                             type=wanted.get("type", "scrum"))
+        for name in wanted.get("sprints", []):
+            store.insert("sprint", board_id=board, name=name, state="future")
+        for sprint in wanted.get("shows", []):
+            store.insert("board_sprint", board_id=board, sprint_id=sprint)
+
+
 def check(changes: Any) -> list[dict[str, Any]]:
     changes = changes if isinstance(changes, list) else [changes]
     for wanted in changes:
@@ -94,5 +118,9 @@ def apply(store, changes: Any) -> None:
             change(store, render, ADMIN, row, values)
         elif "move" in wanted:
             move(store, render, ADMIN, issue(wanted["move"]), wanted.get("to", ""))
+        elif "add_status" in wanted:
+            add_status(store, wanted, [issue(key) for key in wanted.get("issues", [])], render)
+        elif "add_board" in wanted:
+            add_board(store, wanted)
         else:
             store.rename_field(wanted["rename_field"], wanted["name"])

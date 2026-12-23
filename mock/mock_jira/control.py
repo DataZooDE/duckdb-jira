@@ -13,10 +13,12 @@ from . import changes
 from .auth import Logins
 from .errors import error
 from .faults import Faults
+from .render import TRANSLATIONS
 
 
 @dataclass
 class Control:
+    locale: str = "en_US"  # of every user
     max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
     log: list[dict[str, Any]] = field(default_factory=list)
     faults: Faults = field(default_factory=Faults)
@@ -47,6 +49,10 @@ def register(app: Flask, site) -> None:
         for name, value in body.items():
             if name == "index_lag":
                 site.store.index_lag = float(value)
+            elif name == "locale":
+                if value not in TRANSLATIONS:
+                    return error(400, f"the mock speaks {' and '.join(TRANSLATIONS)}, not '{value}'")
+                site.control.locale = value
             elif name == "max_page":
                 site.control.max_page = int(value)
             else:

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from .auth import User
 from .fields import Field
 from .jql_parse import Clause, Group, Query, Value
+from .render import CATEGORIES
 from .textsearch import matching_ids
 
 ORDERED = ("<", "<=", ">", ">=")
@@ -100,8 +101,8 @@ class Compiler:
 
     @staticmethod
     def empty(f: Field) -> str:
-        if f.id == "issuekey":
-            return "false"
+        if f.id == "issuekey" or f.kind == "category":
+            return "false"  # every issue has one
         if f.kind in ("labels", "names", "options", "sprints"):
             return f'(len(coalesce("{f.id}", [])) = 0)'
         return f'("{f.id}" IS NULL)'
@@ -113,8 +114,13 @@ class Compiler:
             if value.empty or (f.id == "resolution" and value.text.lower() == "unresolved"):
                 parts.append(self.empty(f))
                 continue
+            if value.function and value.text == "openSprints" and node.operator in ("=", "!="):
+                self.nothing(f"Operator '{node.operator}' does not support the function 'openSprints()'.")
+                continue
             for stored in self.resolve(f, node, value):
-                if f.kind == "labels":
+                if f.kind == "category":
+                    parts.append(f"status IN (SELECT id FROM status WHERE category = {self.bind(stored)})")
+                elif f.kind == "labels":
                     parts.append(f'list_contains(list_transform("{f.id}", lambda x: lower(x)), lower({self.bind(stored)}))')
                 elif f.kind in ("names", "options", "sprints"):
                     parts.append(f'coalesce(list_contains("{f.id}", {self.bind(stored)}), false)')
@@ -160,6 +166,13 @@ class Compiler:
                 return [self.user.account_id] if value.function and value.text == "currentUser" else [value.text]
             case "labels":
                 return [value.text]
+            case "category":
+                found = [key for key, (number, name) in CATEGORIES.items()
+                         if value.text.lower() in (str(number), key, name.lower())]
+                return found or self.missing(f"The value '{value.text}' does not exist for the field '{node.field}'.")
+            case "sprints" if value.function and value.text == "openSprints":
+                rows = self.store.rows(f"SELECT id FROM sprint WHERE state = 'active' AND {self.browsable('sprint')}")
+                return [r["id"] for r in rows]
             case "issue":
                 row = self.store.issue(self.user, value.text)
                 return [row["id"]] if row else self.missing(NOT_FOUND)
@@ -167,15 +180,30 @@ class Compiler:
                 found = [f.option_id(o) for o in f.options if o.lower() == value.text.lower()]
                 return found or self.missing(f"The option '{value.text}' for field '{node.field}' does not exist.")
             case "project":
-                rows = self.store.rows("SELECT id FROM project WHERE key = upper(?) OR lower(name) = lower(?) OR id::VARCHAR = ?",
-                                       [value.text] * 3)
+                rows = self.store.rows("SELECT id FROM project WHERE (key = upper(?) OR lower(name) = lower(?) OR id::VARCHAR = ?) "
+                                       f"AND {self.browsable('project')}", [value.text] * 3)
             case _:
                 table = {"fixVersions": "version", "versions": "version", "components": "component"}.get(
                     f.id, "sprint" if f.kind == "sprints" else f.id)
-                rows = (self.store.rows(f"SELECT id FROM {table} WHERE lower(name) = lower(?)", [value.text])
-                        or self.store.rows(f"SELECT id FROM {table} WHERE id::VARCHAR = ?", [value.text]))
+                seen = self.browsable(table)
+                rows = (self.store.rows(f"SELECT id FROM {table} WHERE lower(name) = lower(?) AND {seen}", [value.text])
+                        or self.store.rows(f"SELECT id FROM {table} WHERE id::VARCHAR = ? AND {seen}", [value.text]))
         return [r["id"] for r in rows] or self.missing(
             f"The value '{value.text}' does not exist for the field '{node.field}'.")
+
+    def browsable(self, table: str) -> str:
+        """SQL condition on a table of names: JQL does not know what belongs to a project that the user may not see."""
+        hidden = ", ".join(f"'{key}'" for key in sorted(self.user.hidden_projects)) or "''"
+        projects = f"(SELECT id FROM project WHERE key NOT IN ({hidden}))"
+        match table:
+            case "project":
+                return f"id IN {projects}"
+            case "version" | "component":
+                return f"project_id IN {projects}"
+            case "sprint":
+                return f"board_id IN (SELECT id FROM board WHERE project_id IN {projects})"
+            case _:
+                return "true"
 
     def missing(self, message: str) -> list[Any]:
         self.nothing(message, usual=True)
@@ -211,7 +239,7 @@ class Compiler:
         terms = []
         for name, direction in query.order:
             f = self.store.clause(name)
-            if f is None or f.kind in ("labels", "names", "options", "sprints", "json"):
+            if f is None or f.kind in ("labels", "names", "options", "sprints", "json", "category"):
                 continue
             down = " DESC" if direction == "desc" or (direction is None and f.kind == "datetime") else ""
             if f.id == "issuekey":

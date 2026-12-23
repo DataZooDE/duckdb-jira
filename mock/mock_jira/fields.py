@@ -11,7 +11,7 @@ TYPES = "com.atlassian.jira.plugin.system.customfieldtypes:"
 class Field:
     id: str
     name: str
-    kind: str  # text, adf, number, date, datetime, user, name, option, options, labels, names, sprints, issue, project, json
+    kind: str  # text, adf, number, date, datetime, user, name, option, options, labels, names, sprints, issue, project, json, category
     schema: dict | None
     clauses: tuple[str, ...] = ()
     options: tuple[str, ...] = ()
@@ -57,6 +57,8 @@ FIELDS = [
     _system("description", "Description", "adf", "string", "description"),
     _system("environment", "Environment", "adf", "string", "environment"),
     _system("status", "Status", "name", "status", "status", screen=False),
+    Field("statusCategory", "Status Category", "category", {"type": "statusCategory", "system": "statusCategory"},
+          ("statusCategory",), screen=False),
     _system("priority", "Priority", "name", "priority", "priority"),
     _system("resolution", "Resolution", "name", "resolution", "resolution", screen=False),
     _system("assignee", "Assignee", "user", "user", "assignee"),
@@ -97,4 +99,4 @@ SQL_TYPES = {
     "name": "BIGINT", "option": "VARCHAR", "options": "VARCHAR[]", "labels": "VARCHAR[]", "names": "BIGINT[]",
     "sprints": "BIGINT[]", "issue": "BIGINT", "project": "BIGINT",
 }
-STORED = [f for f in FIELDS if f.kind != "json" and f.id != "issuekey"]
+STORED = [f for f in FIELDS if f.kind not in ("json", "category") and f.id != "issuekey"]  # the others are computed

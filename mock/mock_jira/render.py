@@ -9,15 +9,26 @@ from zoneinfo import ZoneInfo
 
 from .fields import BY_ID, FIELDS, Field
 
-CATEGORIES = {"new": (2, "To Do"), "indeterminate": (4, "In Progress"), "done": (3, "Done")}
+CATEGORIES = {"undefined": (1, "No Category"), "new": (2, "To Do"), "indeterminate": (4, "In Progress"), "done": (3, "Done")}
+
+# Jira translates its own names for the user's language; what a team made up stays as it is written. Invented where not
+# obvious, and not measured (M-21).
+TRANSLATIONS = {"en_US": {}, "de_DE": {
+    "status": {"To Do": "Zu erledigen", "In Progress": "In Arbeit", "Done": "Fertig"},
+    "category": {"No Category": "Keine Kategorie", "To Do": "Zu erledigen", "In Progress": "In Arbeit", "Done": "Fertig"},
+    "issuetype": {"Task": "Aufgabe", "Bug": "Fehler", "Sub-task": "Unteraufgabe"},
+    "priority": {"Highest": "Höchste", "High": "Hoch", "Medium": "Mittel", "Low": "Niedrig", "Lowest": "Niedrigste"},
+    "resolution": {"Done": "Fertig", "Won't Do": "Wird nicht erledigt", "Duplicate": "Duplikat",
+                   "Cannot Reproduce": "Nicht reproduzierbar"}}}
 
 
 class Renderer:
     """Looks each referenced record up once, so that a page of issues needs few queries."""
 
-    def __init__(self, store, time_zone: str, base: str) -> None:
+    def __init__(self, store, time_zone: str, base: str, locale: str = "en_US") -> None:
         self.store, self.zone, self.base = store, ZoneInfo(time_zone), base.rstrip("/") + "/rest/api/3"
         self.known: dict[tuple[str, Any], Any] = {}
+        self.translations = TRANSLATIONS[locale]
 
     def lookup(self, table: str, id_: Any, column: str = "id") -> dict[str, Any] | None:
         if id_ is None:
@@ -25,6 +36,13 @@ class Renderer:
         if (table, id_) not in self.known:
             self.known[table, id_] = self.store.one(f"SELECT * FROM {table} WHERE {column} = ?", [id_])
         return self.known[table, id_]
+
+    def translated(self, table: str, name: str) -> str:
+        return self.translations.get(table, {}).get(name, name)
+
+    def category(self, key: str) -> dict[str, Any]:
+        number, name = CATEGORIES[key]
+        return {"id": number, "key": key, "name": self.translated("category", name)}
 
     def time(self, value: dt.datetime | None) -> str | None:
         if value is None:
@@ -50,10 +68,9 @@ class Renderer:
         r = self.lookup(table, id_)
         if r is None:
             return None
-        out: dict[str, Any] = {"self": f"{self.base}/{table}/{id_}", "id": str(id_), "name": r["name"]}
+        out: dict[str, Any] = {"self": f"{self.base}/{table}/{id_}", "id": str(id_), "name": self.translated(table, r["name"])}
         if table == "status":
-            number, name = CATEGORIES[r["category"]]
-            out["statusCategory"] = {"id": number, "key": r["category"], "name": name}
+            out["statusCategory"] = self.category(r["category"])
         elif table == "issuetype":
             out |= {"subtask": r["subtask"], "hierarchyLevel": r["level"]}
         elif table == "version":
@@ -78,6 +95,8 @@ class Renderer:
     def value(self, field: Field, row: dict[str, Any]) -> Any:
         if field.kind == "json":
             return self.children(field.id, row["id"])
+        if field.kind == "category":
+            return self.category(self.lookup("status", row["status"])["category"])
         raw = row[field.id]
         if raw is None:
             return None

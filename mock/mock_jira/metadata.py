@@ -35,7 +35,7 @@ def register(app: Flask, site) -> None:
     @app.get(f"{API}/myself")
     def myself() -> Response:
         g.needs_login()
-        return jsonify(g.render.person(g.user.account_id) | {"locale": "en_US"})
+        return jsonify(g.render.person(g.user.account_id) | {"locale": site.control.locale})
 
     @app.get(f"{API}/serverInfo")
     def server_info() -> Response:
@@ -49,6 +49,14 @@ def register(app: Flask, site) -> None:
     @app.get(f"{API}/<any(status, priority, resolution, issuetype):table>")
     def names(table: str) -> Response:
         return jsonify([g.render.named(table, r["id"]) for r in store.rows(f"SELECT id FROM {table} ORDER BY id")])
+
+    @app.get(f"{API}/<any(priority, resolution):table>/search")
+    def name_pages(table: str) -> Response:
+        out = page(names(table).get_json())
+        out["self"] = request.url
+        if not out["isLast"]:
+            out["nextPage"] = f"{request.base_url}?startAt={out['startAt'] + out['maxResults']}&maxResults={out['maxResults']}"
+        return jsonify(out)
 
     @app.get(f"{API}/project/search")
     def project_search() -> Response:

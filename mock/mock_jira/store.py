@@ -28,6 +28,7 @@ TABLES = {
     "board": "id BIGINT, project_id BIGINT, name VARCHAR, type VARCHAR",
     "sprint": "id BIGINT, board_id BIGINT, name VARCHAR, state VARCHAR, start_date TIMESTAMP, end_date TIMESTAMP, "
               "complete_date TIMESTAMP, goal VARCHAR",
+    "board_sprint": "id BIGINT, board_id BIGINT, sprint_id BIGINT",  # sprints that a board shows but another one made
     "issue": "id BIGINT, key VARCHAR, num BIGINT, restricted BOOLEAN, "
              + ", ".join(f'"{f.id}" {SQL_TYPES[f.kind]}' for f in STORED),
     "comment": "id BIGINT, issue_id BIGINT, author VARCHAR, body VARCHAR, created TIMESTAMP, updated TIMESTAMP",
