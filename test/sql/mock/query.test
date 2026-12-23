@@ -107,6 +107,21 @@ SELECT count(*), (SELECT list(id ORDER BY rowid) FROM got) = (SELECT list(id ORD
 ----
 81	true
 
+# an issue that Jira delivers only when asked again keeps its place
+statement ok
+SET VARIABLE third = (SELECT id FROM expected ORDER BY rowid LIMIT 1 OFFSET 2);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["' || getvariable('third') || '"]}]');
+
+statement ok
+CREATE OR REPLACE TABLE got AS SELECT id FROM jira_query('j', 'ORDER BY key DESC');
+
+query II
+SELECT count(*), (SELECT list(id ORDER BY rowid) FROM got) = (SELECT list(id ORDER BY rowid) FROM expected) FROM got;
+----
+81	true
+
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
 
