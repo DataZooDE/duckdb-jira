@@ -1,0 +1,75 @@
+# name: test/sql/stories/limited_user.test
+# description: STORY: a support agent who may not see the personnel project and may not delete tries both
+# group: [jira_stories]
+# Needs a second user without these rights: the mock's agent. On a real site it stays open until there is such a user (J-27).
+# Literal data of the mock: projects DEV, SUP and the hidden HR.
+
+require jira
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_AGENT_EMAIL
+
+require-env JIRA_STORY_AGENT_API_TOKEN
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_AGENT_EMAIL}', API_TOKEN '${JIRA_STORY_AGENT_API_TOKEN}');
+
+statement ok
+ATTACH '' AS a (TYPE jira, SECRET agent);
+
+# sees two of the three projects, and nothing says that there is a third
+query II
+SELECT key, name FROM a.projects ORDER BY key;
+----
+DEV	Pump Controller
+SUP	Kundendienst & Support
+
+query I
+SELECT count(*) FROM a.issues WHERE key = 'HR-1';
+----
+0
+
+query I
+SELECT count(*) FROM a.issues WHERE project.key = 'HR';
+----
+0
+
+# asked for by name, the extension speaks up
+statement error
+ATTACH '' AS hr (TYPE jira, SECRET agent, PROJECTS ['HR']);
+----
+ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects it can see: DEV, SUP
+
+statement error
+SELECT key FROM jira_query('a', 'project = HR');
+----
+jira_query: Jira cannot read this JQL: The value 'HR' does not exist for the field 'project'. A search would find nothing, without an error
+
+# may read SUP-2, may not delete it
+statement ok
+ATTACH '' AS aw (TYPE jira, SECRET agent, READ_ONLY false, ALLOW_DELETE true);
+
+statement error
+DELETE FROM aw.issues WHERE key = 'SUP-2';
+----
+Jira rejected 1 of 1 changes; none was applied. First rejected: delete of SUP-2: You do not have permission to delete issues in this project. See jira_last_commit()
+
+query III
+SELECT key, status, http_status FROM jira_last_commit();
+----
+SUP-2	rejected	403
+
+query I
+SELECT summary FROM a.issues WHERE key = 'SUP-2';
+----
+Firmware update hangs at 99 % (3)
+
+# a colleague's name with a typo is caught before anything is sent
+statement error
+UPDATE aw.issues SET assignee = {'name': 'Priya Ramen'} WHERE key = 'SUP-2';
+----
+UPDATE issues.assignee: no active user is named 'Priya Ramen'. Write {'id': '<account id>'}; the ids are in the table users

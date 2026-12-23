@@ -1,0 +1,118 @@
+# name: test/sql/stories/support_lead.test
+# description: STORY: a support lead triages the backlog: open issues by priority, what is old and unassigned, a pasted JQL filter
+# group: [jira_stories]
+# Holds on any site: answers are compared with the same question asked another way.
+
+require jira
+
+require icu
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+SET TimeZone = 'Europe/Berlin';
+
+# the open backlog, whatever the workflow calls its statuses
+statement ok
+CREATE TABLE backlog AS
+SELECT key, summary, priority.name AS priority, assignee.name AS assignee, created
+FROM j.issues WHERE status.category <> 'done';
+
+# the same without sending the filter to Jira
+statement ok
+SET jira_pushdown = false;
+
+query I
+SELECT count(*) FROM (
+  (SELECT key FROM j.issues WHERE status.category IN ('new', 'indeterminate') EXCEPT SELECT key FROM backlog)
+  UNION ALL (SELECT key FROM backlog EXCEPT SELECT key FROM j.issues WHERE status.category IN ('new', 'indeterminate')));
+----
+0
+
+statement ok
+RESET jira_pushdown;
+
+query I
+SELECT count(*) > 0 AND sum(n) = (SELECT count(*) FROM backlog) FROM (SELECT priority, count(*) AS n FROM backlog GROUP BY ALL);
+----
+true
+
+# urgent, and nobody has taken it
+query I
+SELECT (SELECT list(key ORDER BY key) FROM j.issues WHERE priority.name IN ('Highest', 'High') AND assignee IS NULL AND status.category <> 'done')
+     IS NOT DISTINCT FROM (SELECT list(key ORDER BY key) FROM backlog WHERE priority IN ('Highest', 'High') AND assignee IS NULL);
+----
+true
+
+# the week before the newest issue, in local time
+statement ok
+SET VARIABLE newest = (SELECT max(created) FROM j.issues);
+
+query I
+SELECT count(*) = (SELECT count(*) FILTER (created >= getvariable('newest') - INTERVAL 7 DAY) FROM j.issues) AND count(*) > 0
+FROM j.issues WHERE created >= getvariable('newest') - INTERVAL 7 DAY;
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE 'leak' IN labels) = (SELECT count(*) FILTER (list_contains(labels, 'leak')) FROM j.issues);
+----
+true
+
+# EXPLAIN shows what Jira is asked
+query II
+EXPLAIN SELECT key FROM j.issues WHERE priority.name = 'High';
+----
+physical_plan	<REGEX>:.*priority = "High".*
+
+# a filter copied from Jira's search page
+query I
+SELECT (SELECT list(key ORDER BY key) FROM jira_query('j', 'statusCategory != Done AND priority in (Highest, High) ORDER BY created DESC'))
+     IS NOT DISTINCT FROM (SELECT list(key ORDER BY key) FROM backlog WHERE priority IN ('Highest', 'High'));
+----
+true
+
+# the five newest, in the order of the JQL, narrowed in SQL
+query I
+SELECT list(created) = list_reverse_sort(list(created)) AND count(*) = 5
+FROM (SELECT created FROM jira_query('j', 'labels is not EMPTY OR labels is EMPTY ORDER BY created DESC') LIMIT 5);
+----
+true
+
+# typos in JQL: Jira would find nothing and say nothing
+statement error
+SELECT key FROM jira_query('j', 'prority = High');
+----
+jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. Did you mean 'priority'? A search would find nothing, without an error
+
+statement error
+SELECT key FROM jira_query('j', 'priority = Urgentest');
+----
+jira_query: Jira cannot read this JQL: The value 'Urgentest' does not exist for the field 'priority'. A search would find nothing, without an error
+
+# in SQL a value that does not exist is simply an empty answer
+query I
+SELECT count(*) FROM j.issues WHERE priority.name = 'Urgentest';
+----
+0
+
+# a quick, rough number
+query I
+SELECT count > 0 FROM jira_approximate_count('j', 'statusCategory != Done');
+----
+true

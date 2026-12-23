@@ -1,0 +1,107 @@
+# name: test/sql/stories/bulk_import.test
+# description: STORY: an engineer imports defects from another system; Jira rejects one row, which is corrected and sent again alone
+# group: [jira_stories]
+# Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and deletes them at the end.
+
+require jira
+
+require json
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_STORY_LABEL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+CREATE MACRO mine(labels) AS '${JIRA_STORY_LABEL}' IN labels AND 'story-bulk-import' IN labels;
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0
+
+statement ok
+CREATE TABLE defects AS SELECT * FROM (VALUES
+  (1, 'D-1001', 'Pump restarts after power loss', 'Bug'),
+  (2, 'D-1002', 'Export drops umlauts (ä, ö, ü)', 'Bug'),
+  (3, 'D-1003', 'Seal leaks above 8 bar', 'Defect'),
+  (4, 'D-1004', 'Alarm says "null"', 'Bug')) t(row, defect, title, type);
+
+# too many at once: every watcher would get mails
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Bug'}, 'Imported defect ' || i, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-bulk-import'] FROM range(60) r(i);
+----
+this COMMIT changes 60 issues, and Jira mails the watchers of each. Nothing was sent. SET jira_notify_users = true to allow it, or raise jira_notify_limit (50)
+
+query II
+SELECT count(*), list(DISTINCT status) FROM jira_last_commit();
+----
+60	[skipped]
+
+# 'Defect' is no issue type here: that row is rejected, the others stay
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': type}, title, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-bulk-import'] FROM defects ORDER BY row;
+----
+Jira rejected 1 of 4 changes; 3 were applied and stay applied (Jira has no rollback). First rejected: insert of row 3 ('Seal leaks above 8 bar'): Issue Type: Specify a valid issue type. See jira_last_commit()
+
+# which defect became which issue
+statement ok
+CREATE TABLE imported AS
+SELECT d.defect, d.row, c.key, c.status, c.error_message FROM jira_last_commit() c JOIN defects d ON d.row = c.seq;
+
+query III
+SELECT defect, status, error_message FROM imported ORDER BY defect;
+----
+D-1001	applied	NULL
+D-1002	applied	NULL
+D-1003	rejected	Issue Type: Specify a valid issue type
+D-1004	applied	NULL
+
+query I
+SELECT count(*) FROM imported m JOIN j.issues i ON i.key = m.key JOIN defects d ON d.defect = m.defect WHERE i.summary = d.title;
+----
+3
+
+# only the rejected row again, corrected
+statement ok
+UPDATE defects SET type = 'Bug' WHERE defect = 'D-1003';
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': type}, title, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-bulk-import']
+FROM defects WHERE defect IN (SELECT defect FROM imported WHERE status = 'rejected');
+
+# every defect is there exactly once
+query II
+SELECT count(*), count(DISTINCT summary) FROM j.issues WHERE mine(labels);
+----
+4	4
+
+query I
+DELETE FROM jw.issues WHERE mine(labels);
+----
+4
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0

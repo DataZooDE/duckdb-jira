@@ -1,0 +1,94 @@
+# name: test/sql/stories/scrum_master.test
+# description: STORY: a scrum master reports a sprint: what was planned, what is done, what moved over from the sprint before
+# group: [jira_stories]
+# Holds on any site: answers are compared with the same question asked another way.
+# Needs a board with sprints. customfield_10016 is the field of the points: its label differs from site to site.
+
+require jira
+
+require icu
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+# the board and its sprints
+statement ok
+SET VARIABLE board = (SELECT min(id) FROM j.boards WHERE type IN ('scrum', 'simple') AND project_key = '${JIRA_STORY_PROJECT}');
+
+query I
+SELECT count(*) > 0 AND count(*) = count(DISTINCT id) AND bool_and(state IN ('closed', 'active', 'future'))
+FROM j.sprints WHERE board_id = getvariable('board');
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.sprints WHERE state = 'active') = (SELECT count(*) FILTER (state = 'active') FROM j.sprints);
+----
+true
+
+# points per sprint; an issue that moved over counts in each sprint it was in
+statement ok
+CREATE TABLE sprint_report AS
+SELECT s.name AS sprint, s.state, count(i.id) AS issues, count(i.id) FILTER (i.status.category = 'done') AS done, sum(i.points) AS points
+FROM j.sprints s
+LEFT JOIN (SELECT id, status, customfield_10016 AS points, unnest(sprint.id) AS sprint_id FROM j.issues) i ON i.sprint_id = s.id
+WHERE s.board_id = getvariable('board') GROUP BY ALL;
+
+query I
+SELECT bool_and(done <= issues) AND sum(issues) > 0 FROM sprint_report;
+----
+true
+
+# the issues of the running sprint, asked in two ways
+query I
+SELECT (SELECT list(key ORDER BY key) FROM j.issues WHERE 'active' IN sprint.state)
+     IS NOT DISTINCT FROM (SELECT list(DISTINCT i.key ORDER BY i.key) FROM j.issues i JOIN j.sprints s ON s.id IN i.sprint.id WHERE s.state = 'active');
+----
+true
+
+statement ok
+SET VARIABLE sprint = (SELECT min(id) FROM j.sprints WHERE state = 'active');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE getvariable('sprint') IN sprint.id) = (SELECT count(*) FILTER (list_contains(sprint.id, getvariable('sprint'))) FROM j.issues);
+----
+true
+
+# carried over: in more than one sprint
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE len(sprint.id) > 1)
+     = (SELECT count(*) FROM (SELECT id FROM (SELECT id, unnest(sprint.id) FROM j.issues) GROUP BY id HAVING count(*) > 1));
+----
+true
+
+# progress of the epics through their children
+query I
+SELECT count(*) > 0 AND bool_and(e.issue_type.name = 'Epic')
+FROM j.issues e JOIN j.issues c ON c.parent.id = e.id WHERE c.issue_type.name = 'Story';
+----
+true
+
+# the release plan
+query I
+SELECT count(*) = (SELECT count(DISTINCT id) FROM j.versions) AND bool_and(project_key = '${JIRA_STORY_PROJECT}') IS NOT FALSE FROM j.versions;
+----
+true
+
+query I
+SELECT count(*) FROM j.issues i WHERE EXISTS (SELECT 1 FROM (SELECT unnest(i.fix_versions.id) AS id) f WHERE f.id NOT IN (SELECT id FROM j.versions));
+----
+0

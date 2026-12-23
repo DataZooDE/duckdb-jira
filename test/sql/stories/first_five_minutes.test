@@ -1,0 +1,140 @@
+# name: test/sql/stories/first_five_minutes.test
+# description: STORY: someone connects to Jira for the first time, makes the usual mistakes, looks around and gets a result
+# group: [jira_stories]
+# Holds on any site: answers are compared with the same question asked another way.
+# DuckDB's own messages are asserted in part, the extension's in full; <REGEX> only where the text names the site.
+
+require jira
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+# forgets the token, then the site
+statement error
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL 'bot@example.com');
+----
+jira: API_TOKEN is required for provider api_token (create one in your Atlassian account under Security, API tokens)
+
+statement error
+CREATE SECRET j (TYPE jira, EMAIL 'bot@example.com', API_TOKEN 'x');
+----
+jira: SITE is required, for example SITE 'acme.atlassian.net'
+
+# names neither the site nor a secret
+statement error
+ATTACH '' AS j (TYPE jira);
+----
+ATTACH needs the site or a secret: ATTACH 'acme.atlassian.net' AS j (TYPE jira), with a secret for it: CREATE SECRET (TYPE jira, SITE 'acme.atlassian.net', EMAIL '...', API_TOKEN '...')
+
+# a wrong token: Jira would answer every search with "no issues", so ATTACH has to notice
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN 'wrong');
+
+query II
+SELECT ok, http_status FROM jira_ping('j');
+----
+false	401
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j);
+----
+Jira 401 on GET /rest/api/3/myself: Client must be authenticated to access this resource. The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+query I
+SELECT ok AND user_name <> '' AND time_zone <> '' FROM jira_ping('j');
+----
+true
+
+# a typo in the project key: Jira would find nothing
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['NOSUCHPROJECT']);
+----
+<REGEX>:.*ATTACH: project 'NOSUCHPROJECT' does not exist, or secret 'j' may not see it\. Projects it can see: [A-Z].*
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+query I
+SHOW TABLES FROM j;
+----
+boards
+changelog
+comments
+components
+issues
+projects
+sprints
+users
+versions
+worklogs
+
+query IIII
+SELECT column_name, field_id, jira_type, duckdb_type FROM jira_describe('j', 'issues')
+WHERE column_name IN ('summary', 'due_date', 'labels', 'issue_type') ORDER BY column_name;
+----
+due_date	duedate	date	DATE
+issue_type	issuetype	issuetype	STRUCT(id VARCHAR, "name" VARCHAR)
+labels	labels	array	VARCHAR[]
+summary	summary	string	VARCHAR
+
+# the first real questions
+query I
+SELECT count(*) FROM (SELECT key, summary, status.name, assignee.name FROM j.issues LIMIT 10);
+----
+10
+
+query I
+SELECT count(*) > 0 AND count(*) = count(DISTINCT id) AND bool_and(starts_with(key, '${JIRA_STORY_PROJECT}-')) FROM j.issues;
+----
+true
+
+# one issue by its key, as on the screen
+statement ok
+SET VARIABLE one = (SELECT min(key) FROM j.issues);
+
+query I
+SELECT count(*) = 1 AND bool_and(summary <> '') FROM j.issues WHERE key = getvariable('one');
+----
+true
+
+# typos: DuckDB suggests the right name
+statement error
+SELECT * FROM j.isues;
+----
+Did you mean "issues"?
+
+statement error
+SELECT sumary FROM j.issues;
+----
+Candidate bindings: "summary"
+
+# compares a struct with a text: DuckDB's words, which the README explains
+statement error
+SELECT count(*) FROM j.issues WHERE status = 'Done';
+----
+STRUCT
+
+# tries to change something: the ATTACH was read-only
+statement error
+UPDATE j.issues SET summary = 'x' WHERE key = getvariable('one');
+----
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+
+statement error
+CREATE TABLE j.my_issues AS SELECT key FROM j.issues;
+----
+CREATE TABLE is not supported on an attached Jira site. To keep a result, create it in a local database, for example: CREATE TABLE memory.main.my_copy AS SELECT ...
+
+statement ok
+DETACH j;

@@ -1,0 +1,191 @@
+# name: test/sql/stories/team_writes.test
+# description: STORY: a team lead plans a small epic: creates it with its stories, comments, moves work along, reads it back and cleans up
+# group: [jira_stories]
+# Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and deletes them at the end.
+
+require jira
+
+require json
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_STORY_LABEL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+# writing needs an ATTACH that says so
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+SET VARIABLE tags = ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-team-writes'];
+
+statement ok
+CREATE MACRO mine(labels) AS '${JIRA_STORY_LABEL}' IN labels AND 'story-team-writes' IN labels;
+
+# leftovers of a run that stopped half-way would make the counts below wrong
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0
+
+# a new issue cannot start in the middle of its workflow
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, status) VALUES ({'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, 'Replace the seals', {'name': 'Done'});
+----
+INSERT issues.status: a new issue starts in the first status of its workflow. Leave status out and UPDATE it after COMMIT
+
+# the epic first: Jira gives it its key at COMMIT, and the stories need the key
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+VALUES ({'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Epic'}, 'Pump controller speaks MQTT', getvariable('tags'));
+
+query IIII
+SELECT seq, op, status, verification FROM jira_last_commit();
+----
+1	insert	applied	matched
+
+statement ok
+SET VARIABLE epic = (SELECT key FROM jira_last_commit());
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, description, due_date, parent, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Story'}, title, 'As a service engineer I see it on my phone.' || chr(10) || chr(10) || 'Tested in hall 3.',
+       DATE '2027-03-31', {'key': getvariable('epic')}, getvariable('tags')
+FROM (VALUES ('Publish the flow rate'), ('Publish the seal temperature'), ('Retry after a lost connection')) t(title);
+
+# nothing is in Jira yet, and the transaction itself does not see its changes
+query I
+SELECT count(*) FROM jw.issues WHERE mine(labels);
+----
+1
+
+statement ok
+COMMIT;
+
+query III
+SELECT list(summary ORDER BY seq), list(DISTINCT status), count(DISTINCT key) FROM jira_last_commit();
+----
+[Publish the flow rate, Publish the seal temperature, Retry after a lost connection]	[applied]	3
+
+# read back at once, although Jira's search needs a moment
+query III
+SELECT count(*), bool_and(due_date = DATE '2027-03-31'), bool_and(description LIKE 'As a service engineer%Tested in hall 3.')
+FROM j.issues WHERE parent.key = getvariable('epic');
+----
+3	true	true
+
+# work begins, without mails to the watchers for the new date
+statement ok
+SET jira_notify_users = false;
+
+query I
+UPDATE jw.issues SET due_date = DATE '2027-04-15' WHERE mine(labels) AND summary = 'Publish the flow rate';
+----
+1
+
+statement ok
+RESET jira_notify_users;
+
+query I
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE mine(labels) AND summary = 'Publish the flow rate';
+----
+1
+
+query III
+SELECT op, status, verification FROM jira_last_commit();
+----
+transition	applied	matched
+
+query II
+SELECT status.name, due_date FROM j.issues WHERE mine(labels) AND summary = 'Publish the flow rate';
+----
+In Progress	2027-04-15
+
+# a comment, and the hours
+statement ok
+INSERT INTO jw.comments (issue_key, body)
+SELECT key, 'The first messages arrive in the test broker.' FROM j.issues WHERE mine(labels) AND summary = 'Publish the flow rate';
+
+statement ok
+INSERT INTO jw.worklogs (issue_key, started, time_spent_seconds)
+SELECT key, TIMESTAMPTZ '2026-12-22 09:00:00+01', 5400 FROM j.issues WHERE mine(labels) AND summary = 'Publish the flow rate';
+
+query II
+SELECT (SELECT body FROM j.comments WHERE issue_id = i.id), (SELECT sum(time_spent_seconds) FROM j.worklogs WHERE issue_id = i.id)
+FROM j.issues i WHERE mine(labels) AND summary = 'Publish the flow rate';
+----
+The first messages arrive in the test broker.	5400
+
+# and the history says what happened
+query II
+SELECT from_text <> to_text, to_text FROM j.changelog WHERE field_id = 'status'
+  AND issue_id = (SELECT id FROM j.issues WHERE mine(labels) AND summary = 'Publish the flow rate');
+----
+true	In Progress
+
+# changes his mind
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET summary = 'Never mind' WHERE mine(labels);
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels) AND summary = 'Never mind';
+----
+0
+
+# what an INSERT cannot promise
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, 'x') RETURNING key;
+----
+RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
+
+# cleaning up: deleting needs ALLOW_DELETE, and a WHERE clause
+statement error
+DELETE FROM jw.issues WHERE mine(labels);
+----
+<REGEX>:.*'jw' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true\).*
+
+statement ok
+ATTACH '' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement error
+DELETE FROM jw_delete.issues;
+----
+DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+query I
+DELETE FROM jw_delete.issues WHERE mine(labels);
+----
+4
+
+query II
+SELECT list(DISTINCT op), list(DISTINCT status) FROM jira_last_commit();
+----
+[delete]	[applied]
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0

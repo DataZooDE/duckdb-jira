@@ -1,0 +1,134 @@
+# name: test/sql/stories/nightly_mirror.test
+# description: STORY: a nightly job mirrors the issues of a project into a local database: all of them once, then changes, new and deleted ones
+# group: [jira_stories]
+# Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and deletes them at the end.
+
+require jira
+
+require json
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_STORY_LABEL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE MACRO mine(labels) AS '${JIRA_STORY_LABEL}' IN labels AND 'story-mirror' IN labels;
+
+statement ok
+SET VARIABLE filter = 'labels = "${JIRA_STORY_LABEL}" AND labels = "story-mirror"';
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, title, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-mirror']
+FROM (VALUES ('Order new seals'), ('Calibrate the sensor'), ('Update the manual')) t(title);
+
+# the first night
+query III
+SELECT mode, inserted, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'),
+  fields := ['summary', 'status', 'labels', 'due_date']);
+----
+full	3	0
+
+# during the day one issue changes (without mails to its watchers), one is new, one is deleted
+statement ok
+SET jira_notify_users = false;
+
+statement ok
+UPDATE jw.issues SET due_date = DATE '2027-01-29' WHERE mine(labels) AND summary = 'Order new seals';
+
+statement ok
+RESET jira_notify_users;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+VALUES ({'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, 'Train the new colleague', ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-mirror']);
+
+statement ok
+DELETE FROM jw.issues WHERE mine(labels) AND summary = 'Update the manual';
+
+# the second night
+query IIII
+SELECT mode, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'),
+  fields := ['summary', 'status', 'labels', 'due_date']);
+----
+incremental	1	1	1
+
+query II
+SELECT summary, due_date FROM lake.main.issues ORDER BY summary;
+----
+Calibrate the sensor	NULL
+Order new seals	2027-01-29
+Train the new colleague	NULL
+
+# the mirror equals Jira, row by row
+query I
+SELECT count(*) FROM (
+  (SELECT id, key, summary, status.name FROM j.issues WHERE mine(labels) EXCEPT SELECT id, key, summary, status.name FROM lake.main.issues)
+  UNION ALL
+  (SELECT id, key, summary, status.name FROM lake.main.issues EXCEPT SELECT id, key, summary, status.name FROM j.issues WHERE mine(labels)));
+----
+0
+
+# a night without changes changes nothing
+query III
+SELECT inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'),
+  fields := ['summary', 'status', 'labels', 'due_date']);
+----
+0	0	0
+
+# another list of fields would be another mirror
+statement error
+SELECT * FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'), fields := ['summary']);
+----
+lake.main.issues mirrors the fields summary, status, labels, due_date, not summary; use another target, or full := true to load it anew
+
+# a run commits on its own
+statement ok
+BEGIN;
+
+statement error
+SELECT * FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'));
+----
+jira_sync commits on its own; run it outside BEGIN ... COMMIT
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT count(*), bool_and(committed) FROM lake._jira.sync_runs;
+----
+3	true
+
+statement ok
+DELETE FROM jw.issues WHERE mine(labels);
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0

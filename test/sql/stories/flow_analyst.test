@@ -1,0 +1,107 @@
+# name: test/sql/stories/flow_analyst.test
+# description: STORY: an analyst measures how long work takes, from the change history, and joins comments, hours and a local list
+# group: [jira_stories]
+# Holds on any site: answers are compared with the same question asked another way.
+
+require jira
+
+require icu
+
+require parquet
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+SET TimeZone = 'Europe/Berlin';
+
+# every change of a status, one row each; only this field is asked for
+statement ok
+CREATE TABLE moves AS
+SELECT issue_id, issue_key, from_text, to_text, created FROM j.changelog WHERE field_id = 'status';
+
+query I
+SELECT count(*) > 0 AND bool_and(from_text <> to_text) FROM moves;
+----
+true
+
+# the last change says where the issue is now
+query I
+SELECT count(*) FROM (SELECT issue_id, max_by(to_text, created) AS now_in FROM moves GROUP BY ALL) m
+JOIN j.issues i ON i.id = m.issue_id WHERE i.status.name <> m.now_in;
+----
+0
+
+# days from creation to done, per type
+statement ok
+CREATE TABLE lead_time AS
+SELECT i.issue_type.name AS type, count(*) AS done, round(median(epoch(i.resolved - i.created)) / 86400, 1) AS median_days
+FROM j.issues i WHERE i.status.category = 'done' AND i.resolved IS NOT NULL GROUP BY ALL;
+
+query I
+SELECT sum(done) > 0 AND bool_and(median_days >= 0) FROM lead_time;
+----
+true
+
+# comments of a few issues: the ids go to Jira, not the join
+statement ok
+SET VARIABLE ids = (SELECT list(id) FROM (SELECT id FROM j.issues ORDER BY created LIMIT 20));
+
+query I
+SELECT (SELECT count(*) FROM j.comments WHERE issue_id IN getvariable('ids'))
+     = (SELECT count(*) FROM j.comments c SEMI JOIN (SELECT unnest(getvariable('ids')) AS id) t ON c.issue_id = t.id);
+----
+true
+
+query I
+SELECT count(*) = count(DISTINCT id) AND bool_and(issue_key LIKE '${JIRA_STORY_PROJECT}-%') IS NOT FALSE FROM j.comments;
+----
+true
+
+# hours per person
+query I
+SELECT coalesce(sum(seconds), 0) = (SELECT coalesce(sum(time_spent_seconds), 0) FROM j.worklogs)
+FROM (SELECT author.name AS person, sum(time_spent_seconds) AS seconds FROM j.worklogs GROUP BY ALL);
+----
+true
+
+# a local list on one side, Jira on the other
+statement ok
+CREATE TABLE targets AS SELECT * FROM (VALUES ('Story', 10), ('Bug', 5), ('Task', 7)) t(type, target_days);
+
+query I
+SELECT count(*) = 3 FROM targets LEFT JOIN lead_time USING (type);
+----
+true
+
+# keep a copy: every struct and list survives a round trip through Parquet
+statement ok
+CREATE TABLE copied AS SELECT id, key, status, assignee, labels, components, sprint, description, due_date, created FROM j.issues;
+
+statement ok
+COPY copied TO '{TEST_DIR}/issues.parquet';
+
+query I
+SELECT count(*) FROM (FROM '{TEST_DIR}/issues.parquet' EXCEPT ALL FROM copied);
+----
+0
+
+# everything could be read
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0

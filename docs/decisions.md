@@ -1,6 +1,7 @@
 # Decisions
 
-Assumptions (J-x) are in [assumptions.md](assumptions.md).
+Assumptions (J-x) are in [assumptions.md](assumptions.md). The DuckDB layer (SQL surface, scans, writes, mirror, errors, slices) is
+designed, with its reasons, in [design/duckdb-layer.md](design/duckdb-layer.md).
 
 ## Filters
 
@@ -34,8 +35,9 @@ Jira answers a wrong login and a mistyped field with an empty result (J-6, J-13)
   answer as an error;
 - check a user's JQL with `/jql/parse?validation=strict` before the first page and show its errors.
 
-The same silence would hide a mistake in a pushed filter. Open: check the generated JQL too, where "the value does not
-exist" is a normal empty answer but an unknown field or operator is a bug.
+The same silence would hide a mistake in a pushed filter. So generated terms with names or custom fields are checked the same
+way, where "the value does not exist" is a normal empty answer but an unknown field or operator is not
+([design/duckdb-layer.md](design/duckdb-layer.md) §4).
 
 ## Paging and parallel reads
 
