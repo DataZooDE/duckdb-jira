@@ -7,6 +7,8 @@ import pytest
 
 from conftest import API
 
+LAG = 2.0  # seconds; long enough for the requests in between, also on a busy machine
+
 
 def new(summary):
     return {"fields": {"project": {"key": "SUP"}, "issuetype": {"name": "Task"}, "summary": summary}}
@@ -14,7 +16,7 @@ def new(summary):
 
 @pytest.mark.assumption("J-19")
 def test_search_lags_behind_writes_unless_issues_are_reconciled(client, mock, search):
-    mock.post("/config", json={"index_lag": 0.4})
+    mock.post("/config", json={"index_lag": LAG})
     made = client.post(f"{API}/issue", json=new("Brandneu")).json()
     client.put(f"{API}/issue/SUP-2", json={"fields": {"labels": ["fresh"]}})
     gone = client.get(f"{API}/issue/SUP-5").json()["id"]
@@ -27,7 +29,7 @@ def test_search_lags_behind_writes_unless_issues_are_reconciled(client, mock, se
     now = search("project = SUP", reconcileIssues=[int(made["id"]), int(gone)])
     assert made["key"] in now and "SUP-5" not in now
     assert search("labels = fresh", reconcileIssues=[int(sup2)]) == ["SUP-2"]
-    time.sleep(0.45)
+    time.sleep(LAG)
     assert made["key"] in search("project = SUP") and "SUP-5" not in search("project = SUP")
     assert search("labels = fresh") == ["SUP-2"]
 
@@ -36,7 +38,7 @@ def test_search_lags_behind_writes_unless_issues_are_reconciled(client, mock, se
 def test_a_lagging_filter_returns_present_values(client, mock):
     """Observed: the filter still uses the old label while the issue is returned with the new one."""
     client.put(f"{API}/issue/SUP-2", json={"fields": {"labels": ["old"]}})
-    mock.post("/config", json={"index_lag": 0.4})
+    mock.post("/config", json={"index_lag": LAG})
     client.put(f"{API}/issue/SUP-2", json={"fields": {"labels": ["new"]}})
 
     def labels(jql):
@@ -44,7 +46,7 @@ def test_a_lagging_filter_returns_present_values(client, mock):
         return [i["fields"]["labels"] for i in r.json()["issues"]]
     assert labels("labels = new") == []
     assert labels("labels = old") == [["new"]]
-    time.sleep(0.45)
+    time.sleep(LAG)
     assert labels("labels = new") == [["new"]] and labels("labels = old") == []
 
 
