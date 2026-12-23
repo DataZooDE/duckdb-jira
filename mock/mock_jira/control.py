@@ -20,8 +20,8 @@ from .render import TRANSLATIONS
 class Control:
     locale: str = "en_US"  # of every user
     browse_users: bool = True  # the global right "Browse users and groups"
-    comments_inside: int | None = None  # how many an issue brings: all
-    worklogs_inside: int = 20  # by the OpenAPI document
+    comments_inside: int | None = None  # how many an issue brings: 20 in a list, 100 by itself (J-43)
+    worklogs_inside: int = 20  # measured
     max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
     log: list[dict[str, Any]] = field(default_factory=list)
     faults: Faults = field(default_factory=Faults)

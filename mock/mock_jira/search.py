@@ -11,6 +11,7 @@ from flask import Flask, Response, g, jsonify, request
 from .errors import ApiError
 from .jql_parse import JqlSyntaxError, Query, parse
 from .jql_sql import Compiled, Compiler
+from .properties import with_properties
 from .render import unknown_fields, wanted_fields
 
 API = "/rest/api/3"
@@ -21,11 +22,11 @@ MAX_RECONCILE = 50
 
 @dataclass(frozen=True)
 class Position:
-    """Where the next page starts: behind this issue. An issue created meanwhile is found if it sorts behind it."""
+    """Where the next page starts: behind the last delivered issue that is still found. So a deleted or changed issue
+    shifts nothing, and one that comes in before that place is not seen."""
     user: str
     jql: str
-    last_id: int
-    count: int
+    delivered: tuple[int, ...]
 
 
 def read_query(jql: Any) -> Query:
@@ -84,29 +85,33 @@ def register(app: Flask, site) -> None:
         if len(reconcile) > MAX_RECONCILE:
             raise ApiError(400, f"The max number of issues to reconcile is {MAX_RECONCILE}.")
         found = rows(query, source(reconcile))
-        start = _start(sent.get("nextPageToken"), jql, found)
+        before = _delivered(sent.get("nextPageToken"), jql)
+        place = {r["id"]: i for i, r in enumerate(found)}
+        start = next((place[i] + 1 for i in reversed(before) if i in place), 0)
         if names == ["id"]:
             page = found[start:start + size]
             issues = [{"id": str(r["id"])} for r in page]
         else:
             page = found[start:start + min(size, site.control.max_page)]
             wanted = wanted_fields(names)
+            # observed: only the filter lags. An issue that is deleted and still listed brings no fields, and is left out.
             present = {r["id"]: r for r in store.issues(g.user, [str(r["id"]) for r in page])}
-            issues = [g.render.issue(present.get(r["id"], r), wanted) for r in page]  # observed: only the filter lags
+            asked = sent.get("properties") or []
+            issues = [with_properties(store, g.render.issue(present[r["id"]], wanted), asked) for r in page if r["id"] in present]
         out: dict[str, Any] = {"issues": issues}
         last = start + len(page) >= len(found)
         if not last:
             out["nextPageToken"] = secrets.token_urlsafe(24)
-            tokens[out["nextPageToken"]] = Position(g.user.name, jql, page[-1]["id"], start + len(page))
+            tokens[out["nextPageToken"]] = Position(g.user.name, jql, before + tuple(r["id"] for r in page))
         return jsonify(out | {"isLast": last})
 
-    def _start(token: str | None, jql: str, found: list[dict[str, Any]]) -> int:
+    def _delivered(token: str | None, jql: str) -> tuple[int, ...]:
         if not token:
-            return 0
+            return ()
         at = tokens.get(token)
         if at is None or (at.user, at.jql) != (g.user.name, jql):
             raise ApiError(400, "The provided next page token is invalid or expired.")
-        return next((i + 1 for i, r in enumerate(found) if r["id"] == at.last_id), at.count)
+        return at.delivered
 
     @app.post(f"{API}/search/approximate-count")
     def count() -> Response:

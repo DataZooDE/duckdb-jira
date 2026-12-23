@@ -26,16 +26,20 @@ def read(client, key, *fields):
     return r.json()["issues"][0]["fields"]
 
 
-@pytest.mark.assumption("J-43")  # how many come inside an issue is not measured (M-8): 20 worklogs by the OpenAPI document
-def test_an_issue_brings_only_the_first_comments_and_worklogs(client, mock):
-    mock.post("/change", json=[{"add_comment": "DEV-4", "count": 30}, {"add_worklog": "DEV-4", "count": 25}]).raise_for_status()
+@pytest.mark.assumption("J-43")  # measured: the newest 20 comments, the oldest 20 worklogs
+def test_an_issue_brings_only_some_comments_and_worklogs(client, mock):
+    mock.post("/change", json=[{"add_comment": "DEV-4", "count": 30}, {"add_worklog": "DEV-4", "count": 125}]).raise_for_status()
     f = read(client, "DEV-4", "comment", "worklog")
-    assert [(f[n]["total"], f[n]["maxResults"], len(f[n][n + "s"])) for n in ("comment", "worklog")] == [(30, 30, 30), (25, 20, 20)]
+    total = f["comment"]["total"]
+    assert (f["comment"]["startAt"], f["comment"]["maxResults"], len(f["comment"]["comments"])) == (total - 20, 20, 20)
+    assert (f["worklog"]["startAt"], f["worklog"]["maxResults"], len(f["worklog"]["worklogs"])) == (0, 20, 20)
+    # one page of the worklogs holds more than one of the comments does
+    assert len(client.get(f"{API}/issue/DEV-4/worklog").json()["worklogs"]) == f["worklog"]["total"]
     mock.post("/config", json={"comments_inside": 10, "worklogs_inside": 5}).raise_for_status()
     f = read(client, "DEV-4", "comment", "worklog")
-    assert [(f[n]["total"], len(f[n][n + "s"])) for n in ("comment", "worklog")] == [(30, 10), (25, 5)]
+    assert [(f[n]["total"], len(f[n][n + "s"])) for n in ("comment", "worklog")] == [(30, 10), (125, 5)]
     for what in ("comment", "worklog"):
-        r = client.get(f"{API}/issue/DEV-4/{what}", params={"startAt": 10, "maxResults": 100}).json()
+        r = client.get(f"{API}/issue/DEV-4/{what}", params={"startAt": 10, "maxResults": 5000 if what == "worklog" else 100}).json()
         assert (r["total"], len(r[what + "s"])) == (f[what]["total"], f[what]["total"] - 10)
 
 

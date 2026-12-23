@@ -20,7 +20,8 @@ def test_search_lags_behind_writes_unless_issues_are_reconciled(client, mock, se
     gone = client.get(f"{API}/issue/SUP-5").json()["id"]
     client.delete(f"{API}/issue/SUP-5")
     assert client.get(f"{API}/issue/{made['key']}").status_code == 200  # reading by id does not lag
-    assert made["key"] not in search("project = SUP") and "SUP-5" in search("project = SUP")
+    listed = client.post(f"{API}/search/jql", json={"jql": "project = SUP", "maxResults": 5000}).json()["issues"]
+    assert made["key"] not in search("project = SUP") and {"id": gone} in listed  # without fields, a deleted one is still listed
     assert search("labels = fresh") == []
     sup2 = client.get(f"{API}/issue/SUP-2").json()["id"]
     now = search("project = SUP", reconcileIssues=[int(made["id"]), int(gone)])

@@ -26,7 +26,7 @@ class Renderer:
     """Looks each referenced record up once, so that a page of issues needs few queries."""
 
     def __init__(self, store, time_zone: str, base: str, locale: str = "en_US",
-                 inside: tuple[int | None, int] = (None, 20)) -> None:
+                 inside: tuple[int, int] = (20, 20)) -> None:
         self.store, self.zone, self.base = store, ZoneInfo(time_zone), base.rstrip("/") + "/rest/api/3"
         self.known: dict[tuple[str, Any], Any] = {}
         self.translations = TRANSLATIONS[locale]
@@ -142,10 +142,12 @@ class Renderer:
                 "self": f"{self.base}/issue/{row['id']}", "key": row["key"], "fields": fields}
 
     def children(self, what: str, issue_id: int) -> dict[str, Any]:
-        """The first page inside an issue."""
+        """The page inside an issue: of the comments the newest, of the worklogs the oldest (J-43)."""
         rows = self.store.rows(f"SELECT * FROM {what} WHERE issue_id = ? ORDER BY id", [issue_id])
-        limit = len(rows) if self.inside[what] is None else self.inside[what]
-        return {what + "s": [getattr(self, what)(r) for r in rows[:limit]], "maxResults": limit, "total": len(rows), "startAt": 0}
+        limit = self.inside[what]
+        start = max(0, len(rows) - limit) if what == "comment" else 0
+        return {what + "s": [getattr(self, what)(r) for r in rows[start:start + limit]], "maxResults": limit, "total": len(rows),
+                "startAt": start}
 
     def comment(self, row: dict[str, Any]) -> dict[str, Any]:
         author = self.person(row["author"])

@@ -12,6 +12,7 @@ from . import changes
 from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
+from .properties import add_properties, properties_of, with_properties
 from .render import wanted_fields
 from .store import now
 from .write_fields import FieldError, FieldWriter, check_document, parse_time
@@ -40,7 +41,13 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/issue/<id_or_key>")
     def read(id_or_key: str) -> Response:
-        return jsonify(g.render.issue(issue_of(id_or_key), wanted_fields([request.args.get("fields", "*all")])))
+        row = issue_of(id_or_key)
+        if site.control.comments_inside is None:
+            g.render.inside["comment"] = 100  # observed: an issue by itself brings more comments than one in a list
+        out = g.render.issue(row, wanted_fields([request.args.get("fields", "*all")]))
+        if "comment" in out["fields"] and site.control.comments_inside is None:  # alone, it names how many it brought
+            out["fields"]["comment"]["maxResults"] = len(out["fields"]["comment"]["comments"])
+        return jsonify(out)
 
     # ---------------------------------------------------------------- create
     def create_one(update: dict[str, Any]) -> dict[str, str]:
@@ -64,6 +71,7 @@ def register(app: Flask, site) -> None:
             defaults = {"status": 10010, "priority": 3, "creator": g.user.account_id, "reporter": g.user.account_id,
                         "created": at, "updated": at, "statuscategorychangedate": at, "restricted": False}
             id_ = store.insert("issue", **lists | defaults | values | {"key": f"{project}-{number}", "num": number})
+            add_properties(store, "issue", id_, update.get("properties"))
             store.touched(id_)
         return {"id": str(id_), "key": f"{project}-{number}", "self": f"{request.host_url}rest/api/3/issue/{id_}"}
 
@@ -96,15 +104,19 @@ def register(app: Flask, site) -> None:
     def edit(id_or_key: str) -> Response:
         row = issue_of(id_or_key)
         sent = body()
-        if g.strict and set(sent) - {"fields"}:
-            raise ApiError(400, "mock strict mode: only 'fields' of an edit is known")
+        if g.strict and set(sent) - {"fields", "properties"}:
+            raise ApiError(400, "mock strict mode: only 'fields' and 'properties' of an edit are known")
         values, errors = FieldWriter(store, g.user).prepare(sent.get("fields", {}))
         if "summary" in values and not (values["summary"] or "").strip():
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
             raise ApiError(400, **errors)
         changes.change(store, g.render, g.user, row, values)
-        return Response(status=204)
+        add_properties(store, "issue", row["id"], sent.get("properties"))
+        if request.args.get("returnIssue") != "true":
+            return Response(status=204)
+        wanted = list(sent.get("fields") or {}) or wanted_fields(["*all"])  # observed: the edited fields, or all
+        return jsonify(g.render.issue(issue_of(str(row["id"])), wanted))
 
     @app.delete(f"{API}/issue/<id_or_key>")
     def delete(id_or_key: str) -> Response:
@@ -144,13 +156,19 @@ def register(app: Flask, site) -> None:
     def children(what: str, id_or_key: str) -> Response:
         row = issue_of(id_or_key)
         rows = store.rows(f"SELECT * FROM {what} WHERE issue_id = ? ORDER BY id", [row["id"]])
-        default = 50 if what == "comment" else 5000
-        p = page([getattr(g.render, what)(r) for r in rows], default)
+        most = 100 if what == "comment" else 5000  # measured: both the default and the most
+        out = [getattr(g.render, what)(r) for r in rows]
+        if "properties" in request.args.get("expand", "").split(","):
+            for item, r in zip(out, rows):
+                item["properties"] = [{"key": k, "value": v} for k, v in properties_of(store, what, r["id"]).items()]
+        p = page(out, most, most)
         return jsonify({"startAt": p["startAt"], "maxResults": p["maxResults"], "total": p["total"], what + "s": p["values"]})
 
-    def add_child(what: str, id_or_key: str, **values: Any) -> Response:
+    def add_child(what: str, id_or_key: str, properties: Any = None, **values: Any) -> Response:
         row, at = issue_of(id_or_key), now()
         id_ = store.insert(what, issue_id=row["id"], author=g.user.account_id, created=at, updated=at, **values)
+        add_properties(store, what, id_, properties)
+        changes.bump(store, row["id"])
         response = jsonify(getattr(g.render, what)(store.one(f"SELECT * FROM {what} WHERE id = ?", [id_])))
         response.status_code = 201
         return response
@@ -162,7 +180,7 @@ def register(app: Flask, site) -> None:
     @app.post(f"{API}/issue/<id_or_key>/comment")
     def add_comment(id_or_key: str) -> Response:
         try:
-            return add_child("comment", id_or_key, body=check_document(body().get("body")))
+            return add_child("comment", id_or_key, body().get("properties"), body=check_document(body().get("body")))
         except FieldError as e:
             raise ApiError(400, comment=str(e)) from None
 
@@ -180,7 +198,7 @@ def register(app: Flask, site) -> None:
             raise ApiError(400, worklog=str(e)) from None
         if not isinstance(sent.get("timeSpentSeconds"), int) or sent["timeSpentSeconds"] <= 0:
             raise ApiError(400, timeLogged="You must indicate the time spent working.")
-        return add_child("worklog", id_or_key, comment=comment, started=started, seconds=sent["timeSpentSeconds"])
+        return add_child("worklog", id_or_key, sent.get("properties"), comment=comment, started=started, seconds=sent["timeSpentSeconds"])
 
     # ---------------------------------------------------------------- many issues at once
     @app.post(f"{API}/issue/bulkfetch")
@@ -196,7 +214,8 @@ def register(app: Flask, site) -> None:
         rows = store.issues(g.user, ids)
         failing = {str(i).upper() for i in g.fault.spec.get("issue_errors", [])} if g.fault else set()
         failed = [r for r in rows if failing & {str(r["id"]), r["key"]}]
-        issues = [g.render.issue(r, wanted_fields(names)) for r in rows if r not in failed]
+        asked = sent.get("properties") or []
+        issues = [with_properties(store, g.render.issue(r, wanted_fields(names)), asked) for r in rows if r not in failed]
         message = g.fault.spec.get("message", "Mock: the issue could not be loaded.") if failed else ""
         errors = [{"id": str(r["id"]), "errorMessage": message} for r in failed]
         return jsonify({"expand": "names,schema", "issues": issues, "issueErrors": errors})

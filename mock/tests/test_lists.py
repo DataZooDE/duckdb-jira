@@ -66,3 +66,10 @@ def test_users_without_the_right_to_browse_them(client, mock):
     r = client.get(f"{API}/users/search")
     assert (r.status_code, r.json()["errorMessages"]) == (403, ["Mock: you may not browse users and groups."])
     assert client.get(f"{API}/myself").status_code == 200
+
+
+@pytest.mark.assumption("J-42")  # measured: 0 is the default size, a start before 0 is refused
+def test_odd_pages_of_users(client):
+    every = client.get(f"{API}/users/search").json()
+    assert client.get(f"{API}/users/search", params={"maxResults": 0}).json() == every
+    assert client.get(f"{API}/users/search", params={"startAt": -1}).status_code == 400

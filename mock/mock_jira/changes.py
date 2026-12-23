@@ -33,6 +33,8 @@ VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "a
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
     """Stores the values that differ, and one changelog entry for all of them. more: further entries of that changelog."""
     values = {name: v for name, v in values.items() if v != row[name]}
+    if not values and not more:
+        return  # observed: the same value again leaves `updated` as it is
     logged = [n for n in values if n in BY_ID and n not in ("resolutiondate", "statuscategorychangedate")]
     items = [change_item(render, store.field(n), row[n], values[n]) for n in logged if n != "project"] + (more or [])
     at = now()
@@ -46,8 +48,19 @@ def change(store, render: Renderer, user: User, row: dict[str, Any], values: dic
         store.touched(row["id"])
 
 
+def bump(store, issue_id: int) -> None:
+    """A new comment or worklog moves `updated` of its issue."""
+    with store.lock:
+        store.con.execute("UPDATE issue SET updated = ? WHERE id = ?", [now(), issue_id])
+        store.touched(issue_id)
+
+
 def delete(store, issue_id: int) -> None:
     with store.lock:
+        for what in ("comment", "worklog"):
+            store.con.execute(f"DELETE FROM property WHERE kind = ? AND owner IN (SELECT id FROM {what} WHERE issue_id = ?)",
+                              [what, issue_id])
+        store.con.execute("DELETE FROM property WHERE kind = 'issue' AND owner = ?", [issue_id])
         store.con.execute("DELETE FROM issue WHERE id = ?", [issue_id])
         for table in ("comment", "worklog", "changelog", "moved"):
             store.con.execute(f"DELETE FROM {table} WHERE issue_id = ?", [issue_id])
@@ -100,6 +113,7 @@ def add_child(store, what: str, issue_id: int, count: int) -> None:
     for n in range(count):
         values = {"body": adf(f"Added {n + 1}")} if what == "comment" else {"comment": None, "started": at, "seconds": 900}
         store.insert(what, issue_id=issue_id, author=ADMIN.account_id, created=at, updated=at, **values)
+    bump(store, issue_id)
 
 
 def add_projects(store, wanted: int | list[str]) -> None:

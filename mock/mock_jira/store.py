@@ -36,6 +36,7 @@ TABLES = {
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
     "moved": "id BIGINT, key VARCHAR, issue_id BIGINT",  # the keys that moved issues had
+    "property": "id BIGINT, kind VARCHAR, owner BIGINT, key VARCHAR, value VARCHAR",  # of issues, comments and worklogs
 }
 
 
