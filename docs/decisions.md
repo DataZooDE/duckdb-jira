@@ -49,11 +49,30 @@ The translation (package 2A) also decides:
   error does not name it.
 - **Error 8 for a list** names the first wrong value and shows the whole list corrected. If one of its words has no category, the sentence with the
   right SQL is left out. The words of Jira's screen are understood in any case, in English only.
-- **Open measurements:** M-4 and M-16 are switches in `SiteFacts`, off until somebody turns them on; M-21 is decided by `ids_of`,
+- **Open measurements:** M-4 and M-16 are switches in `SiteFacts` (M-4 is on, see below); M-21 is decided by `ids_of`,
   which answers false for other languages; a user's name (M-22) is refused in `Literal`, where a comment says what to change.
 
 A property test compares random filters over random issues with a small JQL that takes, where the site's behaviour is not
 known, the reading that finds fewer issues.
+
+The lists of names and the checks (package 2C, `jira_names.cpp`):
+
+- **`empty_resolution` is on** (M-4 is measured, J-50). `open_sprints` and `past_sprints` stay off until M-16.
+- **`offset_at` is not filled yet (open):** it needs a time zone database. Time filters are widened by every offset that exists: right, but wide.
+- **Lists are used again for 60 seconds**, whatever `jira_metadata_ttl` says, because a status created meanwhile can share a name. Verdicts of
+  `/jql/parse` are kept for `jira_metadata_ttl`; expired ones are dropped when one is stored.
+- **A project key that the remembered list lacks** reads the list once more, unless it was read during the same call: the project may be
+  new, and Jira would not be asked for its issues. Without that reading a key is not taken for unknown. Names need nothing of the
+  kind, as an unknown name is not sent.
+- **One request for the same thing.** Who asks meanwhile waits and gets the answer or the error. An interrupted query affects only itself.
+- **Paged lists end only at an empty page**, as for the projects of ATTACH: one request more for each.
+- **Every answer of a list must name the logged-in user**, else `/myself` is asked: a list for nobody can lack entries.
+- **Empty lists:** if a needed list of names is empty, `ids_of` is not given, as "no entry has this name" cannot be told from "unknown". If the
+  list of projects is empty, `project_id` is not given. A list that failed or cannot be read is an error and is not remembered.
+- **Languages:** for a user whose language is not English no list of names is read, so filters on the names and ids of statuses, types,
+  priorities and resolutions are not sent (M-21). Project keys are.
+- **User names are never sent** and `/users/search` is not asked: M-22 is shown for one person only.
+- **`Check` says only yes or no.** `jira_query` needs Jira's messages and asks `/jql/parse` itself.
 
 ## Virtual columns for custom fields (spike S-1, 0D)
 
