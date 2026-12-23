@@ -297,6 +297,32 @@ CREATE VIEW j.mine AS SELECT 1 AS a;
 attached in read-only mode
 
 statement error
+# DuckDB binds an index before it looks whether the database is read-only, and its own way writes into the scan's memory as
+# if it were one of DuckDB's tables
+loop i 0 20
+
+statement error
+CREATE INDEX idx ON j.issues(key);
+----
+CREATE INDEX is not supported on an attached Jira site; change the data model in Jira
+
+statement error
+CREATE UNIQUE INDEX idx ON j.issues(key, summary);
+----
+CREATE INDEX is not supported on an attached Jira site; change the data model in Jira
+
+query I
+SELECT count(*) FROM j.issues WHERE key = 'DEV-1';
+----
+1
+
+endloop
+
+statement error
+ALTER TABLE j.issues ADD PRIMARY KEY (key);
+----
+<REGEX>:.*(is not supported on an attached Jira site|attached in read-only mode).*
+
 CREATE SCHEMA j.mine;
 ----
 attached in read-only mode

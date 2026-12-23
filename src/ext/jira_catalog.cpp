@@ -378,6 +378,16 @@ public:
 		throw NotImplementedException(NoTables("CREATE TABLE"));
 	}
 
+	// DuckDB's own way casts the scan's bind data to that of its tables and writes into it.
+	unique_ptr<LogicalOperator> BindCreateIndex(Binder &, CreateStatement &, TableCatalogEntry &,
+	                                            unique_ptr<LogicalOperator>) override {
+		NotSupported("CREATE INDEX");
+	}
+	unique_ptr<LogicalOperator> BindAlterAddIndex(Binder &, TableCatalogEntry &, unique_ptr<LogicalOperator>,
+	                                              unique_ptr<CreateIndexInfo>, unique_ptr<AlterTableInfo>) override {
+		NotSupported("ALTER TABLE");
+	}
+
 	// Writing is not built yet (slice 6), so every ATTACH is read-only; DuckDB plans before it looks at that.
 	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &,
 	                             optional_ptr<PhysicalOperator>) override {
