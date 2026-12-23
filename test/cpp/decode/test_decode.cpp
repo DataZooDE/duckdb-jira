@@ -365,8 +365,15 @@ public:
 	}
 };
 
+//! The libduckdb of an extension's build can carry that extension (1.5.6): the copy under test is the one linked here.
+DBConfig &WithoutLinkedExtensions(DBConfig &config) {
+	config.options.load_extensions = false;
+	return config;
+}
+
 struct Session {
-	DuckDB db {nullptr};
+	DBConfig config;
+	DuckDB db {nullptr, &WithoutLinkedExtensions(config)};
 	Connection con {db};
 	Session() {
 		db.LoadStaticExtension<FailuresExtension>();
@@ -415,9 +422,11 @@ TEST_CASE("a long value is cut between two characters, and one that is no text i
 	for (int i = 0; i < 1000; i++) {
 		euros += "€";
 	}
-	session.Record("a", "1", "\"" + euros + "\"");
-	CHECK(session.Query("SELECT strlen(value) <= 1003, ends_with(value, '...'), starts_with(value, '\"€€') "
-	                    "FROM jira_conversion_failures()") == std::vector<string> {"true|true|true"});
+	session.Record("a", "1", "\"a" + euros + "\""); // the limit falls inside a character
+	const auto value = session.Query("SELECT value FROM jira_conversion_failures()").at(0);
+	CHECK(value.size() <= 1003);
+	CHECK(value.substr(0, 8) == "\"a€€");
+	CHECK(value.substr(value.size() - 6) == "€..."); // no half a character
 	Json bad("\"\xff\"", YYJSON_READ_ALLOW_INVALID_UNICODE);
 	RecordConversionFailure(*session.con.context, "issues", "b", "2", bad.Root(), LogicalType::VARCHAR);
 	CHECK(session.Query("SELECT value FROM jira_conversion_failures() WHERE column_name = 'b'") ==
