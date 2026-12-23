@@ -223,8 +223,10 @@ void Needed(const Pred &pred, std::set<std::string> &names, bool &projects) {
 	if (pred.op != PredOp::EQ && pred.op != PredOp::IN) {
 		return; // nothing else compares a name or a key that is sent
 	}
-	if (pred.part == FieldPart::NAME && (pred.field_id == "status" || pred.field_id == "issuetype" ||
-	                                     pred.field_id == "priority" || pred.field_id == "resolution")) {
+	// an id too: whether it is the name of another entry is asked of ids_of, as JQL could take it for that
+	if ((pred.part == FieldPart::NAME || pred.part == FieldPart::ID) &&
+	    (pred.field_id == "status" || pred.field_id == "issuetype" || pred.field_id == "priority" ||
+	     pred.field_id == "resolution")) {
 		names.insert(pred.field_id);
 	}
 	projects = projects || (pred.part == FieldPart::KEY && pred.field_id == "project");
@@ -321,8 +323,14 @@ SiteFacts SiteNames::Facts(ClientContext &context, Site &site, const vector<Pred
 	// In another language a name of a list may not be the one an issue shows (M-21 is open).
 	if (!fields.empty() && site.Me(context).locale.rfind("en", 0) == 0) {
 		std::map<std::string, std::shared_ptr<const Ids>> lists;
+		bool complete = true;
 		for (auto &field : fields) {
 			lists[field] = NamesOf(context, site, *cache, field);
+			complete = complete && !lists[field]->empty();
+		}
+		// false from ids_of also means "no entry has this name", which an empty list cannot say
+		if (!complete) {
+			return facts;
 		}
 		facts.ids_of = [lists](const std::string &field_id, const std::string &name, std::vector<std::string> &ids) {
 			const auto list = lists.find(field_id);

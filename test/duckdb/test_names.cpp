@@ -198,10 +198,10 @@ TEST_CASE("a name becomes all ids that show it", "[names]") {
 
 TEST_CASE("only the lists that the filters need are read", "[names]") {
 	Mock mock;
-	// ids are sent as they are, other parts and other comparisons not at all
-	Facts(mock.con, {On("status", {"10012"}, FieldPart::ID), On("status", {"done"}, FieldPart::CATEGORY),
-	                 On("status", {"Done"}, FieldPart::NAME, PredOp::NOT_IN), On("project", {"10000"}, FieldPart::ID),
-	                 On("labels", {"leak"}, FieldPart::VALUE, PredOp::HAS_ELEMENT)});
+	// categories and project ids are sent as they are, the other comparisons not at all
+	Facts(mock.con,
+	      {On("status", {"done"}, FieldPart::CATEGORY), On("status", {"Done"}, FieldPart::NAME, PredOp::NOT_IN),
+	       On("project", {"10000"}, FieldPart::ID), On("labels", {"leak"}, FieldPart::VALUE, PredOp::HAS_ELEMENT)});
 	CHECK(Mock::Count(mock.Log(), "\"method\"") == 0); // not even /myself
 
 	const auto facts =
@@ -215,6 +215,24 @@ TEST_CASE("only the lists that the filters need are read", "[names]") {
 	CHECK(mock.Asked(TYPES) == 0);
 	CHECK(mock.Asked(RESOLUTIONS) == 0);
 	CHECK(mock.Asked(PROJECTS) == 0);
+}
+
+TEST_CASE("a filter on an id needs the list too: JQL could read the id as a name", "[names]") {
+	Mock mock;
+	mock.Post("faults", R"([{"path": "/rest/api/3/priority/search",
+	    "set": {"values": [{"id": "4", "name": "Low"}, {"id": "9", "name": "4"}]}}])");
+	// only the first page is replaced: the pages after it are the mock's own
+	const auto facts = Facts(mock.con, {On("priority", {"4"}, FieldPart::ID)});
+	CHECK(IdsOf(facts, "priority", "4") == Ids {"9"});
+	CHECK(mock.Asked(STATUS) == 0);
+}
+
+TEST_CASE("an empty list makes the names of all of them unknown", "[names]") {
+	Mock mock;
+	mock.Post("faults", R"([{"path": "/rest/api/3/priority/search", "set": {"values": []}}])");
+	// 2A takes "no entry has this name" for an answer, which an empty list cannot give
+	const auto facts = Facts(mock.con, {On("status", {"Done"}), On("priority", {"4"}, FieldPart::ID)});
+	CHECK_FALSE(facts.ids_of);
 }
 
 TEST_CASE("a list is read again when it is 60 seconds old, or forgotten", "[names]") {
