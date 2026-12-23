@@ -79,6 +79,10 @@ private:
 	std::unique_ptr<State> state;
 };
 
+//! acme, acme.atlassian.net or https://acme.atlassian.net. Throws std::invalid_argument for anything with more in it.
+Origin ParseSite(const string &text);
+//! What a user calls the site: its host, with a port only if it has one.
+string HostOf(const Origin &origin);
 //! The secret as it is now.
 Credentials ReadSecret(ClientContext &context, const string &secret_name);
 shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name);

@@ -16,6 +16,7 @@ enum class Way { BY_ID, SEARCH, LIST_AND_FETCH };
 
 struct IssueScanBind : public TableFunctionData {
 	Attached attached;
+	optional_ptr<TableCatalogEntry> table; // of an attached site: DuckDB takes virtual columns and rowid from it
 	shared_ptr<const Metadata> metadata;
 	Way way = Way::LIST_AND_FETCH;
 	JqlParts jql;               // the user's, in jira_query

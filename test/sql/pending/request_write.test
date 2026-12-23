@@ -1,0 +1,80 @@
+# name: test/sql/pending/request_write.test
+# description: jira_request() through catalogs that may write or delete: what each sends
+# group: [jira]
+# Waits for slice 6, when a writable ATTACH stops being refused: then add these statements to
+# test/sql/mock/request.test.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+# --- what a writing catalog without ALLOW_DELETE does not send
+
+statement error
+SELECT * FROM jira_request('jw', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*'jw' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records.*
+
+# --- writes where the ATTACH allows them
+
+query I
+SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-1/comment',
+  body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "sent by jira_request"}]}]}}');
+----
+201
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(body->'$.comments', '["json"]')) AS c FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1/comment'))
+WHERE jira_adf_text(c->'$.body') = 'sent by jira_request';
+----
+1
+
+# a prepared statement asks the catalog again when it runs
+statement ok
+PREPARE comment_again AS SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"labels": []}}');
+
+statement ok
+DETACH jw;
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j);
+
+statement error
+EXECUTE comment_again;
+----
+'jw' is attached read-only
+
+query I
+SELECT http_status FROM jira_request('jd', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+204
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1');
+----
+Jira 404 on GET /rest/api/3/issue/DEV-1

@@ -1,0 +1,289 @@
+# name: test/sql/mock/metadata.test
+# description: the columns of j.issues from the site's fields: listed, described, cached per login and read again
+# group: [jira]
+# What needs a bound scan of issues (DESCRIBE, virtual columns, UPDATE) is in test/sql/pending_1e/catalog.test.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+# for every connection: concurrentloop opens more
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE MACRO asked() AS TABLE SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r;
+
+statement ok
+CREATE MACRO fields_read() AS (SELECT count(*) FROM asked() WHERE r->>'path' = '/rest/api/3/field');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS doc (TYPE jira, SECRET j, RICH_TEXT 'ADF');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SHOW TABLES FROM j;
+----
+issues
+
+query II
+SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'j';
+----
+issues	BASE TABLE
+
+query III
+SELECT column_name, ordinal_position, data_type FROM information_schema.columns
+WHERE table_catalog = 'j' AND ordinal_position <= 4 ORDER BY ordinal_position;
+----
+id	1	VARCHAR
+key	2	VARCHAR
+summary	3	VARCHAR
+issue_type	4	STRUCT(id VARCHAR, "name" VARCHAR, "level" INTEGER)
+
+query III
+SELECT database_name, column_name, data_type FROM duckdb_columns()
+WHERE table_name = 'issues' AND column_name IN ('description', 'root_cause') ORDER BY ALL;
+----
+doc	description	JSON
+doc	root_cause	JSON
+j	description	VARCHAR
+j	root_cause	VARCHAR
+
+# listing the columns asks the site nothing
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# --- jira_describe
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM jira_describe('j', 'issues'));
+----
+column_name	VARCHAR
+label	VARCHAR
+field_id	VARCHAR
+jira_type	VARCHAR
+duckdb_type	VARCHAR
+custom	BOOLEAN
+filterable	BOOLEAN
+
+query IIII
+SELECT column_name, field_id, jira_type, duckdb_type FROM jira_describe('j', 'issues')
+WHERE column_name IN ('summary', 'due_date', 'labels', 'issue_type') ORDER BY column_name;
+----
+due_date	duedate	date	DATE
+issue_type	issuetype	issuetype	STRUCT(id VARCHAR, "name" VARCHAR, "level" INTEGER)
+labels	labels	array	VARCHAR[]
+summary	summary	string	VARCHAR
+
+# two fields have the same label: both get their number
+query III
+SELECT column_name, label, duckdb_type FROM jira_describe('j', 'ISSUES') WHERE label = 'Severity' ORDER BY 1;
+----
+severity_10035	Severity	STRUCT(id VARCHAR, "name" VARCHAR)
+severity_10036	Severity	DOUBLE
+
+# the same columns in the same order as the table has
+query I
+SELECT (SELECT list(column_name) FROM jira_describe('j', 'issues'))
+     = (SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'j');
+----
+true
+
+# what a WHERE can be sent to Jira for (design 4): not texts, not documents, not what Jira has no clause for
+query II
+SELECT column_name, filterable FROM jira_describe('j', 'issues')
+WHERE column_name IN ('id', 'key', 'summary', 'description', 'status', 'assignee', 'labels', 'sprint', 'created',
+                      'story_points', 'time_spent', 'issue_links', 'kuehlmittel_typ', 'customer_tier', 'parent', 'project')
+ORDER BY column_name;
+----
+assignee	true
+created	true
+customer_tier	true
+description	false
+id	true
+issue_links	false
+key	true
+kuehlmittel_typ	false
+labels	true
+parent	true
+project	true
+sprint	true
+status	true
+story_points	true
+summary	false
+time_spent	false
+
+query II
+SELECT column_name, custom FROM jira_describe('j', 'issues') WHERE column_name IN ('id', 'summary', 'story_points') ORDER BY 1;
+----
+id	false
+story_points	true
+summary	false
+
+statement error
+SELECT * FROM jira_describe('j', 'isues');
+----
+Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues
+
+statement error
+SELECT * FROM jira_describe('memory', 'issues');
+----
+'memory' is not a Jira catalog (ATTACH ... (TYPE jira))
+
+statement error
+SELECT * FROM jira_describe('nothing', 'issues');
+----
+nothing
+
+statement error
+SELECT * FROM jira_describe('j', NULL);
+----
+jira_describe: the catalog and the table must not be NULL
+
+statement error
+SELECT * FROM jira_refresh_metadata('memory');
+----
+'memory' is not a Jira catalog
+
+# a typo in the table: DuckDB suggests the right name
+statement error
+SELECT * FROM j.isues;
+----
+Did you mean "issues"?
+
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# --- an administrator renames a field
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_field": "customfield_10038", "name": "Coolant"}');
+
+query I
+SELECT column_name FROM jira_describe('j', 'issues') WHERE field_id = 'customfield_10038';
+----
+kuehlmittel_typ
+
+statement ok
+CALL jira_refresh_metadata('j');
+
+query I
+SELECT fields_read();
+----
+1
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE database_name = 'j' AND column_name IN ('coolant', 'kuehlmittel_typ');
+----
+coolant
+
+# one list for the login: the other catalog has it too, without a request of its own
+query I
+SELECT column_name FROM jira_describe('doc', 'issues') WHERE field_id = 'customfield_10038';
+----
+coolant
+
+query I
+SELECT fields_read();
+----
+1
+
+# jira_metadata_ttl = 0: every statement asks
+statement ok
+SET GLOBAL jira_metadata_ttl = 0;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_field": "customfield_10038", "name": "Kuehlung"}');
+
+query I
+SELECT column_name FROM jira_describe('j', 'issues') WHERE field_id = 'customfield_10038';
+----
+kuehlung
+
+# --- threads that load at once send one request
+
+statement ok
+SET GLOBAL jira_metadata_ttl = 2;
+
+statement ok
+CALL jira_refresh_metadata('j');
+
+sleep 3 seconds
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/field", "delay_ms": 700, "times": 8}]');
+
+concurrentloop i 0 8
+
+query I
+SELECT count(*) > 30 FROM jira_describe('j', 'issues');
+----
+true
+
+endloop
+
+query I
+SELECT fields_read();
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SET GLOBAL jira_metadata_ttl = 3600;
+
+# --- what is no list of fields
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/field", "html": "[{\"name\": \"no id\"}]"}]');
+
+statement error
+CALL jira_refresh_metadata('j');
+----
+IO Error: Jira answered GET /rest/api/3/field with what cannot be read: the list of fields has an entry without an id
+
+# the columns of before stay
+query I
+SELECT count(*) > 30 FROM jira_describe('j', 'issues');
+----
+true
+
+# --- a changed secret: the login of now, a secret for another user refused
+# Jira answers /field of a wrong login with a list and a header, not with 401
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'wrong');
+
+statement error
+CALL jira_refresh_metadata('j');
+----
+Jira answered as if nobody had logged in. The site rejected the login of secret 'j'.
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement error
+SELECT * FROM jira_describe('j', 'issues');
+----
+jira: secret 'j' is for another site, user or provider than when it was attached. DETACH and ATTACH again

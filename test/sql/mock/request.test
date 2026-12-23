@@ -1,9 +1,8 @@
-# name: test/sql/pending/request.test
-# description: jira_request(): one call of the site's REST API, and which calls each kind of catalog may send
+# name: test/sql/mock/request.test
+# description: jira_request(): one call of the site's REST API, and which calls a reading catalog may send
 # group: [jira]
-# Not run yet: it needs secrets and Site (package 1C) and ATTACH (1D). When both are merged:
-#   git mv test/sql/pending/request.test test/sql/mock/request.test
-# and change the two lines above that name the path. `make test` runs it from there.
+# What a writing catalog may send cannot be attached before slice 6: test/sql/pending/request_write.test; the rules
+# themselves are in test/cpp/test_request_rules.cpp.
 
 require jira
 
@@ -15,16 +14,16 @@ statement ok
 SET jira_allow_insecure_loopback = true;
 
 statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
 CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
 
 statement ok
 ATTACH '' AS j (TYPE jira, SECRET j);
 
 statement ok
-ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
-
-statement ok
-ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+ATTACH '' AS jp (TYPE jira, SECRET j, PROJECTS ['DEV']);
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM jira_request('j', 'GET', '/rest/api/3/serverInfo'));
@@ -59,7 +58,7 @@ SELECT json_array_length(body->'$.issues') FROM jira_request('j', 'GET', '/rest/
 
 # a POST that only reads goes with a reading catalog; PROJECTS does not bind this function
 query I
-SELECT json_array_length(body->'$.issues') FROM jira_request('jw', 'POST', '/rest/api/3/search/jql', body := '{"jql": "project = SUP", "maxResults": 1}');
+SELECT json_array_length(body->'$.issues') FROM jira_request('jp', 'POST', '/rest/api/3/search/jql', body := '{"jql": "project = SUP", "maxResults": 1}');
 ----
 1
 
@@ -86,17 +85,17 @@ SELECT * FROM jira_request('j', 'DELETE', '/rest/api/3/issue/DEV-1');
 ----
 <REGEX>:.*'j' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS j_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true\).*
 
-# --- what a writing catalog without ALLOW_DELETE does not send
+# the statement to copy keeps the limit of the catalog, although PROJECTS does not bind this function
 
 statement error
-SELECT * FROM jira_request('jw', 'DELETE', '/rest/api/3/issue/DEV-1');
+SELECT * FROM jira_request('jp', 'DELETE', '/rest/api/3/issue/DEV-1');
 ----
-<REGEX>:.*'jw' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+<REGEX>:.*'jp' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jp_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
 
 statement error
-SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+SELECT * FROM jira_request('jp', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
 ----
-<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS jp_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
 
 statement error
 SELECT * FROM jira_request('j', 'post', '/rest/api/3/project/DEV/archive');
@@ -105,48 +104,47 @@ SELECT * FROM jira_request('j', 'post', '/rest/api/3/project/DEV/archive');
 
 # the refused requests did not arrive
 query I
-SELECT http_status FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1');
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE (r->>'method') IN ('PUT', 'DELETE') OR (r->>'path') LIKE '%/archive';
 ----
-200
-
-# --- writes where the ATTACH allows them
-
-query I
-SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-1/comment',
-  body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "sent by jira_request"}]}]}}');
-----
-201
-
-query I
-SELECT count(*) FROM (SELECT unnest(from_json(body->'$.comments', '["json"]')) AS c FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1/comment'))
-WHERE jira_adf_text(c->'$.body') = 'sent by jira_request';
-----
-1
+0
 
 # a prepared statement asks the catalog again when it runs
 statement ok
-PREPARE comment_again AS SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"labels": []}}');
-
-statement ok
-DETACH jw;
-
-statement ok
-ATTACH '' AS jw (TYPE jira, SECRET j);
-
-statement error
-EXECUTE comment_again;
-----
-'jw' is attached read-only
+PREPARE again AS SELECT http_status FROM jira_request('jp', 'GET', '/rest/api/3/myself');
 
 query I
-SELECT http_status FROM jira_request('jd', 'DELETE', '/rest/api/3/issue/DEV-1');
+EXECUTE again;
 ----
-204
+200
+
+statement ok
+DETACH jp;
 
 statement error
-SELECT * FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1');
+EXECUTE again;
 ----
-Jira 404 on GET /rest/api/3/issue/DEV-1
+jp
+
+# and a secret that was changed since ATTACH
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'wrong');
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself');
+----
+Jira 401 on GET /rest/api/3/myself
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself');
+----
+secret 'j' is for another site, user or provider than when it was attached
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
 
 # --- mistakes, found before anything is sent
 
@@ -176,7 +174,7 @@ SELECT * FROM jira_request('j', 'GET', '/_edge/tenant_info');
 jira_request: the path must start with /rest/, as in /rest/api/3/myself
 
 statement error
-SELECT * FROM jira_request('jd', 'DELETE', '/rest/api/3/issue/DEV-2/../../project/DEV');
+SELECT * FROM jira_request('j', 'DELETE', '/rest/api/3/issue/DEV-2/../../project/DEV');
 ----
 jira_request: the path must not contain /.: a server could read it as another path than the one written
 
