@@ -30,6 +30,50 @@ offset that can apply (all that exist if the user's zone is unknown); dates by a
 
 An `AND` may lose a part that cannot be sent; an `OR` may not.
 
+## Virtual columns for custom fields (spike S-1, 0D)
+
+**Yes on DuckDB 2.0.1 and on 1.5.6, for reading.** `customfield_10035` can name a field that `SELECT *` leaves out. Use it,
+and keep `jira_describe`. It does not help a script that *writes* by field id. Measured with a table of made-up rows
+(`src/ext/spike_s1.cpp`, `test/spike/spike_s1.sql` on branch `spike/virtual-columns`).
+
+| Case | 2.0.1 | 1.5.6 |
+|---|---|---|
+| `SELECT *`, `COLUMNS(...)`, `EXCLUDE`, `DESCRIBE t`, `duckdb_columns()` | real columns only | same |
+| By name (any case, `t.`, `catalog.schema.t.`), beside the label of the same field | works | same |
+| `WHERE` (`=`, `>`, `IN`, `OR`, `IS NULL`), `ORDER BY`, `GROUP BY`, windows; a pushed filter reaches the scan under the virtual id | works | same |
+| Struct member (`customfield_10035.name`), also in `WHERE` | works | same |
+| `count(*)`, join `ON`, correlated subquery, `SUMMARIZE`, `CREATE TABLE AS`, `PREPARE`, `EXPLAIN`, `DESCRIBE SELECT customfield_...` | works | same |
+| A view that names it (the view's column is then a normal column) | works | same |
+| Through `SELECT *` in a view, subquery or CTE | not found | same |
+| `USING`, `NATURAL JOIN` | `USING (customfield_...)` joins, but `*` keeps both sides' real columns | same |
+| A real column (a label) has the same name | the real column wins | same |
+| 300 virtual columns | works | same |
+| `UPDATE`/`DELETE`: in `WHERE` or on the right of `SET` | binds | same |
+| `UPDATE ... SET customfield_...`, `INSERT (customfield_...)` | column not found | same |
+| `UPDATE ... RETURNING customfield_...` | not found | same |
+| `DELETE ... RETURNING customfield_...` (or `rowid` on 1.5.6) | **INTERNAL error** ("inequal types") | not found |
+
+The error for an unknown name suggests real columns only.
+
+What the code has to do (1D):
+
+- `TableCatalogEntry::GetVirtualColumns()` returns `rowid` and, per custom field, `VIRTUAL_COLUMN_START + field number` with
+  the name `customfield_N` and the type of the real column. The name binder reads this list. `TableFunction::get_virtual_columns`
+  alone does not work: the names are not found. Setting it is optional; if it is set, it replaces the entry's list in the plan,
+  so it must return the same.
+- The scan function needs `get_bind_info` (`duckdb_compat::MakeTableBindInfo`) and `duckdb_compat::SetTableEntryGetter`.
+  Without them there are no virtual names at all, and `UPDATE` says "Can only update base table".
+- `projection_pushdown = true`, or planning fails.
+- **A column id is not an index.** Test `IsVirtualColumn(id)` before using it in the columns of the scan, the table filters,
+  `statistics` (which also gets `rowid`), `supports_pushdown_type`, `pushdown_complex_filter`
+  (`get.GetColumnIds()[binding].GetPrimaryIndex()`) and `to_string`.
+- One query can ask for the label and `customfield_N`: two column ids, one Jira field. Ask once, fill both.
+- Table filters differ between the lines, virtual or not: 2.0 wraps `IN` and `OR` as optional filters; a struct member
+  arrives as `struct_extract` on 2.0 and `struct_extract_at` on 1.5.6.
+- `DELETE ... RETURNING` is refused anyway (design §8), but on 2.0.1 a virtual column in it fails while DuckDB plans, before
+  `PlanDelete` is called. A clean refusal needs an earlier check; none was tried.
+- Not tried: `late_materialization` (leave it off), a real Jira scan.
+
 ## A user's own JQL, and an empty answer
 
 Jira answers a wrong login and a mistyped field with an empty result (J-6, J-13). The DuckDB part has to
