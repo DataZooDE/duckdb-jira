@@ -33,7 +33,7 @@ endif
 TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test
-test: check_scripts unit_test test_release mock_test mock_contract test_mock smoke_loadable
+test: check_scripts unit_test test_release decode_test mock_test mock_contract test_mock smoke_loadable
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -48,6 +48,13 @@ unit_test:
 	$(UNIT_CONFIGURE) -B build/unit
 	cmake --build build/unit -j $(JOBS)
 	build/unit/jira_unit_tests
+
+# The decoding into DuckDB vectors, linked with the libduckdb of the release build.
+.PHONY: decode_test
+decode_test: release
+	cmake -S test/cpp/decode -G Ninja -B build/decode -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
+	cmake --build build/decode -j $(JOBS)
+	build/decode/jira_decode_tests
 
 sanitize:
 	$(UNIT_CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON

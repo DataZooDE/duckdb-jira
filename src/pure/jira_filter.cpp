@@ -252,11 +252,10 @@ Translation Simple(const Pred &p, const UtcOffsetAt &offset_at) {
 		return NOT_SENT;
 	}
 	if (p.op == PredOp::IS_NOT_NULL) {
-		// A text or a list can be empty for Jira while its column is not NULL.
+		// A text or a list can be empty for Jira while its column is not NULL. Status and type are never NULL.
 		const bool empty_is_null = p.kind == FieldKind::NUMBER || p.kind == FieldKind::DATE ||
 		                           p.kind == FieldKind::TIMESTAMP || p.kind == FieldKind::USER ||
-		                           p.kind == FieldKind::NAMED || p.kind == FieldKind::OPTION ||
-		                           p.kind == FieldKind::STATUS || p.kind == FieldKind::ISSUE_TYPE;
+		                           p.kind == FieldKind::NAMED || p.kind == FieldKind::OPTION;
 		return empty_is_null ? Term(clause + " IS NOT EMPTY") : NOT_SENT;
 	}
 	if (p.values.empty() || (p.op != PredOp::IN && p.values.size() != 1)) {

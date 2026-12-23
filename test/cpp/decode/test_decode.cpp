@@ -14,14 +14,6 @@ using namespace duckdb;
 using namespace duckdb::jira;
 using namespace duckdb_yyjson; // NOLINT
 
-namespace duckdb {
-namespace jira {
-// to be declared in jira_decode.hpp: a change to a header that the coordinator makes
-void RecordConversionFailure(ClientContext &context, const string &table, const string &column, const string &id,
-                             yyjson_val *value, const LogicalType &type);
-} // namespace jira
-} // namespace duckdb
-
 namespace {
 
 //! A document as the scan reads it: numbers beyond 64 bits or a double are raw values.

@@ -1,6 +1,8 @@
 #include "jira_columns.hpp"
 
+#include <algorithm>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 
 #include "jira_json.hpp"
@@ -64,6 +66,19 @@ const std::map<std::string, std::string> &SystemNames() {
 	    {"aggregateprogress", "aggregate_progress"},
 	};
 	return names;
+}
+
+//! Where a column stands: the usual system fields, the other ones by id, custom fields by number. So the order is the
+//! same whatever Jira's is, and a new custom field comes last.
+std::tuple<size_t, size_t, std::string> Place(const FieldMeta &f) {
+	static const std::vector<std::string> usual {
+	    "summary",  "issuetype", "status",     "priority",       "resolution", "project",    "parent",      "assignee",
+	    "reporter", "creator",   "created",    "updated",        "duedate",    "resolutiondate", "labels",  "components",
+	    "fixVersions", "versions", "description", "environment"};
+	if (f.custom) {
+		return {usual.size() + 1, f.id.size(), f.id}; // a longer id has a higher number
+	}
+	return {std::find(usual.begin(), usual.end(), f.id) - usual.begin(), 0, f.id};
 }
 
 //! statusCategory is a member of the status struct already.
@@ -177,7 +192,10 @@ FieldKind KindOf(const FieldMeta &f) {
 	return kind == kinds.end() ? FieldKind::JSON : kind->second;
 }
 
-std::vector<FieldColumn> BuildColumns(const std::vector<FieldMeta> &fields) {
+std::vector<FieldColumn> BuildColumns(const std::vector<FieldMeta> &unordered) {
+	auto fields = unordered;
+	std::stable_sort(fields.begin(), fields.end(),
+	                 [](const FieldMeta &a, const FieldMeta &b) { return Place(a) < Place(b); });
 	std::vector<FieldColumn> columns;
 	std::vector<bool> fixed; // the name does not change any more
 	for (auto &f : fields) {
