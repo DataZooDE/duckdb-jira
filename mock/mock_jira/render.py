@@ -161,8 +161,9 @@ class Renderer:
         fields = {f.id: self.value(f, row) for f in FIELDS if f.id != "issuekey" and (wanted is None or f.id in wanted)}
         if fields.get("parent", 0) is None:
             del fields["parent"]  # J-31: an issue without a parent has no such member
-        return {"expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields", "id": str(row["id"]),
-                "self": f"{self.base}/issue/{row['id']}", "key": row["key"], "fields": fields}
+        out = {"expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields", "id": str(row["id"]),
+               "self": f"{self.base}/issue/{row['id']}", "key": row["key"]}
+        return out | {"fields": fields} if fields else out  # J-54
 
     def children(self, what: str, issue_id: int) -> dict[str, Any]:
         """The page inside an issue: of the comments the newest, of the worklogs the oldest (J-43)."""

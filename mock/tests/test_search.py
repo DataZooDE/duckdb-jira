@@ -79,7 +79,7 @@ def test_fields_of_an_issue(client):
     assert f["parent"]["key"].startswith("DEV-") and f["customfield_10020"][0]["name"] == "DEV Sprint 1"
     assert f["project"]["key"] == "DEV" and f["resolution"]["name"] == "Done"
     assert f["comment"]["total"] == 0 and f["customfield_10035"] is None
-    assert "parent" not in post(client, "key = DEV-1", fields=["parent"]).json()["issues"][0]["fields"]
+    assert "fields" not in post(client, "key = DEV-1", fields=["parent"]).json()["issues"][0]  # J-54
     assert set(post(client, "key = DEV-4", fields=["*all", "-comment", "summary"]).json()["issues"][0]["fields"]) == set(f) - {"comment"}
 
 

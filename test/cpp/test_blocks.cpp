@@ -243,7 +243,7 @@ TEST_CASE("every id is brought, gone, outside or an error, once", "[blocks][prop
 			FetchedPage page;
 			std::string error;
 			REQUIRE(
-			    ReadFetchedPage(jira.Answer(asked), asked, Asked::IDS, ProjectScope {{"1"}, {}}, false, page, error));
+			    ReadFetchedPage(jira.Answer(asked), asked, Asked::IDS, ProjectScope {{"1"}, {}}, page, error));
 			REQUIRE(page.issues.size() + page.again.size() + page.gone + page.outside == asked.size());
 			for (auto issue : page.issues) {
 				ends(JsonText(issue, "id"), End::BROUGHT);
