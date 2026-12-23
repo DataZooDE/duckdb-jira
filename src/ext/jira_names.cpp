@@ -9,6 +9,7 @@
 #include "datazoo/http_duckdb/query.hpp"
 #include "duckdb_compat.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <map>
@@ -22,6 +23,7 @@ namespace jira {
 
 //! For test/duckdb/test_names.cpp, which must not wait a minute.
 std::atomic<int64_t> names_seconds_ahead {0};
+std::atomic<size_t> names_verdicts_kept {0};
 
 namespace {
 
@@ -34,12 +36,17 @@ std::chrono::steady_clock::time_point Now() {
 	return std::chrono::steady_clock::now() + std::chrono::seconds(names_seconds_ahead.load());
 }
 
+int64_t AgeInSeconds(std::chrono::steady_clock::time_point at) {
+	return std::chrono::duration_cast<std::chrono::seconds>(Now() - at).count();
+}
+
 //! A request that is under way. Landed with neither value nor error: its query was interrupted.
 template <class T>
 struct Flight {
 	std::mutex lock;
 	std::condition_variable landed;
 	bool done = false;
+	uint64_t number = 0; // of all flights of its Cache, in the order they began
 	std::shared_ptr<const T> value;
 	std::exception_ptr error;
 };
@@ -48,13 +55,15 @@ struct Flight {
 template <class T>
 struct Slot {
 	std::shared_ptr<const T> value;
+	uint64_t number = 0; // of the flight that brought the value
 	std::chrono::steady_clock::time_point at;
 	std::shared_ptr<Flight<T>> flight;
 };
 
 //! Replaced as a whole by Clear: what is under way then lands in the old one.
 struct Cache {
-	std::mutex lock;
+	std::mutex lock; // for all that follows
+	uint64_t flights = 0;
 	Slot<Ids> statuses, issue_types, priorities, resolutions;
 	Slot<Keys> projects;
 	std::map<std::string, Slot<bool>> verdicts; // by term
@@ -68,42 +77,57 @@ struct Claim {
 	bool mine = false;
 };
 
+//! The caller holds the lock of the cache. A value of a flight up to `after` does not count.
 template <class T>
-Claim<T> Take(Cache &cache, Slot<T> &slot, int64_t kept_seconds) {
-	std::lock_guard<std::mutex> guard(cache.lock);
-	const auto age = std::chrono::duration_cast<std::chrono::seconds>(Now() - slot.at).count();
+Claim<T> Take(Cache &cache, Slot<T> &slot, int64_t kept_seconds, uint64_t after = 0) {
 	Claim<T> claim;
-	if (slot.value && age < kept_seconds) {
+	if (slot.value && slot.number > after && AgeInSeconds(slot.at) < kept_seconds) {
 		claim.value = slot.value;
 		return claim;
 	}
 	claim.mine = !slot.flight;
 	if (claim.mine) {
 		slot.flight = std::make_shared<Flight<T>>();
+		slot.flight->number = ++cache.flights;
 	}
 	claim.flight = slot.flight;
 	return claim;
 }
 
-//! The end of a flight of one's own. asked_at: a value is as old as the question.
+//! Ends the flight of a slot, under the lock of the cache. asked_at: a value is as old as the question. Then Publish.
+template <class T>
+std::shared_ptr<Flight<T>> Store(Slot<T> &slot, std::chrono::steady_clock::time_point asked_at,
+                                 const std::shared_ptr<const T> &value) {
+	auto flight = std::move(slot.flight);
+	slot.flight.reset();
+	if (value) {
+		slot.value = value;
+		slot.number = flight->number;
+		slot.at = asked_at;
+	}
+	return flight;
+}
+
+//! Tells those who wait.
+template <class T>
+void Publish(Flight<T> &flight, std::shared_ptr<const T> value, std::exception_ptr error) {
+	std::lock_guard<std::mutex> guard(flight.lock);
+	flight.done = true;
+	flight.value = std::move(value);
+	flight.error = error;
+	flight.landed.notify_all();
+}
+
+//! The end of a flight of one's own.
 template <class T>
 void Land(Cache &cache, Slot<T> &slot, std::chrono::steady_clock::time_point asked_at, std::shared_ptr<const T> value,
           std::exception_ptr error = nullptr) {
 	std::shared_ptr<Flight<T>> flight;
 	{
 		std::lock_guard<std::mutex> guard(cache.lock);
-		flight = std::move(slot.flight);
-		slot.flight.reset();
-		if (value) {
-			slot.value = value;
-			slot.at = asked_at;
-		}
+		flight = Store(slot, asked_at, value);
 	}
-	std::lock_guard<std::mutex> guard(flight->lock);
-	flight->done = true;
-	flight->value = std::move(value);
-	flight->error = error;
-	flight->landed.notify_all();
+	Publish(*flight, std::move(value), error);
 }
 
 //! Another query's answer or error; nullptr if that query was interrupted, so that one has to ask again.
@@ -121,15 +145,22 @@ std::shared_ptr<const T> Await(ClientContext &context, Flight<T> &flight) {
 	return flight.value;
 }
 
+//! The value of a slot, asked for if there is none that is young and of a flight after `after`.
 template <class T, class LOAD>
-std::shared_ptr<const T> Remembered(ClientContext &context, Cache &cache, Slot<T> &slot, LOAD load) {
+std::shared_ptr<const T> Remembered(ClientContext &context, Cache &cache, Slot<T> &slot, LOAD load,
+                                    uint64_t after = 0) {
 	while (true) {
-		const auto claim = Take(cache, slot, LISTS_KEPT_SECONDS);
+		Claim<T> claim;
+		{
+			std::lock_guard<std::mutex> guard(cache.lock);
+			claim = Take(cache, slot, LISTS_KEPT_SECONDS, after);
+		}
 		if (claim.value) {
 			return claim.value;
 		}
 		if (!claim.mine) {
-			if (auto value = Await(context, *claim.flight)) {
+			auto value = Await(context, *claim.flight);
+			if (value && claim.flight->number > after) {
 				return value;
 			}
 			continue;
@@ -215,10 +246,10 @@ Keys ReadProjects(ClientContext &context, Site &site) {
 	return projects;
 }
 
-//! The lists that the filters need: of names by field id, and the projects.
-void Needed(const Pred &pred, std::set<std::string> &names, bool &projects) {
+//! The lists that the filters need: of names by field id, and the projects if there are keys to look up.
+void Needed(const Pred &pred, std::set<std::string> &names, std::set<std::string> &project_keys) {
 	for (auto &child : pred.children) {
-		Needed(child, names, projects);
+		Needed(child, names, project_keys);
 	}
 	if (pred.op != PredOp::EQ && pred.op != PredOp::IN) {
 		return; // nothing else compares a name or a key that is sent
@@ -229,7 +260,9 @@ void Needed(const Pred &pred, std::set<std::string> &names, bool &projects) {
 	     pred.field_id == "resolution")) {
 		names.insert(pred.field_id);
 	}
-	projects = projects || (pred.part == FieldPart::KEY && pred.field_id == "project");
+	if (pred.part == FieldPart::KEY && pred.field_id == "project") {
+		project_keys.insert(pred.values.begin(), pred.values.end());
+	}
 }
 
 std::shared_ptr<const Ids> NamesOf(ClientContext &context, Site &site, Cache &cache, const std::string &field_id) {
@@ -279,6 +312,32 @@ std::vector<bool> Parse(ClientContext &context, Site &site, const std::vector<st
 	return good;
 }
 
+//! Stores the verdicts of one request, and drops those that are too old: a long session must not keep them all. Terms
+//! with a flight stay. `good`: null if the request failed.
+void LandVerdicts(Cache &cache, const std::vector<std::string> &terms, const std::vector<bool> *good,
+                  std::exception_ptr error, std::chrono::steady_clock::time_point asked_at, int64_t kept_seconds) {
+	std::vector<std::shared_ptr<const bool>> values(terms.size());
+	std::vector<std::shared_ptr<Flight<bool>>> flights;
+	{
+		std::lock_guard<std::mutex> guard(cache.lock);
+		for (size_t i = 0; i < terms.size(); i++) {
+			if (good) {
+				values[i] = std::make_shared<bool>((*good)[i]);
+			}
+			flights.push_back(Store(cache.verdicts[terms[i]], asked_at, values[i]));
+		}
+		for (auto it = cache.verdicts.begin(); it != cache.verdicts.end();) {
+			const auto &slot = it->second;
+			const bool dead = !slot.flight && (!slot.value || AgeInSeconds(slot.at) >= kept_seconds);
+			it = dead ? cache.verdicts.erase(it) : std::next(it);
+		}
+		names_verdicts_kept = cache.verdicts.size();
+	}
+	for (size_t i = 0; i < terms.size(); i++) {
+		Publish(*flights[i], values[i], error);
+	}
+}
+
 } // namespace
 
 struct SiteNames::State {
@@ -298,16 +357,31 @@ SiteNames::SiteNames() : state(new State()) {
 SiteNames::~SiteNames() = default;
 
 SiteFacts SiteNames::Facts(ClientContext &context, Site &site, const vector<Pred> &filters) {
-	std::set<std::string> fields;
-	bool projects = false;
+	std::set<std::string> fields, wanted_keys;
 	for (auto &filter : filters) {
-		Needed(filter, fields, projects);
+		Needed(filter, fields, wanted_keys);
 	}
 	const auto cache = state->Current();
+	uint64_t before; // flights up to this one began before this call
+	{
+		std::lock_guard<std::mutex> guard(cache->lock);
+		before = cache->flights;
+	}
 	SiteFacts facts;
 	facts.empty_resolution = true; // measured (M-4); what sprint functions find is not (M-16)
-	if (projects) {
-		const auto keys = Remembered(context, *cache, cache->projects, [&]() { return ReadProjects(context, site); });
+	if (!wanted_keys.empty()) {
+		const auto read = [&]() {
+			return ReadProjects(context, site);
+		};
+		auto keys = Remembered(context, *cache, cache->projects, read);
+		// A key that the list lacks may be a new project's, and Jira would not be asked for its issues. So the list
+		// must be one that was read during this call.
+		const auto lacking = [&](const std::string &key) {
+			return !keys->count(key);
+		};
+		if (std::any_of(wanted_keys.begin(), wanted_keys.end(), lacking)) {
+			keys = Remembered(context, *cache, cache->projects, read, before);
+		}
 		// no project at all is taken for unknown, not for a site where every key finds nothing
 		if (!keys->empty()) {
 			facts.project_id = [keys](const std::string &key, std::string &id) {
@@ -353,11 +427,6 @@ vector<bool> SiteNames::Check(ClientContext &context, Site &site, const vector<s
 	duckdb_compat::TryGetContextSetting(context, "jira_metadata_ttl", ttl);
 	const auto kept = ttl.GetValue<int64_t>(); // the setting refuses NULL
 	const auto cache = state->Current();
-	const auto slot_of = [&](const std::string &term) -> Slot<bool> & {
-		std::lock_guard<std::mutex> guard(cache->lock);
-		return cache->verdicts[term]; // stays where it is while others are added
-	};
-
 	vector<bool> verdicts(terms.size());
 	std::vector<size_t> open;
 	for (size_t i = 0; i < terms.size(); i++) {
@@ -367,20 +436,20 @@ vector<bool> SiteNames::Check(ClientContext &context, Site &site, const vector<s
 	while (!open.empty()) {
 		std::vector<Claim<bool>> claims;
 		std::vector<std::string> mine;
-		for (auto i : open) {
-			claims.push_back(Take(*cache, slot_of(terms[i]), kept));
-			if (claims.back().mine) {
-				mine.push_back(terms[i]);
+		{
+			std::lock_guard<std::mutex> guard(cache->lock);
+			for (auto i : open) {
+				claims.push_back(Take(*cache, cache->verdicts[terms[i]], kept));
+				if (claims.back().mine) {
+					mine.push_back(terms[i]);
+				}
 			}
 		}
 		bool unknown_field = false;
 		if (!mine.empty()) {
 			const auto asked_at = Now();
 			const auto land_all = [&](const std::vector<bool> *good, std::exception_ptr error) {
-				for (size_t i = 0; i < mine.size(); i++) {
-					Land<bool>(*cache, slot_of(mine[i]), asked_at, good ? std::make_shared<bool>((*good)[i]) : nullptr,
-					           error);
-				}
+				LandVerdicts(*cache, mine, good, error, asked_at, kept);
 			};
 			try {
 				const auto good = Parse(context, site, mine, unknown_field);

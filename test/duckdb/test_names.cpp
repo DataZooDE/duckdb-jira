@@ -16,7 +16,8 @@
 namespace duckdb {
 namespace jira {
 extern std::atomic<int64_t> names_seconds_ahead; // jira_names.cpp
-}
+extern std::atomic<size_t> names_verdicts_kept;
+} // namespace jira
 } // namespace duckdb
 
 using namespace duckdb;
@@ -276,13 +277,67 @@ TEST_CASE("project keys become ids", "[names]") {
 	CHECK(ProjectId(facts, "SUP") == "10001");
 	CHECK(ProjectId(facts, "HR") == "none");
 	CHECK(mock.Asked(PROJECTS) == 3); // short pages, then an empty one
-	Facts(mock.con, filters);
+	Facts(mock.con, {On("project", {"DEV"}, FieldPart::KEY)}); // a known key asks nothing
 	CHECK(mock.Asked(PROJECTS) == 3);
 
 	// no project at all: nothing is known, so no scan is called empty
 	Clear(mock.con);
 	mock.Post("faults", R"([{"path": "/rest/api/3/project/search", "set": {"values": []}}])");
 	CHECK_FALSE(Facts(mock.con, filters).project_id);
+}
+
+TEST_CASE("a project created since the list was read is found", "[names]") {
+	Mock mock;
+	Facts(mock.con, {On("project", {"DEV"}, FieldPart::KEY)});
+	const auto asked = mock.Asked(PROJECTS);
+	mock.Post("change", R"({"add_projects": ["NEW"]})");
+	// beside a known one, as in IN
+	const auto facts = Facts(mock.con, {On("project", {"DEV", "NEW"}, FieldPart::KEY, PredOp::IN)});
+	CHECK(ProjectId(facts, "DEV") == "10000");
+	CHECK(ProjectId(facts, "NEW") != "none");
+	CHECK(mock.Asked(PROJECTS) == 2 * asked); // one more reading
+	Facts(mock.con, {On("project", {"NEW"}, FieldPart::KEY)});
+	CHECK(mock.Asked(PROJECTS) == 2 * asked);
+}
+
+TEST_CASE("a key that no project has costs one reading of the list per call", "[names]") {
+	Mock mock;
+	const duckdb::vector<Pred> unknown {Of(PredOp::OR, {On("project", {"NOPE"}, FieldPart::KEY),
+	                                                    On("project", {"GONE", "SUP"}, FieldPart::KEY, PredOp::IN)})};
+	// a call that reads the list does not read it twice
+	CHECK(ProjectId(Facts(mock.con, unknown), "NOPE") == "none");
+	const auto reading = mock.Asked(PROJECTS);
+	CHECK(reading == 2); // one page and the empty one
+	for (int statement = 2; statement <= 3; statement++) {
+		CHECK(ProjectId(Facts(mock.con, unknown), "NOPE") == "none");
+		CHECK(mock.Asked(PROJECTS) == statement * reading);
+	}
+
+	// statements at once share it
+	mock.Post("faults", R"([{"path": "/rest/api/3/project/search", "delay_ms": 700}])");
+	for (auto &result : AtOnce(mock, 8, [&](Connection &con) { return ProjectId(Facts(con, unknown), "SUP"); })) {
+		CHECK(result == "10001");
+	}
+	// one for all, or a second one for those that began after it had
+	CHECK(mock.Asked(PROJECTS) <= 5 * reading);
+}
+
+TEST_CASE("a reading that began before a call does not answer for an unknown key", "[names]") {
+	Mock mock;
+	mock.Post("faults",
+	          R"([{"path": "/rest/api/3/project/search", "delay_ms": 700, "skip": 1, "set": {"values": []}}])");
+	const duckdb::vector<Pred> later {On("project", {"ZNEW"}, FieldPart::KEY)};
+	Connection first(mock.db);
+	// the first page is read before ZNEW exists (it sorts last, so no entry moves to the next page), the empty one
+	// after it is slow
+	string error;
+	std::thread one([&] { error = ErrorOf([&] { Facts(first, later); }); });
+	Wait(300);
+	mock.Post("change", R"({"add_projects": ["ZNEW"]})");
+	const auto facts = Facts(mock.con, later);
+	one.join();
+	CHECK(error == "no error");
+	CHECK(ProjectId(facts, "ZNEW") != "none");
 }
 
 TEST_CASE("the names of users are not sent, also without the right to browse users", "[names]") {
@@ -383,6 +438,30 @@ TEST_CASE("equal queries are checked once, for jira_metadata_ttl", "[names]") {
 	mock.Do("SET jira_metadata_ttl = 0");
 	Check(mock.con, {"project = DEV"});
 	CHECK(mock.Asked(PARSE) == 4);
+}
+
+TEST_CASE("verdicts that are too old are dropped when one is stored", "[names]") {
+	Mock mock;
+	Check(mock.con, {"project = DEV", "project = SUP"});
+	CHECK(names_verdicts_kept == 2);
+	names_seconds_ahead = 3601;
+	Check(mock.con, {"project = HR"});
+	CHECK(names_verdicts_kept == 1);
+}
+
+TEST_CASE("a verdict that is being asked for is not dropped", "[names]") {
+	Mock mock;
+	mock.Post("faults", R"([{"path": "/rest/api/3/jql/parse", "delay_ms": 700}])");
+	Connection first(mock.db), second(mock.db);
+	Verdicts one, two;
+	std::thread asking([&] { one = Check(first, {"project = DEV"}); });
+	Wait(300);
+	Check(mock.con, {"project = SUP"}); // stores, and drops what is old
+	two = Check(second, {"project = DEV"});
+	asking.join();
+	CHECK(one == Verdicts {true});
+	CHECK(two == Verdicts {true});
+	CHECK(mock.Asked(PARSE) == 2);
 }
 
 TEST_CASE("an unknown field reads the fields again", "[names]") {
