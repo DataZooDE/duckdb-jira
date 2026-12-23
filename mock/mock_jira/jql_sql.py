@@ -63,6 +63,7 @@ class Compiler:
         self.store, self.user, self.source = store, user, source
         self.params: list[Any] = []
         self.problems: list[Problem] = []
+        self.by_name: dict[str, int] | None = None
 
     def compile(self, query: Query) -> Compiled:
         where = self.node(query.where) if query.where else "true"
@@ -181,8 +182,8 @@ class Compiler:
                 rows = self.store.rows(f"SELECT id FROM sprint WHERE state = 'active' AND {self.browsable('sprint')}")
                 return [r["id"] for r in rows]
             case "issue":
-                row = self.store.issue(self.user, value.text)
-                return [row["id"]] if row else self.missing(NOT_FOUND)
+                found = self.issue_ids().get(value.text.upper())
+                return [found] if found else self.missing(NOT_FOUND)
             case "option" | "options":
                 found = [f.option_id(o) for o in f.options if o.lower() == value.text.lower()]
                 return found or self.missing(f"The option '{value.text}' for field '{node.field}' does not exist.")
@@ -197,6 +198,15 @@ class Compiler:
                         or self.store.rows(f"SELECT id FROM {table} WHERE id::VARCHAR = ? AND {seen}", [value.text]))
         return [r["id"] for r in rows] or self.missing(
             f"The value '{value.text}' does not exist for the field '{node.field}'.")
+
+    def issue_ids(self) -> dict[str, int]:
+        """Id, key and earlier keys -> id, of what the user may browse. Read once, as a list can hold thousands."""
+        if self.by_name is None:
+            seen = f"SELECT id FROM issue WHERE {self.store.visible(self.user)}"
+            rows = self.store.rows(f"SELECT issue_id AS id, key AS name FROM moved WHERE issue_id IN ({seen}) UNION ALL "
+                                   f"SELECT id, unnest([id::VARCHAR, key]) FROM issue WHERE id IN ({seen})")
+            self.by_name = {r["name"]: r["id"] for r in rows}
+        return self.by_name
 
     def browsable(self, table: str) -> str:
         """SQL condition on a table of names: JQL does not know what belongs to a project that the user may not see."""
