@@ -54,6 +54,22 @@ def test_page_sizes(client, mock):
         assert (r.status_code, r.json()["errorMessages"]) == (400, ["The max results parameter has to be between 1 and 5,000."])
 
 
+def test_pages_of_ids_can_be_short(client, mock):
+    """So that a scan of the 81 issues of the seed has a first, a middle and a last page."""
+    mock.post("/config", json={"max_id_page": 30})
+    ids, token, sizes = [], None, []
+    while True:
+        sent = {"jql": "project IS NOT EMPTY", "fields": ["id"], "maxResults": 5000}
+        page = client.post(f"{API}/search/jql", json=sent | ({"nextPageToken": token} if token else {})).json()
+        ids += [i["id"] for i in page["issues"]]
+        sizes.append(len(page["issues"]))
+        token = page.get("nextPageToken")
+        if page["isLast"]:
+            break
+    assert sizes == [30, 30, 21]
+    assert len(set(ids)) == 81
+
+
 def test_fields_of_an_issue(client):
     issue = post(client, "key = DEV-4", fields=["*all"]).json()["issues"][0]
     f = issue["fields"]

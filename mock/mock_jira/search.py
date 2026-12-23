@@ -89,7 +89,7 @@ def register(app: Flask, site) -> None:
         place = {r["id"]: i for i, r in enumerate(found)}
         start = next((place[i] + 1 for i in reversed(before) if i in place), 0)
         if names == ["id"]:
-            page = found[start:start + size]
+            page = found[start:start + min(size, site.control.max_id_page)]
             issues = [{"id": str(r["id"])} for r in page]
         else:
             page = found[start:start + min(size, site.control.max_page)]
