@@ -1,20 +1,722 @@
+// ATTACH '<site>' AS j (TYPE jira, SECRET j, ...): a site as a catalog with one schema, main.
 #include "jira_catalog.hpp"
+#include "jira_issue_scan.hpp"
+#include "jira_json.hpp"
+#include "jira_metadata.hpp"
+#include "jira_names.hpp"
 #include "jira_register.hpp"
+
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
+#include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/storage/database_size.hpp"
+#include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/storage/table_storage_info.hpp"
+#include "duckdb/transaction/transaction_manager.hpp"
+#include "duckdb_compat.hpp"
+
+#include <algorithm>
+#include <mutex>
+#include <set>
+#include <typeinfo>
+
+using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 namespace jira {
 
-static constexpr const char *NOT_YET = "jira: not implemented yet (package 1D)";
+namespace {
 
-Attached AttachedAs(ClientContext &, const string &) {
-	throw NotImplementedException(NOT_YET);
+//! The site as the secret's owner would write it: its host, with a port only if it has one.
+string HostOf(const Origin &origin) {
+	const auto base = origin.Base();
+	return base.substr(base.find("://") + 3);
 }
 
-string SuggestAttach(const Attached &, const string &, Access) {
-	throw NotImplementedException(NOT_YET);
+string Quoted(const string &name) {
+	return KeywordHelper::RequiresQuotes(name) ? KeywordHelper::WriteQuotedAndEscaped(name, '"') : name;
 }
 
-void RegisterCatalog(ExtensionLoader &) {
+[[noreturn]] void NotSupported(const string &what) {
+	throw NotImplementedException(what + " is not supported on an attached Jira site; change the data model in Jira");
+}
+
+string NoTables(const string &what) {
+	return what + " is not supported on an attached Jira site. To keep a result, create it in a local database, for "
+	              "example: CREATE TABLE memory.main.my_copy AS SELECT ...";
+}
+
+//! customfield_10035 -> 10035; false for a system field.
+bool CustomFieldNumber(const string &field_id, column_t &number) {
+	const string prefix = "customfield_";
+	if (field_id.rfind(prefix, 0) != 0 || field_id.size() == prefix.size() || field_id.size() > prefix.size() + 15) {
+		return false;
+	}
+	number = 0;
+	for (auto i = prefix.size(); i < field_id.size(); i++) {
+		if (field_id[i] < '0' || field_id[i] > '9') {
+			return false;
+		}
+		number = number * 10 + static_cast<column_t>(field_id[i] - '0');
+	}
+	return true;
+}
+
+//! The scan of 1E with the entry it belongs to: without one DuckDB knows no virtual columns and no UPDATE.
+struct TableScanBind : public IssueScanBind {
+	TableScanBind(IssueScanBind &&scan, TableCatalogEntry &table_p) : IssueScanBind(std::move(scan)), table(table_p) {
+	}
+	TableCatalogEntry &table;
+};
+
+optional_ptr<TableCatalogEntry> ScannedTable(optional_ptr<const FunctionData> bind_data) {
+	return bind_data ? &static_cast<const TableScanBind &>(*bind_data).table : nullptr;
+}
+
+//! The callback takes its input by value on 1.5 and by reference on 2.0.
+template <class FN>
+struct BindInfoThunk;
+template <class ARG>
+struct BindInfoThunk<BindInfo (*)(ARG)> {
+	static BindInfo Call(ARG input) {
+		auto &bind = static_cast<const TableScanBind &>(*duckdb_compat::GetBindData(input));
+		return duckdb_compat::MakeTableBindInfo(bind.table);
+	}
+};
+
+//! No index, no constraint, no statistics: what every table of a site has in common.
+class SiteTable : public TableCatalogEntry {
+public:
+	SiteTable(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info)
+	    : TableCatalogEntry(catalog, schema, info), own_columns(info.columns.Copy()) {
+	}
+	// Pure in 2.0; a non-virtual member of the base before.
+	const ColumnList &GetColumns() const {
+		return own_columns;
+	}
+	unique_ptr<BaseStatistics> GetStatistics(ClientContext &, column_t) override {
+		return nullptr;
+	}
+	TableStorageInfo GetStorageInfo(ClientContext &) override {
+		return TableStorageInfo();
+	}
+	//! An UPDATE changes only its SET columns: DuckDB's default could turn it into a delete and an insert.
+	void BindUpdateConstraints(Binder &, LogicalGet &, LogicalProjection &, LogicalUpdate &, ClientContext &) override {
+	}
+
+private:
+	ColumnList own_columns;
+};
+
+//! An ATTACH, with the login as its secret holds it now.
+Attached Present(ClientContext &context, const Attached &attached) {
+	auto present = attached;
+	present.site = PresentSite(context, *attached.site);
+	return present;
+}
+
+class IssuesTable : public SiteTable {
+public:
+	IssuesTable(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info, const Attached &attached_p,
+	            shared_ptr<const Metadata> metadata_p)
+	    : SiteTable(catalog, schema, info), attached(attached_p), metadata(std::move(metadata_p)) {
+	}
+
+	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override {
+		auto scan = BindIssues(context, Present(context, attached));
+		if (typeid(*scan) != typeid(IssueScanBind)) {
+			throw InternalException("jira: BindIssues must return an IssueScanBind and nothing derived from it");
+		}
+		scan->metadata = metadata; // the column ids of this plan are those of this entry
+		bind_data = make_uniq<TableScanBind>(std::move(*scan), *this);
+		auto function = IssueScan();
+		function.get_bind_info = BindInfoThunk<table_function_get_bind_info_t>::Call;
+		duckdb_compat::SetTableEntryGetter(function, ScannedTable);
+		return function;
+	}
+
+	//! rowid (the issue's id), and each custom field also under customfield_N, which SELECT * leaves out.
+	virtual_column_map_t GetVirtualColumns() const override {
+		virtual_column_map_t columns;
+		columns.insert(make_pair(COLUMN_IDENTIFIER_ROW_ID,
+		                         TableColumn(duckdb_compat::FunctionName("rowid"), LogicalType::VARCHAR)));
+		columns.insert(make_pair(COLUMN_IDENTIFIER_EMPTY,
+		                         TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
+		for (idx_t i = 0; i < metadata->columns.size(); i++) {
+			auto &field = metadata->columns[i].field_id;
+			column_t number;
+			if (CustomFieldNumber(field, number)) {
+				columns.insert(make_pair(VIRTUAL_COLUMN_START + number,
+				                         TableColumn(duckdb_compat::FunctionName(field), metadata->types[i])));
+			}
+		}
+		return columns;
+	}
+	vector<column_t> GetRowIdColumns() const override {
+		return {COLUMN_IDENTIFIER_ROW_ID};
+	}
+
+	//! Whether this entry has the columns of that metadata.
+	bool Fits(const Metadata &other) const {
+		if (metadata->columns.size() != other.columns.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < other.columns.size(); i++) {
+			auto &mine = metadata->columns[i], &theirs = other.columns[i];
+			if (mine.name != theirs.name || mine.field_id != theirs.field_id || mine.kind != theirs.kind) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+private:
+	const Attached attached;
+	const shared_ptr<const Metadata> metadata;
+};
+
+class FixedSiteTable : public SiteTable {
+public:
+	FixedSiteTable(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info, const Attached &attached_p,
+	               const TableSpec &spec_p)
+	    : SiteTable(catalog, schema, info), attached(attached_p), spec(spec_p) {
+	}
+	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override {
+		bind_data = spec.bind(context, Present(context, attached));
+		return spec.function();
+	}
+
+private:
+	const Attached attached;
+	const TableSpec &spec;
+};
+
+class JiraSchema : public SchemaCatalogEntry {
+public:
+	JiraSchema(Catalog &catalog, CreateSchemaInfo &info, const Attached &attached_p)
+	    : SchemaCatalogEntry(catalog, info), attached(attached_p) {
+		for (auto &spec : FixedTables()) {
+			auto table = TableInfo(spec.name);
+			for (idx_t i = 0; i < spec.columns.size(); i++) {
+				table->columns.AddColumn(
+				    ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]), spec.types[i]));
+			}
+			fixed[spec.name] = make_uniq<FixedSiteTable>(catalog, *this, *table, attached, spec);
+		}
+	}
+
+	//! The entry of issues with these columns. Queries may still hold the one before: it lives until DETACH.
+	CatalogEntry &Issues(const shared_ptr<const Metadata> &metadata) {
+		std::lock_guard<std::mutex> guard(lock);
+		if (!issues || !issues->Fits(*metadata)) {
+			auto info = TableInfo("issues");
+			for (idx_t i = 0; i < metadata->columns.size(); i++) {
+				info->columns.AddColumn(
+				    ColumnDefinition(duckdb_compat::FunctionName(metadata->columns[i].name), metadata->types[i]));
+			}
+			if (issues) {
+				retired.push_back(std::move(issues));
+			}
+			issues = make_uniq<IssuesTable>(catalog, *this, *info, attached, metadata);
+		}
+		return *issues;
+	}
+
+	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup) override {
+		if (lookup.GetCatalogType() != CatalogType::TABLE_ENTRY) {
+			return nullptr;
+		}
+		const auto name = StringUtil::Lower(string(lookup.GetEntryName()));
+		if (name == "issues" && transaction.context) {
+			auto &context = *transaction.context;
+			const auto site = PresentSite(context, *attached.site);
+			return &Issues(MetadataOf(context, *site, attached.options.rich_text));
+		}
+		auto found = fixed.find(name);
+		return found == fixed.end() ? nullptr : optional_ptr<CatalogEntry>(found->second.get());
+	}
+
+	//! Listing asks the site nothing: SHOW TABLES and typo hints of other databases must not depend on it.
+	void Scan(ClientContext &, CatalogType type, const std::function<void(CatalogEntry &)> &callback) override {
+		Scan(type, callback);
+	}
+	void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) override {
+		if (type != CatalogType::TABLE_ENTRY) {
+			return;
+		}
+		CatalogEntry *current;
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			current = issues.get();
+		}
+		if (current) {
+			callback(*current);
+		}
+		for (auto &table : fixed) {
+			callback(*table.second);
+		}
+	}
+
+	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction, BoundCreateTableInfo &) override {
+		throw NotImplementedException(NoTables("CREATE TABLE"));
+	}
+	optional_ptr<CatalogEntry> CreateView(CatalogTransaction, CreateViewInfo &) override {
+		throw NotImplementedException(NoTables("CREATE VIEW"));
+	}
+	optional_ptr<CatalogEntry> CreateIndex(CatalogTransaction, CreateIndexInfo &, TableCatalogEntry &) override {
+		NotSupported("CREATE INDEX");
+	}
+	optional_ptr<CatalogEntry> CreateFunction(CatalogTransaction, CreateFunctionInfo &) override {
+		NotSupported("CREATE FUNCTION");
+	}
+	optional_ptr<CatalogEntry> CreateSequence(CatalogTransaction, CreateSequenceInfo &) override {
+		NotSupported("CREATE SEQUENCE");
+	}
+	optional_ptr<CatalogEntry> CreateType(CatalogTransaction, CreateTypeInfo &) override {
+		NotSupported("CREATE TYPE");
+	}
+	// Pure before 2.0 only: no `override`.
+	optional_ptr<CatalogEntry> CreateTableFunction(CatalogTransaction, CreateTableFunctionInfo &) {
+		NotSupported("CREATE FUNCTION");
+	}
+	optional_ptr<CatalogEntry> CreateCopyFunction(CatalogTransaction, CreateCopyFunctionInfo &) {
+		NotSupported("CREATE FUNCTION");
+	}
+	optional_ptr<CatalogEntry> CreatePragmaFunction(CatalogTransaction, CreatePragmaFunctionInfo &) {
+		NotSupported("CREATE FUNCTION");
+	}
+	optional_ptr<CatalogEntry> CreateCollation(CatalogTransaction, CreateCollationInfo &) {
+		NotSupported("CREATE COLLATION");
+	}
+	void DropEntry(ClientContext &, DropInfo &) override {
+		NotSupported("DROP");
+	}
+	void Alter(CatalogTransaction, AlterInfo &) override {
+		NotSupported("ALTER");
+	}
+
+private:
+	unique_ptr<CreateTableInfo> TableInfo(const string &name) {
+		return make_uniq<CreateTableInfo>(*this, duckdb_compat::FunctionName(name));
+	}
+
+	const Attached attached;
+	std::mutex lock; // for the entries of issues
+	unique_ptr<IssuesTable> issues;
+	vector<unique_ptr<IssuesTable>> retired;
+	std::map<string, unique_ptr<FixedSiteTable>> fixed;
+};
+
+namespace detail {
+template <class I>
+auto SetMain(I &info, int) -> decltype(info.schema = "main", void()) {
+	info.schema = "main";
+}
+template <class I>
+auto SetMain(I &info, long)
+    -> decltype(info.SetQualifiedName({{duckdb::Identifier("main")}, duckdb::Identifier()}), void()) {
+	info.SetQualifiedName({{duckdb::Identifier("main")}, duckdb::Identifier()});
+}
+} // namespace detail
+
+class JiraCatalog : public Catalog {
+public:
+	JiraCatalog(AttachedDatabase &db, Attached attached_p, string path_p, shared_ptr<const Metadata> metadata_p)
+	    : Catalog(db), attached(std::move(attached_p)), path(std::move(path_p)), first(std::move(metadata_p)) {
+	}
+
+	void Initialize(bool) override {
+		CreateSchemaInfo info;
+		detail::SetMain(info, 0);
+		main_schema = make_uniq<JiraSchema>(*this, info, attached);
+		main_schema->Issues(first); // for the listings, which ask the site nothing
+	}
+	JiraSchema &Main() {
+		return *main_schema;
+	}
+	//! As it was attached; the name is the one of now.
+	Attached Options() {
+		auto options = attached;
+		options.name = duckdb_compat::Str(GetName());
+		return options;
+	}
+
+	string GetCatalogType() override {
+		return "jira";
+	}
+	string GetDBPath() override {
+		return path;
+	}
+	bool InMemory() override {
+		return false;
+	}
+	DatabaseSize GetDatabaseSize(ClientContext &) override {
+		return DatabaseSize();
+	}
+	//! ATTACH OR REPLACE with other options must not keep the old catalog, with its PROJECTS.
+	bool HasConflictingAttachOptions(const string &, const duckdb::AttachOptions &) override {
+		return true;
+	}
+
+	optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction, const EntryLookupInfo &lookup,
+	                                              OnEntryNotFound if_not_found) override {
+		if (StringUtil::CIEquals(string(lookup.GetEntryName()), "main")) {
+			return main_schema.get();
+		}
+		if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+			return nullptr;
+		}
+		throw CatalogException("an attached Jira site has one schema, main, not '" + string(lookup.GetEntryName()) +
+		                       "'");
+	}
+	void ScanSchemas(ClientContext &, std::function<void(SchemaCatalogEntry &)> callback) override {
+		callback(*main_schema);
+	}
+	optional_ptr<CatalogEntry> CreateSchema(CatalogTransaction, CreateSchemaInfo &) override {
+		NotSupported("CREATE SCHEMA");
+	}
+	void DropSchema(ClientContext &, DropInfo &) override {
+		NotSupported("DROP SCHEMA");
+	}
+	PhysicalOperator &PlanCreateTableAs(ClientContext &, PhysicalPlanGenerator &, LogicalCreateTable &,
+	                                    PhysicalOperator &) override {
+		throw NotImplementedException(NoTables("CREATE TABLE"));
+	}
+
+	// Writing is not built yet (slice 6), so every ATTACH is read-only; DuckDB plans before it looks at that.
+	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &,
+	                             optional_ptr<PhysicalOperator>) override {
+		ReadOnly();
+	}
+	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &,
+	                             PhysicalOperator &) override {
+		ReadOnly();
+	}
+	PhysicalOperator &PlanDelete(ClientContext &, PhysicalPlanGenerator &, LogicalDelete &,
+	                             PhysicalOperator &) override {
+		ReadOnly();
+	}
+	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &,
+	                                PhysicalOperator &) override {
+		ReadOnly();
+	}
+
+private:
+	[[noreturn]] void ReadOnly() {
+		const auto present = Options();
+		throw BinderException("'" + present.name +
+		                      "' is attached read-only. To change issues, attach the site once more for writing: " +
+		                      SuggestAttach(present, present.name + "_write", Access::WRITABLE));
+	}
+
+	const Attached attached;
+	const string path;
+	const shared_ptr<const Metadata> first; // as ATTACH read it
+	unique_ptr<JiraSchema> main_schema;
+};
+
+JiraCatalog &GetJiraCatalog(ClientContext &context, const string &name) {
+	auto &catalog = Catalog::GetCatalog(context, duckdb_compat::Ident(name));
+	if (catalog.GetCatalogType() != "jira") {
+		throw InvalidInputException("'" + name + "' is not a Jira catalog (ATTACH ... (TYPE jira))");
+	}
+	return static_cast<JiraCatalog &>(catalog);
+}
+
+// ------------------------------------------------------------------ ATTACH
+
+//! Options of DuckDB itself, which reach the extension too.
+bool IsDuckOption(const string &key) {
+	static const std::set<string> options {"type",          "default_table",  "hidden",
+	                                       "recovery_mode", "block_size",     "row_group_size",
+	                                       "storage_version", "vacuum_rebuild_indexes"};
+	return options.count(key) > 0;
+}
+
+struct AttachRequest {
+	string secret;
+	bool writable = false;
+	vector<string> projects; // keys as written
+	RichText rich_text = RichText::TEXT;
+};
+
+vector<string> ProjectKeys(const Value &value) {
+	const string mistake = "ATTACH: PROJECTS takes a list of project keys, e.g. PROJECTS ['DEV']; leave it out to see "
+	                       "all projects";
+	// an empty list or a NULL in it must not mean "all"
+	if (value.IsNull() || value.type().id() != LogicalTypeId::LIST || ListValue::GetChildren(value).empty()) {
+		throw BinderException(mistake);
+	}
+	vector<string> keys;
+	for (auto &key : ListValue::GetChildren(value)) {
+		if (key.IsNull()) {
+			throw BinderException(mistake);
+		}
+		keys.push_back(key.ToString());
+	}
+	return keys;
+}
+
+AttachRequest ParseOptions(const AttachInfo &info, bool read_only) {
+	AttachRequest request;
+	bool explicit_access = false, allow_delete = false;
+	for (auto &option : info.options) {
+		const auto key = StringUtil::Lower(option.first);
+		if (key == "secret") {
+			request.secret = option.second.ToString();
+		} else if (key == "allow_delete") {
+			allow_delete = BooleanValue::Get(option.second.DefaultCastAs(LogicalType::BOOLEAN));
+		} else if (key == "projects") {
+			request.projects = ProjectKeys(option.second);
+		} else if (key == "rich_text") {
+			const auto text = option.second.ToString();
+			const auto form = StringUtil::Lower(text);
+			if (form != "text" && form != "adf") {
+				throw BinderException("ATTACH: RICH_TEXT is 'text' or 'adf', not '" + text + "'");
+			}
+			request.rich_text = form == "adf" ? RichText::ADF : RichText::TEXT;
+		} else if (key == "read_only" || key == "readonly" || key == "read_write" || key == "readwrite" ||
+		           key == "access_mode") {
+			explicit_access = true;
+		} else if (!IsDuckOption(key)) {
+			throw BinderException("unknown ATTACH option '" + key +
+			                      "' for TYPE jira (known: SECRET, READ_ONLY, ALLOW_DELETE, PROJECTS, RICH_TEXT)");
+		}
+	}
+	// read-only unless the ATTACH says otherwise
+	request.writable = allow_delete || (explicit_access && !read_only);
+	return request;
+}
+
+//! The path of an ATTACH that names a secret must be its site, or be left out.
+bool PathNames(const string &path, const Origin &site) {
+	auto url = path;
+	while (!url.empty() && url.back() == '/') {
+		url.pop_back();
+	}
+	const bool any_scheme = url.find("://") == string::npos;
+	if (any_scheme) {
+		const bool name = url.find_first_of(".:[") == string::npos;
+		url = "https://" + url + (name ? ".atlassian.net" : "");
+	}
+	try {
+		const auto parsed = datazoo::http::ParseUrl(url);
+		return parsed.target == "/" && (any_scheme ? HostOf(parsed.origin) == HostOf(site) : parsed.origin == site);
+	} catch (std::invalid_argument &) {
+		return false;
+	}
+}
+
+//! Key and id of every project that the login sees.
+std::map<string, string> VisibleProjects(ClientContext &context, Site &site) {
+	std::map<string, string> projects;
+	for (size_t start = 0;;) {
+		const auto request = site.Api().List(SiteList::PROJECTS, start);
+		const auto answer = site.Send(context, request);
+		const auto doc = ReadJson(answer.body);
+		const auto values = JsonMember(JsonRoot(doc), "values");
+		const auto path = request.target.substr(0, request.target.find('?'));
+		if (!yyjson_is_arr(values)) {
+			throw IOException("Jira answered GET " + path + " without a list of projects");
+		}
+		if (yyjson_arr_size(values) == 0) { // only an empty page ends the list
+			if (!site.Proven(answer)) {
+				site.ProveLogin(context, answer.Header("x-aaccountid"));
+			}
+			return projects;
+		}
+		const auto before = projects.size();
+		size_t i, n;
+		yyjson_val *project;
+		yyjson_arr_foreach(values, i, n, project) {
+			const auto key = JsonText(project, "key"), id = JsonText(project, "id");
+			uint64_t number;
+			if (key.empty() || !ParseIssueId(id, number)) {
+				throw IOException("Jira answered GET " + path + " with a project without a key or an id");
+			}
+			projects[key] = id;
+		}
+		if (projects.size() == before) {
+			throw IOException("Jira brought the same projects twice for GET " + path);
+		}
+		start += yyjson_arr_size(values);
+	}
+}
+
+//! Error 6: all keys that the login sees, or of many the closest.
+[[noreturn]] void UnknownProject(const string &wanted, const string &secret, const std::map<string, string> &projects) {
+	vector<string> keys;
+	for (auto &project : projects) {
+		keys.push_back(project.first);
+	}
+	auto text = "ATTACH: project '" + wanted + "' does not exist, or secret '" + secret + "' may not see it. ";
+	if (keys.size() <= 10) {
+		text += "Projects it can see: " + (keys.empty() ? "none" : StringUtil::Join(keys, ", "));
+	} else {
+		const auto upper = StringUtil::Upper(wanted);
+		std::stable_sort(keys.begin(), keys.end(), [&](const string &a, const string &b) {
+			return StringUtil::SimilarityRating(a, upper) > StringUtil::SimilarityRating(b, upper);
+		});
+		text += "The closest of the " + to_string(keys.size()) + " it can see: " + keys[0] + ", " + keys[1] + ", " +
+		        keys[2];
+	}
+	throw BinderException(text);
+}
+
+ProjectScope Scope(ClientContext &context, Site &site, const vector<string> &wanted) {
+	ProjectScope scope;
+	if (wanted.empty()) {
+		return scope;
+	}
+	const auto projects = VisibleProjects(context, site);
+	for (auto &written : wanted) {
+		const auto found = std::find_if(projects.begin(), projects.end(), [&](const std::pair<string, string> &p) {
+			return StringUtil::CIEquals(p.first, written);
+		});
+		if (found == projects.end()) {
+			UnknownProject(written, site.Login().secret_name, projects);
+		}
+		if (std::find(scope.keys.begin(), scope.keys.end(), found->first) == scope.keys.end()) {
+			scope.keys.push_back(found->first);
+			scope.ids.push_back(found->second);
+		}
+	}
+	return scope;
+}
+
+unique_ptr<Catalog> Attach(optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &db,
+                           const string &name, AttachInfo &info, duckdb::AttachOptions &) {
+	const auto request = ParseOptions(info, db.IsReadOnly());
+	if (request.writable) {
+		throw BinderException("ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. "
+		                      "Leave out READ_ONLY false and ALLOW_DELETE");
+	}
+	auto secret = request.secret;
+	if (secret.empty()) {
+		if (info.path.empty()) {
+			throw BinderException("ATTACH needs the site or a secret: ATTACH 'acme.atlassian.net' AS j (TYPE jira), "
+			                      "with a secret for it: CREATE SECRET (TYPE jira, SITE 'acme.atlassian.net', EMAIL "
+			                      "'...', API_TOKEN '...')");
+		}
+		secret = FindSecret(context, info.path);
+	}
+	Attached attached;
+	attached.name = name;
+	attached.site = SiteOf(context, secret);
+	const auto &origin = attached.site->Login().origin;
+	if (!info.path.empty() && !PathNames(info.path, origin)) {
+		throw BinderException("ATTACH: '" + info.path + "' is not the site of secret '" + secret + "': ATTACH '" +
+		                      HostOf(origin) + "' AS " + Quoted(name) + " (TYPE jira, SECRET " + Quoted(secret) + ")");
+	}
+	attached.options.rich_text = request.rich_text;
+	// a wrong token fails here: later Jira would answer it with "no issues"
+	attached.site->Me(context, true);
+	const auto metadata = MetadataOf(context, *attached.site, request.rich_text, true);
+	attached.options.projects = Scope(context, *attached.site, request.projects);
+	db.SetReadOnlyDatabase(); // duckdb_databases() says so
+	return make_uniq<JiraCatalog>(db, std::move(attached), info.path, metadata);
+}
+
+//! A site has no transactions; DuckDB wants an object for each.
+class JiraTransactionManager : public TransactionManager {
+public:
+	explicit JiraTransactionManager(AttachedDatabase &db) : TransactionManager(db) {
+	}
+	Transaction &StartTransaction(ClientContext &context) override {
+		auto transaction = make_uniq<Transaction>(*this, context);
+		auto &result = *transaction;
+		std::lock_guard<std::mutex> guard(lock);
+		transactions[result] = std::move(transaction);
+		return result;
+	}
+	ErrorData CommitTransaction(ClientContext &, Transaction &transaction) override {
+		RollbackTransaction(transaction);
+		return ErrorData();
+	}
+	void RollbackTransaction(Transaction &transaction) override {
+		std::lock_guard<std::mutex> guard(lock);
+		transactions.erase(transaction);
+	}
+	void Checkpoint(ClientContext &, bool) override {
+	}
+
+private:
+	std::mutex lock;
+	reference_map_t<Transaction, unique_ptr<Transaction>> transactions;
+};
+
+unique_ptr<TransactionManager> CreateTransactions(optional_ptr<StorageExtensionInfo>, AttachedDatabase &db, Catalog &) {
+	return make_uniq<JiraTransactionManager>(db);
+}
+
+class JiraStorage : public StorageExtension {
+public:
+	JiraStorage() {
+		attach = Attach;
+		create_transaction_manager = CreateTransactions;
+	}
+};
+
+} // namespace
+
+Attached AttachedAs(ClientContext &context, const string &catalog) {
+	return Present(context, GetJiraCatalog(context, catalog).Options());
+}
+
+string SuggestAttach(const Attached &present, const string &name, Access access) {
+	auto quoted = [](const string &text) {
+		return KeywordHelper::WriteQuotedAndEscaped(text, '\'');
+	};
+	auto text = "ATTACH " + quoted(HostOf(present.site->Login().origin)) + " AS " + Quoted(name) +
+	            " (TYPE jira, SECRET " + Quoted(present.site->Login().secret_name);
+	if (access != Access::READ_ONLY) {
+		text += ", READ_ONLY false";
+	}
+	if (access == Access::ALLOW_DELETE) {
+		text += ", ALLOW_DELETE true";
+	}
+	auto &keys = present.options.projects.keys;
+	if (!keys.empty()) {
+		string list;
+		for (auto &key : keys) {
+			list += (list.empty() ? "" : ", ") + quoted(key);
+		}
+		text += ", PROJECTS [" + list + "]";
+	}
+	if (present.options.rich_text == RichText::ADF) {
+		text += ", RICH_TEXT 'adf'";
+	}
+	return text + ")";
+}
+
+//! For jira_refresh_metadata; returns the number of columns.
+idx_t RefreshCatalog(ClientContext &context, const string &name) {
+	auto &catalog = GetJiraCatalog(context, name);
+	const auto attached = Present(context, catalog.Options());
+	try {
+		attached.site->Names().Clear();
+	} catch (const NotImplementedException &) { // until package 2C there are no lists of names to forget
+	}
+	const auto metadata = MetadataOf(context, *attached.site, attached.options.rich_text, true);
+	catalog.Main().Issues(metadata);
+	return metadata->columns.size();
+}
+
+void RegisterCatalog(ExtensionLoader &loader) {
+	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	StorageExtension::Register(config, "jira", make_shared_ptr<JiraStorage>());
 }
 
 } // namespace jira

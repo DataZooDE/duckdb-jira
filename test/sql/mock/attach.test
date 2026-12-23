@@ -1,0 +1,338 @@
+# name: test/sql/mock/attach.test
+# description: ATTACH '<site>' (TYPE jira): the options, the login, PROJECTS, and what an attached site refuses
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE MACRO asked() AS TABLE SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r;
+
+# --- the site or the secret has to be named
+
+statement error
+ATTACH '' AS j (TYPE jira);
+----
+ATTACH needs the site or a secret: ATTACH 'acme.atlassian.net' AS j (TYPE jira), with a secret for it: CREATE SECRET (TYPE jira, SITE 'acme.atlassian.net', EMAIL '...', API_TOKEN '...')
+
+statement error
+ATTACH 'acme.atlassian.net' AS j (TYPE jira);
+----
+Binder Error: no Jira secret for acme.atlassian.net. Create one: CREATE SECRET (TYPE jira, SITE 'acme.atlassian.net', EMAIL '...', API_TOKEN '...')
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+# --- what is wrong in the options is found before anything is sent
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECT ['DEV']);
+----
+Binder Error: unknown ATTACH option 'project' for TYPE jira (known: SECRET, READ_ONLY, ALLOW_DELETE, PROJECTS, RICH_TEXT)
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, RICH_TEXT 'html');
+----
+Binder Error: ATTACH: RICH_TEXT is 'text' or 'adf', not 'html'
+
+# an empty list is not "all projects": that would widen what somebody meant to limit
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS []);
+----
+Binder Error: ATTACH: PROJECTS takes a list of project keys, e.g. PROJECTS ['DEV']; leave it out to see all projects
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['DEV', NULL]);
+----
+Binder Error: ATTACH: PROJECTS takes a list of project keys
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS NULL);
+----
+NULL is not supported
+
+# writing is not built yet: no catalog claims that it can
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY false);
+----
+Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, READ_WRITE);
+----
+writing to Jira is not built yet
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, ALLOW_DELETE true);
+----
+writing to Jira is not built yet
+
+# a path that is not the secret's site: the login must not go somewhere else than the statement says
+statement error
+ATTACH 'acme.atlassian.net' AS j (TYPE jira, SECRET j);
+----
+Binder Error: ATTACH: 'acme.atlassian.net' is not the site of secret 'j': ATTACH '${JIRA_MOCK_HOST}' AS j (TYPE jira, SECRET j)
+
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# --- what ATTACH asks the site
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+query II
+SELECT r->>'method', r->>'path' FROM asked();
+----
+GET	/rest/api/3/myself
+GET	/rest/api/3/field
+
+query II
+SELECT type, readonly FROM duckdb_databases() WHERE database_name = 'j';
+----
+jira	true
+
+statement ok
+DETACH j;
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY);
+
+statement ok
+DETACH j;
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY true, ALLOW_DELETE false);
+
+statement ok
+DETACH j;
+
+# by the host of the site, with and without the scheme
+statement ok
+ATTACH '${JIRA_MOCK_HOST}' AS j (TYPE jira);
+
+statement ok
+ATTACH '${JIRA_MOCK_URL}/' AS k (TYPE jira, SECRET j);
+
+statement ok
+DETACH k;
+
+statement ok
+DETACH j;
+
+# a wrong token fails here, and not as a search that finds nothing
+statement ok
+CREATE SECRET wrong (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'wrong');
+
+statement error
+ATTACH '' AS w (TYPE jira, SECRET wrong);
+----
+Jira 401 on GET /rest/api/3/myself: Client must be authenticated to access this resource. The site rejected the login of secret 'wrong'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'w';
+----
+0
+
+# --- PROJECTS
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['sup', 'DEV']);
+
+# pages until an empty one
+query III
+SELECT r->>'path', r->'args'->>'startAt', r->'args'->>'maxResults' FROM asked() WHERE r->>'path' LIKE '%/project/%';
+----
+/rest/api/3/project/search	0	100
+/rest/api/3/project/search	3	100
+
+statement ok
+DETACH p;
+
+statement error
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV', 'SUPP']);
+----
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP
+
+# hidden from this user is as unknown as a typo
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement error
+ATTACH '' AS p (TYPE jira, SECRET agent, PROJECTS ['HR']);
+----
+Binder Error: ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects it can see: DEV, SUP
+
+# short pages that are not the last one
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+statement ok
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+statement ok
+DETACH p;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 5000}');
+
+# an empty page that does not name the user is not believed: the login is proved again
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": []}}, {"path": "/rest/api/3/myself", "skip": 1, "status": 401, "message": "Gone"}]');
+
+statement error
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
+----
+Binder Error: ATTACH: project 'DEV' does not exist, or secret 'j' may not see it. Projects it can see: none
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# a site that ignores startAt must not keep ATTACH busy for ever
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "times": 3, "set": {"values": [{"id": "10000", "key": "DEV"}]}}]');
+
+statement error
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
+----
+IO Error: Jira brought the same projects twice for GET /rest/api/3/project/search
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# 300 projects and more: only the closest are named
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_projects": 300}, {"add_projects": ["SUPA", "SUPPLY"]}]');
+
+statement error
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['SUPP']);
+----
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. The closest of the 305 it can see: SUP, SUPPLY, SUPA
+
+statement ok
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['P300']);
+
+statement ok
+DETACH p;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- writing to a read-only ATTACH: the statement to copy keeps every limit of this one
+
+statement ok
+CREATE SECRET "my secret" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS "my jira" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+
+statement error
+INSERT INTO "my jira".issues (summary) VALUES ('x');
+----
+Binder Error: 'my jira' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf')
+
+# that statement is understood; only writing is missing so far
+statement error
+ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+----
+writing to Jira is not built yet
+
+statement ok
+ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+
+statement ok
+DETACH "my jira_write";
+
+statement ok
+DETACH "my jira";
+
+# ATTACH OR REPLACE takes the new options, and does not hand back the old catalog
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY);
+
+statement ok
+ATTACH OR REPLACE '' AS j (TYPE jira, SECRET j, READ_ONLY, PROJECTS ['DEV']);
+
+statement error
+INSERT INTO j.issues (summary) VALUES ('x');
+----
+READ_ONLY false, PROJECTS ['DEV'])
+
+# --- CREATE, ALTER and DROP
+
+# to keep a result in Jira: what to do instead
+statement error
+CREATE TABLE j.mine AS SELECT 1 AS a;
+----
+CREATE TABLE is not supported on an attached Jira site. To keep a result, create it in a local database, for example: CREATE TABLE memory.main.my_copy AS SELECT ...
+
+# DuckDB itself refuses all others on a read-only database
+statement error
+CREATE TABLE j.mine (a INTEGER);
+----
+attached in read-only mode
+
+statement error
+CREATE VIEW j.mine AS SELECT 1 AS a;
+----
+attached in read-only mode
+
+statement error
+CREATE SCHEMA j.mine;
+----
+attached in read-only mode
+
+statement error
+DROP TABLE j.issues;
+----
+attached in read-only mode
+
+statement error
+ALTER TABLE j.issues ADD COLUMN a INTEGER;
+----
+attached in read-only mode
+
+statement error
+USE j.other;
+----
+No catalog + schema named
+
+statement ok
+DETACH j;
+
+# --- the sandbox
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j);
+----
+enable_external_access
+
+query I
+SELECT count(*) FROM asked();
+----
+0
