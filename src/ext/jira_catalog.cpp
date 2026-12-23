@@ -30,7 +30,6 @@
 #include <algorithm>
 #include <mutex>
 #include <set>
-#include <typeinfo>
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -38,12 +37,6 @@ namespace duckdb {
 namespace jira {
 
 namespace {
-
-//! The site as the secret's owner would write it: its host, with a port only if it has one.
-string HostOf(const Origin &origin) {
-	const auto base = origin.Base();
-	return base.substr(base.find("://") + 3);
-}
 
 string Quoted(const string &name) {
 	return KeywordHelper::RequiresQuotes(name) ? KeywordHelper::WriteQuotedAndEscaped(name, '"') : name;
@@ -74,15 +67,8 @@ bool CustomFieldNumber(const string &field_id, column_t &number) {
 	return true;
 }
 
-//! The scan of 1E with the entry it belongs to: without one DuckDB knows no virtual columns and no UPDATE.
-struct TableScanBind : public IssueScanBind {
-	TableScanBind(IssueScanBind &&scan, TableCatalogEntry &table_p) : IssueScanBind(std::move(scan)), table(table_p) {
-	}
-	TableCatalogEntry &table;
-};
-
 optional_ptr<TableCatalogEntry> ScannedTable(optional_ptr<const FunctionData> bind_data) {
-	return bind_data ? &static_cast<const TableScanBind &>(*bind_data).table : nullptr;
+	return bind_data ? bind_data->Cast<IssueScanBind>().table : nullptr;
 }
 
 //! The callback takes its input by value on 1.5 and by reference on 2.0.
@@ -91,8 +77,7 @@ struct BindInfoThunk;
 template <class ARG>
 struct BindInfoThunk<BindInfo (*)(ARG)> {
 	static BindInfo Call(ARG input) {
-		auto &bind = static_cast<const TableScanBind &>(*duckdb_compat::GetBindData(input));
-		return duckdb_compat::MakeTableBindInfo(bind.table);
+		return duckdb_compat::MakeTableBindInfo(*duckdb_compat::GetBindData(input)->template Cast<IssueScanBind>().table);
 	}
 };
 
@@ -136,11 +121,9 @@ public:
 
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override {
 		auto scan = BindIssues(context, Present(context, attached));
-		if (typeid(*scan) != typeid(IssueScanBind)) {
-			throw InternalException("jira: BindIssues must return an IssueScanBind and nothing derived from it");
-		}
 		scan->metadata = metadata; // the column ids of this plan are those of this entry
-		bind_data = make_uniq<TableScanBind>(std::move(*scan), *this);
+		scan->table = this;
+		bind_data = std::move(scan);
 		auto function = IssueScan();
 		function.get_bind_info = BindInfoThunk<table_function_get_bind_info_t>::Call;
 		duckdb_compat::SetTableEntryGetter(function, ScannedTable);
@@ -502,18 +485,10 @@ AttachRequest ParseOptions(const AttachInfo &info, bool read_only) {
 
 //! The path of an ATTACH that names a secret must be its site, or be left out.
 bool PathNames(const string &path, const Origin &site) {
-	auto url = path;
-	while (!url.empty() && url.back() == '/') {
-		url.pop_back();
-	}
-	const bool any_scheme = url.find("://") == string::npos;
-	if (any_scheme) {
-		const bool name = url.find_first_of(".:[") == string::npos;
-		url = "https://" + url + (name ? ".atlassian.net" : "");
-	}
 	try {
-		const auto parsed = datazoo::http::ParseUrl(url);
-		return parsed.target == "/" && (any_scheme ? HostOf(parsed.origin) == HostOf(site) : parsed.origin == site);
+		const auto named = ParseSite(path);
+		// without a scheme the path names a host; the scheme is the secret's
+		return path.find("://") == string::npos ? HostOf(named) == HostOf(site) : named == site;
 	} catch (std::invalid_argument &) {
 		return false;
 	}

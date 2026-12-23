@@ -29,34 +29,8 @@ string Field(const KeyValueSecret &secret, const char *key) {
 	return secret.TryGetValue(key, value) && !value.IsNull() ? value.ToString() : string();
 }
 
-//! acme, acme.atlassian.net or https://acme.atlassian.net. Throws std::invalid_argument for anything with more in it.
-Origin ParseSite(const string &text) {
-	auto url = text;
-	while (!url.empty() && url.back() == '/') {
-		url.pop_back();
-	}
-	if (url.find("://") == string::npos) {
-		const bool name = url.find_first_of(".:[") == string::npos;
-		url = "https://" + url + (name ? ".atlassian.net" : "");
-	}
-	if (url.find_first_of("?#") != string::npos) {
-		throw std::invalid_argument("more than an address");
-	}
-	const auto parsed = datazoo::http::ParseUrl(url);
-	if (parsed.target != "/") {
-		throw std::invalid_argument("more than an address");
-	}
-	return parsed.origin;
-}
-
 bool IsLoopback(const Origin &origin) {
 	return origin.host == "127.0.0.1" || origin.host == "localhost" || origin.host == "[::1]";
-}
-
-//! What a user calls the site: its host, with a port only if it has one.
-string HostOf(const Origin &origin) {
-	const auto base = origin.Base();
-	return base.substr(base.find("://") + 3);
 }
 
 string Quoted(const string &name) {
@@ -98,6 +72,30 @@ unique_ptr<BaseSecret> CreateApiToken(ClientContext &, CreateSecretInput &input)
 }
 
 } // namespace
+
+Origin ParseSite(const string &text) {
+	auto url = text;
+	while (!url.empty() && url.back() == '/') {
+		url.pop_back();
+	}
+	if (url.find("://") == string::npos) {
+		const bool name = url.find_first_of(".:[") == string::npos;
+		url = "https://" + url + (name ? ".atlassian.net" : "");
+	}
+	if (url.find_first_of("?#") != string::npos) {
+		throw std::invalid_argument("more than an address");
+	}
+	const auto parsed = datazoo::http::ParseUrl(url);
+	if (parsed.target != "/") {
+		throw std::invalid_argument("more than an address");
+	}
+	return parsed.origin;
+}
+
+string HostOf(const Origin &origin) {
+	const auto base = origin.Base();
+	return base.substr(base.find("://") + 3);
+}
 
 Credentials ReadSecret(ClientContext &context, const string &secret_name) {
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);

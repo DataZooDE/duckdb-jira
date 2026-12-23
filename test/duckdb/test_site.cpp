@@ -24,6 +24,12 @@ string JiraExtension::Name() {
 string JiraExtension::Version() const {
 	return "0.0.0";
 }
+//! As jira_extension.cpp has it; this program registers no catalog.
+const duckdb::vector<jira::TableSpec> &jira::FixedTables() {
+	static const duckdb::vector<jira::TableSpec> none;
+	return none;
+}
+
 } // namespace duckdb
 
 using namespace duckdb;
