@@ -17,7 +17,7 @@ namespace jira {
 namespace {
 
 //! Of nodes in nodes. Editors stop at a few levels of lists in tables in panels.
-const int MAX_DEPTH = 200;
+const int MAX_DEPTH = 100; // up to some 120 KiB of stack on x86-64; a thread has 512 KiB on macOS
 
 std::string Join(const std::vector<std::string> &parts, const char *separator) {
 	std::string out;
