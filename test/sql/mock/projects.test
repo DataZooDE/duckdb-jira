@@ -36,6 +36,18 @@ SELECT (SELECT count(*) FROM dev.issues) = (SELECT count(*) FROM j.issues WHERE 
 ----
 true
 
+# two scans that differ only in PROJECTS stay two scans in one statement
+query II
+SELECT (SELECT count(*) FROM dev.issues), (SELECT count(*) FROM sup.issues);
+----
+39	40
+
+query IT
+SELECT count(*), max(project.key) FROM dev.issues UNION ALL SELECT count(*), max(project.key) FROM sup.issues ORDER BY 1;
+----
+39	DEV
+40	SUP
+
 # by name: no issue of another project
 query I
 SELECT count(*) FROM dev.issues WHERE key = 'HR-1';

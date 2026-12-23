@@ -376,7 +376,7 @@ TEST_CASE("issues that the WHERE clause names are read without a search", "[scan
 }
 
 TEST_CASE("two scans in one statement stay two scans", "[scan]") {
-	Db db; // DuckDB 1.5 merged them when it could compare plans by their text
+	Db db; // DuckDB 1.5 merges equal plans
 	CHECK(db.Column("SELECT key FROM scan_issues('j') WHERE key = 'DEV-1' UNION ALL SELECT key FROM scan_issues('j') "
 	                "WHERE key = "
 	                "'DEV-2' ORDER BY key") == "DEV-1 DEV-2");

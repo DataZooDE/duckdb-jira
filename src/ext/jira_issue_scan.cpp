@@ -535,8 +535,9 @@ void PushFilters(ClientContext &context, LogicalGet &get, FunctionData *bind_dat
 	}
 }
 
-//! What a scan reads is known from its bind data alone, and DuckDB compares and copies plans by writing them: this
-//! error tells it not to. Without it, DuckDB 1.5 takes the scans of two different keys for one and the same.
+//! What a scan reads is known from its bind data alone, and DuckDB copies plans, and on 1.5 compares them, by writing
+//! them: this error tells it not to. A precaution, as in ServiceNow's scan: no wrong result has been seen here without
+//! it.
 template <class FN>
 struct NoCopy;
 template <class RESULT, class... ARGS>
