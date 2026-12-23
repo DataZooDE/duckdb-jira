@@ -132,12 +132,12 @@ true
 statement error
 SELECT key FROM jira_query('j', 'prority = High');
 ----
-jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. Did you mean 'priority'? A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error
 
 statement error
 SELECT key FROM jira_query('j', 'priority = Urgentest');
 ----
-jira_query: Jira cannot read this JQL: The value 'Urgentest' does not exist for the field 'priority'. A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: The value 'Urgentest' does not exist for the field 'priority'. A search would give a wrong result, without an error
 
 # in SQL a value that does not exist is simply an empty answer
 query I

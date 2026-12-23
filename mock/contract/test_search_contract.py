@@ -170,6 +170,17 @@ def test_jql_parse_accepts_what_is_right(site, issues):
     assert [p.get("errors") for p in parsed] == [None] * len(good)
 
 
+@pytest.mark.assumption("J-55")
+def test_a_sort_field_that_does_not_exist(site, run, issues, observe):
+    """The parser reports it, also when the query is nothing but an order."""
+    queries = [f"{run} ORDER BY nonsense", "ORDER BY nonsense DESC", "ORDER BY created DESC"]
+    parsed = site.post(f"{API}/jql/parse", {"queries": queries}, validation="strict").json()["queries"]
+    assert [p.get("errors") for p in parsed] == [["Not able to sort using field 'nonsense'."]] * 2 + [None]
+    assert "structure" in parsed[2]
+    r = site.page(f"{run} ORDER BY nonsense")
+    observe("search.unknown_sort_field", [r.status_code, len(r.json().get("issues", []))])
+
+
 @pytest.mark.assumption("J-7")
 def test_a_wrong_part_of_an_or(issues, finds, observe):
     rest = " OR issuetype IS NOT EMPTY"

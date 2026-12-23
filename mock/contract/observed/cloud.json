@@ -21,6 +21,10 @@
   "page.cap_with_all_fields": 100,
   "page.cap_with_one_field": 100,
   "resolution.quoted_unresolved_is_empty": true,
+  "search.unknown_sort_field": [
+    200,
+    50
+  ],
   "text.phrase_finds_inflected_words": false,
   "time.day_30_of_february_is_accepted": true
 }

@@ -223,33 +223,39 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 statement error
 SELECT key FROM jira_query('j', 'prority = High');
 ----
-jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error
 
 statement error
 SELECT key FROM jira_query('j', 'priority = Urgentest');
 ----
-jira_query: Jira cannot read this JQL: The value 'Urgentest' does not exist for the field 'priority'. A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: The value 'Urgentest' does not exist for the field 'priority'. A search would give a wrong result, without an error
 
 statement error
 SELECT key FROM jira_query('j', 'summary = x');
 ----
-jira_query: Jira cannot read this JQL: The operator '=' is not supported by the 'summary' field. A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: The operator '=' is not supported by the 'summary' field. A search would give a wrong result, without an error
 
 statement error
 SELECT key FROM jira_query('j', 'prority = 1 AND priority = Urgentest ORDER BY created');
 ----
-jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. The value 'Urgentest' does not exist for the field 'priority'. A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. The value 'Urgentest' does not exist for the field 'priority'. A search would give a wrong result, without an error
+
+# the search would ignore this one and bring the issues in another order (J-55)
+statement error
+SELECT key FROM jira_query('j', 'project = SUP ORDER BY updatd DESC');
+----
+jira_query: Jira cannot read this JQL: Not able to sort using field 'updatd'. A search would give a wrong result, without an error
 
 statement error
 SELECT key FROM jira_query('j', 'priority = High)');
 ----
-jira_query: Jira cannot read this JQL: Error in the JQL Query: Expecting either 'OR' or 'AND' but got ')'. (line 1, character 16). A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: Error in the JQL Query: Expecting either 'OR' or 'AND' but got ')'. (line 1, character 16). A search would give a wrong result, without an error
 
 # the text must be JQL by itself: it cannot close the parenthesis that is put around it
 statement error
 SELECT key FROM jira_query('dev', 'a = 1) OR (b = 2');
 ----
-jira_query: Jira cannot read this JQL: Error in the JQL Query: Expecting either 'OR' or 'AND' but got ')'. (line 1, character 6). A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: Error in the JQL Query: Expecting either 'OR' or 'AND' but got ')'. (line 1, character 6). A search would give a wrong result, without an error
 
 statement error
 SELECT key FROM jira_query('dev', 'project = DEV) OR (project = HR order by key');

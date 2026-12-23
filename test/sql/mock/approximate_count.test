@@ -78,7 +78,7 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 statement error
 FROM jira_approximate_count('j', 'prority = High');
 ----
-jira_approximate_count: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would find nothing, without an error
+jira_approximate_count: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error
 
 statement error
 FROM jira_approximate_count('dev', 'a = 1) OR (b = 2');

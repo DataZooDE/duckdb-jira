@@ -19,9 +19,9 @@ namespace {
 
 const char *const QUERY = "jira_query";
 
-//! Jira's strict parser has its say on the user's text alone, before it is put together with anything: what it cannot
-//! resolve would find nothing without an error, and a text that is JQL by itself cannot close the parenthesis that is
-//! put around it.
+//! Jira's strict parser has its say on the user's text alone, before it is put together with anything. What it cannot
+//! resolve would find nothing or be ignored, without an error. And a text that is JQL by itself cannot close the
+//! parenthesis that is put around it.
 void CheckJql(ClientContext &context, Site &site, const string &function, const string &jql, const JqlParts &parts) {
 	if (!parts.where.empty() || !parts.order_by.empty() || !parts.error.empty()) {
 		const auto request = site.Api().CheckJql({jql});
@@ -43,7 +43,7 @@ void CheckJql(ClientContext &context, Site &site, const string &function, const 
 			// a server or proxy could repeat what it was sent
 			problems = site.ScanOptions(context).redactor->Redact(problems);
 			throw BinderException(function + ": Jira cannot read this JQL: " + problems +
-			                      " A search would find nothing, without an error");
+			                      " A search would give a wrong result, without an error");
 		}
 		// a query that was understood comes back with its structure
 		if (!JsonMember(verdict, "structure") || (errors && !(yyjson_is_arr(errors) && yyjson_arr_size(errors) == 0))) {
