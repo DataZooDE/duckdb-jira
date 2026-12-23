@@ -196,6 +196,17 @@ The search answer can also carry `warnings`, among them that the result was cut 
   back later is not simulated.
 - `NOT` is applied as the opposite operator, not as SQL's `NOT`: it leaves out empty values too (J-8).
 
+## `jira_query` and `jira_approximate_count` (package 2E)
+
+- **Jira checks the user's text each time the statement runs**, not when it is bound: a prepared statement can be old, and a value
+  that is gone would find nothing, silently. So `EXPLAIN` and `PREPARE` do not report typos.
+- **The text goes to `/jql/parse` alone**, before `PROJECTS` or `WHERE` is added, so it cannot close the parenthesis around it. What
+  Jira accepts but `SplitJql` cannot read (a backslash outside of quotes) is refused all the same.
+- **Only `errors` count.** An answer with neither errors nor a structure is an error too. `warnings` are ignored.
+- **`ORDER BY` holds:** the rows of a block wait until all of them are there and are sorted back into the listed order. An issue that
+  is edited during the scan can still be missed if the order depends on what was edited (J-20).
+- The error says "would give a wrong result", as Jira's search ignores an unknown sort field (J-55).
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

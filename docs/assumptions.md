@@ -94,6 +94,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-52 | A comment that only a group or role may read has `visibility` (`type`, `value`, `identifier`); `updateAuthor` is who edited it last. | **Not checked** (Atlassian's API document) | `test_children.py` |
 | J-53 | `subtasks` lists the sub-tasks, `issuelinks` the links with the other end alone (`outwardIssue` or `inwardIssue`), each with `summary`, `status`, `priority` and `issuetype`; an issue without any has an empty list. | **Not checked** (Atlassian's API document); what a user who cannot see the other end gets is not known, and the mock shows it | `test_search.py` |
 | J-54 | `issue/bulkfetch` and `search/jql` leave out `fields` altogether for an issue that has none of the fields asked for, for example `parent` alone for an issue without one. A field that the issue has without a value comes as `null`. | Measured; `GET /issue` was not checked, the mock does the same there | `test_an_issue_without_any_of_the_fields…` |
+| J-55 | `/jql/parse` reports a sort field that does not exist: `Not able to sort using field 'nonsense'.` `search/jql` ignores it silently. A text that is only `ORDER BY ...` is understood. | Tested (team) | `test_a_sort_field_that_does_not_exist` |
 
 ## Measured times (M-2)
 

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -66,7 +67,7 @@ struct Reading {
 	Reading(ClientContext &context, shared_ptr<Site> site, const IssueScanBind &bind,
 	        const vector<ColumnIndex> &indexes)
 	    : context(context), site(std::move(site)), metadata(bind.metadata), rich_text(bind.attached.options.rich_text),
-	      scope(bind.attached.options.projects), asked(bind.asked) {
+	      scope(bind.attached.options.projects), asked(bind.asked), keep_order(bind.keep_order) {
 		std::set<string> asked_for;
 		vector<FieldColumn> columns;
 		for (auto &index : indexes) {
@@ -92,6 +93,7 @@ struct Reading {
 	const RichText rich_text;
 	const ProjectScope scope;
 	const Asked asked;
+	const bool keep_order; //!< the rows of a block come in the order it was given in
 	vector<Output> outputs;
 	vector<string> fields;
 	BlockRule rule;
@@ -132,6 +134,9 @@ class IssueBlock : public PageSource {
 public:
 	IssueBlock(shared_ptr<Reading> scan_p, std::vector<std::string> ids_p)
 	    : scan(std::move(scan_p)), ids(std::move(ids_p)), proof(scan->site) {
+		for (size_t i = 0; scan->keep_order && i < ids.size(); i++) {
+			place.emplace(ids[i], i);
+		}
 	}
 
 	Request Next() override {
@@ -173,6 +178,9 @@ public:
 			             issues.end());
 		}
 		asked = plan->Next();
+		if (scan->keep_order) {
+			HoldBack();
+		}
 		return asked.empty() && !proof.IsOpen() ? PageStep::DONE : PageStep::MORE;
 	}
 
@@ -199,6 +207,22 @@ public:
 	}
 
 private:
+	//! An issue that is asked for again comes after the others: the rows of the block are only handed out when all of
+	//! them are there, in the order of its ids.
+	void HoldBack() {
+		held.push_back(std::move(page));
+		page = FetchedPage();
+		if (!asked.empty()) {
+			return;
+		}
+		for (auto &part : held) {
+			page.issues.insert(page.issues.end(), part.issues.begin(), part.issues.end());
+		}
+		std::sort(page.issues.begin(), page.issues.end(), [this](yyjson_val *a, yyjson_val *b) {
+			return place.at(JsonText(a, "id")) < place.at(JsonText(b, "id"));
+		});
+	}
+
 	bool Halve() {
 		const auto count = asked.size();
 		if (!plan->Halve()) {
@@ -253,7 +277,9 @@ private:
 	Request request;                 //!< sent last
 	LoginProof proof;
 	FetchedPage page;
-	idx_t at = 0; //!< of the page, the next to decode
+	idx_t at = 0;                                  //!< of the page, the next to decode
+	std::unordered_map<std::string, size_t> place; //!< keep_order: of each id in the block
+	std::vector<FetchedPage> held;                 //!< keep_order: the answers so far, which own the issues
 };
 
 // ------------------------------------------------------------------ requests that are too heavy

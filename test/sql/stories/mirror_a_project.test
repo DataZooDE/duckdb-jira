@@ -70,7 +70,7 @@ lake.main.issues mirrors the fields project, summary, status, labels, not summar
 statement error
 SELECT * FROM jira_sync('j', 'issues', target := 'lake.main.other', query := 'prority = High');
 ----
-jira_sync: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. Did you mean 'priority'? A search would find nothing, without an error
+jira_sync: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error
 
 # a run commits on its own
 statement ok

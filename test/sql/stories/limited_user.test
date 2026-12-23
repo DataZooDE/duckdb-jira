@@ -49,7 +49,7 @@ ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects 
 statement error
 SELECT key FROM jira_query('a', 'project = HR');
 ----
-jira_query: Jira cannot read this JQL: The value 'HR' does not exist for the field 'project'. A search would find nothing, without an error
+jira_query: Jira cannot read this JQL: The value 'HR' does not exist for the field 'project'. A search would give a wrong result, without an error
 
 # limited to one project, another one is out of reach, also by key
 statement ok

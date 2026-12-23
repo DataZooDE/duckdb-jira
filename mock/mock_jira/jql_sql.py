@@ -68,7 +68,8 @@ class Compiler:
         where = self.node(query.where) if query.where else "true"
         if any(p.empties_all for p in self.problems):
             where, self.params = "false", []
-        return Compiled(where, self.params, self.order(query), self.problems)
+        order = self.order(query)
+        return Compiled(where, self.params, order, self.problems)
 
     # ---------------------------------------------------------------- conditions
     def node(self, node: Clause | Group) -> str:
@@ -241,11 +242,14 @@ class Compiler:
 
     # ---------------------------------------------------------------- order
     def order(self, query: Query) -> str:
-        """Fields that cannot be sorted are ignored. Times sort newest first unless ASC is written; so do keys at the end."""
+        """Fields that cannot be sorted are ignored; the parser reports those that do not exist (J-55). Times sort newest first unless ASC is written; so do keys at the end."""
         terms = []
         for name, direction in query.order:
             f = self.store.clause(name)
-            if f is None or f.kind in ("labels", "names", "options", "sprints", "json", "category"):
+            if f is None:
+                self.problems.append(Problem(f"Not able to sort using field '{name}'.", usual=True))
+                continue
+            if f.kind in ("labels", "names", "options", "sprints", "json", "category"):
                 continue
             down = " DESC" if direction == "desc" or (direction is None and f.kind == "datetime") else ""
             if f.id == "issuekey":

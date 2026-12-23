@@ -1,0 +1,446 @@
+# name: test/sql/mock/query.test
+# description: jira_query(catalog, jql): the issues that a user's own JQL finds, checked before anything is read
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+CREATE VIEW sent AS
+SELECT r->>'$.path' AS path, r->>'$.body.jql' AS jql, r->>'$.body.queries[0]' AS parsed, r->>'$.body.fields' AS fields
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r)
+WHERE r->>'$.path' NOT LIKE '/__mock/%';
+
+# --- the columns and rows of issues
+
+query I
+SELECT count(*) FROM (
+  (SELECT column_name, column_type FROM (DESCRIBE FROM jira_query('j', 'project = SUP'))
+   EXCEPT SELECT column_name, column_type FROM (DESCRIBE j.issues))
+  UNION ALL (SELECT column_name, column_type FROM (DESCRIBE j.issues)
+   EXCEPT SELECT column_name, column_type FROM (DESCRIBE FROM jira_query('j', 'project = SUP'))));
+----
+0
+
+query II
+SELECT count(*), max(project.key) FROM jira_query('j', 'project = SUP');
+----
+40	SUP
+
+# the text is checked alone, then searched; only the fields of the query are asked for
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(summary) FROM jira_query('j', 'project = SUP');
+----
+40
+
+query TTTT
+FROM sent;
+----
+/rest/api/3/jql/parse	NULL	project = SUP	NULL
+/rest/api/3/search/jql	project = SUP ORDER BY created ASC, key ASC	NULL	["id"]
+/rest/api/3/issue/bulkfetch	NULL	NULL	["summary"]
+
+# --- no condition means all issues (J-28, J-29)
+
+query I
+SELECT count(*) FROM jira_query('j', '');
+----
+81
+
+query I
+SELECT count(*) FROM jira_query('j', '   ');
+----
+81
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM jira_query('j', 'order by created desc');
+----
+81
+
+query TT
+SELECT path, coalesce(jql, parsed) FROM sent WHERE path <> '/rest/api/3/issue/bulkfetch';
+----
+/rest/api/3/jql/parse	order by created desc
+/rest/api/3/search/jql	project IS NOT EMPTY ORDER BY created desc
+
+# --- the order of the JQL is kept, over many blocks read at the same time
+
+statement ok
+CREATE TABLE expected AS SELECT unnest(from_json(body->'$.issues[*].id', '["VARCHAR"]')) AS id
+FROM jira_request('j', 'POST', '/rest/api/3/search/jql', body := '{"jql": "project IS NOT EMPTY ORDER BY key DESC", "fields": ["id"], "maxResults": 5000}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 9}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "delay_ms": 300}]');
+
+statement ok
+CREATE TABLE got AS SELECT id, summary FROM jira_query('j', 'ORDER BY key DESC');
+
+query II
+SELECT count(*), (SELECT list(id ORDER BY rowid) FROM got) = (SELECT list(id ORDER BY rowid) FROM expected) FROM got;
+----
+81	true
+
+# an issue that Jira delivers only when asked again keeps its place
+statement ok
+SET VARIABLE third = (SELECT id FROM expected ORDER BY rowid LIMIT 1 OFFSET 2);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["' || getvariable('third') || '"]}]');
+
+statement ok
+CREATE OR REPLACE TABLE got AS SELECT id FROM jira_query('j', 'ORDER BY key DESC');
+
+query II
+SELECT count(*), (SELECT list(id ORDER BY rowid) FROM got) = (SELECT list(id ORDER BY rowid) FROM expected) FROM got;
+----
+81	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- the words ORDER BY inside a value are a value
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT id FROM jira_query('j', 'summary ~ "order by ) (" OR labels = ''it\''s''');
+
+query T
+SELECT jql FROM sent WHERE path = '/rest/api/3/search/jql';
+----
+summary ~ "order by ) (" OR labels = 'it\'s' ORDER BY created ASC, key ASC
+
+query I
+SELECT count(*) > 0 AND count(*) = (SELECT count(*) FROM j.issues WHERE 'q"uote' IN labels) FROM jira_query('j', 'labels = "q\"uote"');
+----
+true
+
+query I
+SELECT count(*) > 0 AND count(*) = (SELECT count(*) FROM j.issues WHERE 'back\slash' IN labels) FROM jira_query('j', 'labels = "back\\slash"');
+----
+true
+
+# --- PROJECTS holds, whatever the text says
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM jira_query('dev', 'project = HR OR project = SUP');
+----
+0
+
+query T
+SELECT jql FROM sent WHERE path = '/rest/api/3/search/jql';
+----
+(project = HR OR project = SUP) AND project IN (10000) ORDER BY created ASC, key ASC
+
+query I
+SELECT count(*) FROM jira_query('dev', 'key = HR-1');
+----
+0
+
+query IT
+SELECT count(*), max(project.key) FROM jira_query('dev', '');
+----
+39	DEV
+
+# --- WHERE is added to the text
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FILTER (status.category = 'done' AND project.key = 'SUP') FROM j.issues)
+FROM jira_query('j', 'project = SUP ORDER BY key') WHERE status.category = 'done';
+----
+true
+
+query T
+SELECT jql FROM sent WHERE jql LIKE '(%';
+----
+(project = SUP) AND statusCategory IN (3) ORDER BY key
+
+# a key in WHERE does not go around the text of the user
+query I
+SELECT count(*) FROM jira_query('j', 'project = SUP') WHERE key = 'DEV-1';
+----
+0
+
+query I
+SELECT key FROM jira_query('dev', 'key in (DEV-1, DEV-2)') WHERE key = 'DEV-2';
+----
+DEV-2
+
+statement error
+SELECT key FROM jira_query('j', 'project = SUP') WHERE labels IS NULL;
+----
+issues.labels is never NULL; write len(labels) = 0
+
+# --- an answer that may be cut short
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"warnings": ["The result was cut short"]}}]');
+
+statement error
+SELECT id FROM jira_query('j', 'project = SUP');
+----
+Jira's search gave a warning, so its result may be incomplete: The result was cut short
+
+# --- error 7: every problem that Jira has with the text, before anything is read
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+SELECT key FROM jira_query('j', 'prority = High');
+----
+jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error
+
+statement error
+SELECT key FROM jira_query('j', 'priority = Urgentest');
+----
+jira_query: Jira cannot read this JQL: The value 'Urgentest' does not exist for the field 'priority'. A search would give a wrong result, without an error
+
+statement error
+SELECT key FROM jira_query('j', 'summary = x');
+----
+jira_query: Jira cannot read this JQL: The operator '=' is not supported by the 'summary' field. A search would give a wrong result, without an error
+
+statement error
+SELECT key FROM jira_query('j', 'prority = 1 AND priority = Urgentest ORDER BY created');
+----
+jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. The value 'Urgentest' does not exist for the field 'priority'. A search would give a wrong result, without an error
+
+# the search would ignore this one and bring the issues in another order (J-55)
+statement error
+SELECT key FROM jira_query('j', 'project = SUP ORDER BY updatd DESC');
+----
+jira_query: Jira cannot read this JQL: Not able to sort using field 'updatd'. A search would give a wrong result, without an error
+
+statement error
+SELECT key FROM jira_query('j', 'priority = High)');
+----
+jira_query: Jira cannot read this JQL: Error in the JQL Query: Expecting either 'OR' or 'AND' but got ')'. (line 1, character 16). A search would give a wrong result, without an error
+
+# the text must be JQL by itself: it cannot close the parenthesis that is put around it
+statement error
+SELECT key FROM jira_query('dev', 'a = 1) OR (b = 2');
+----
+jira_query: Jira cannot read this JQL: Error in the JQL Query: Expecting either 'OR' or 'AND' but got ')'. (line 1, character 6). A search would give a wrong result, without an error
+
+statement error
+SELECT key FROM jira_query('dev', 'project = DEV) OR (project = HR order by key');
+----
+jira_query: Jira cannot read this JQL:
+
+statement error
+SELECT key FROM jira_query('dev', 'summary ~ it''s) OR (project = HR OR summary ~ x''');
+----
+jira_query: Jira cannot read this JQL:
+
+statement error
+SELECT key FROM jira_query('dev', 'summary ~ "x\") OR (project = HR');
+----
+jira_query: Jira cannot read this JQL:
+
+statement error
+SELECT key FROM jira_query('dev', '(project = DEV');
+----
+jira_query: Jira cannot read this JQL:
+
+# no comments in JQL
+statement error
+SELECT key FROM jira_query('dev', 'project = DEV /* ) OR (project = HR */');
+----
+jira_query: Jira cannot read this JQL:
+
+statement error
+SELECT key FROM jira_query('dev', 'project = DEV ORDER BY key ORDER BY key');
+----
+jira_query: Jira cannot read this JQL:
+
+# Jira takes it, but it cannot be put in parentheses safely: refused all the same
+statement error
+SELECT key FROM jira_query('dev', 'summary ~ a\b');
+----
+jira_query: this JQL cannot be used: unexpected '\' at character 12
+
+query I
+SELECT count(*) FROM sent WHERE path <> '/rest/api/3/jql/parse';
+----
+0
+
+# the check is believed only if it says what it found
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/jql/parse", "set": {"queries": []}}]');
+
+statement error
+SELECT key FROM jira_query('j', 'project = SUP');
+----
+jira_query: Jira answered POST /rest/api/3/jql/parse without a verdict on this JQL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/jql/parse", "set": {"queries": [{"query": "x"}]}}]');
+
+statement error
+SELECT key FROM jira_query('j', 'project = SUP');
+----
+jira_query: Jira answered POST /rest/api/3/jql/parse without a verdict on this JQL
+
+# what Jira says never brings the token along
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/jql/parse", "set": {"queries": [{"errors": ["you sent mock-token"]}]}}]');
+
+statement error
+SELECT key FROM jira_query('j', 'project = SUP');
+----
+<REGEX>:(?s).*you sent \*\*\*.*
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/jql/parse", "status": 500}]');
+
+statement error
+SELECT key FROM jira_query('j', 'project = SUP');
+----
+Jira 500 on POST /rest/api/3/jql/parse
+
+# --- arguments
+
+statement error
+SELECT * FROM jira_query('j', NULL);
+----
+jira_query: the catalog and the JQL must not be NULL
+
+statement error
+SELECT * FROM jira_query(NULL, 'project = SUP');
+----
+jira_query: the catalog and the JQL must not be NULL
+
+statement error
+SELECT * FROM jira_query('memory', 'project = SUP');
+----
+memory
+
+# a long text: 500 keys and a value of 200000 characters
+statement ok
+SET VARIABLE long = 'key IN (' || (SELECT string_agg('SUP-' || (1 + i % 3), ', ') FROM range(500) t(i)) || ') OR summary ~ "' || repeat('x', 200000) || '"';
+
+query I
+SELECT count(*) FROM jira_query('j', getvariable('long'));
+----
+3
+
+# two queries in one statement stay two
+query II
+SELECT (SELECT count(*) FROM jira_query('j', 'project = DEV')), (SELECT count(*) FROM jira_query('j', 'project = SUP'));
+----
+39	40
+
+# two connections
+statement ok con1
+SET jira_allow_insecure_loopback = true;
+
+statement ok con2
+SET jira_allow_insecure_loopback = true;
+
+query I con1
+SELECT count(*) FROM jira_query('j', 'project = DEV');
+----
+39
+
+query I con2
+SELECT count(*) FROM jira_query('j', 'project = SUP');
+----
+40
+
+# a prepared statement: the text as a parameter
+statement ok
+PREPARE by_jql AS SELECT count(*) FROM jira_query('j', $1);
+
+query I
+EXECUTE by_jql('project = SUP');
+----
+40
+
+query I
+EXECUTE by_jql('project = DEV ORDER BY key');
+----
+39
+
+statement error
+EXECUTE by_jql('prority = High');
+----
+Field 'prority' does not exist
+
+# checked each time it runs: what it names can be gone meanwhile
+statement ok
+PREPARE one AS SELECT count(*) FROM jira_query('j', 'key = DEV-2');
+
+query I
+EXECUTE one;
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "DEV-2"}');
+
+statement error
+EXECUTE one;
+----
+jira_query: Jira cannot read this JQL:
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- LIMIT does not wait for pages that it does not need
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 10}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": 1, "delay_ms": 1000}]');
+
+query I
+SELECT count(*) FROM (SELECT key FROM jira_query('j', 'ORDER BY created DESC') LIMIT 5);
+----
+5
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT key FROM jira_query('j', 'project = SUP');
+----
+Jira cannot be reached
