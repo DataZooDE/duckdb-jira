@@ -559,3 +559,26 @@ def test_another_login_reads_only_what_the_proxy_can_still_see(proxy, story, moc
     assert story.get(f"{API}/issue/SUP-2/comment").status_code == 200  # the same login: the site answers itself
     mock.post("/faults", json=[gone])
     assert httpx.get(f"{proxy.url}{API}/issue/SUP-2/comment", auth=AGENT).status_code == 403
+
+
+# ---------------------------------------------------------------- how much a run may create
+def test_a_run_creates_no_more_issues_than_allowed(start, sent):
+    p = start(max_issues=3)  # the issue that proves the clean-up counts too
+    with httpx.Client(base_url=p.url, auth=STORY, timeout=30.0) as c:
+        create(c, p)
+        sent.forget()
+        two = c.post(f"{API}/issue/bulk", json={"issueUpdates": [fields(p), fields(p)]})
+        assert (two.status_code, sent()) == (403, [])
+        assert "at most 3 issues" in two.text
+        made = create(c, p)
+        assert c.delete(f"{API}/issue/{made['id']}").status_code == 204
+        assert c.post(f"{API}/issue", json=fields(p)).status_code == 403  # a deleted one still counts
+    assert p.cleanup() == 0
+
+
+def test_the_limit_holds_for_requests_at_the_same_time(start):
+    p = start(max_issues=6, streams=4)
+    with httpx.Client(base_url=p.url, auth=STORY, timeout=30.0) as c, ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda _: c.post(f"{API}/issue", json=fields(p)).status_code, range(12)))
+        assert sorted(codes) == [201] * 5 + [403] * 7
+    assert p.cleanup() == 0

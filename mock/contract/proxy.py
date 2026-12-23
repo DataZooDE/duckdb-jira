@@ -1,6 +1,6 @@
 """The proxy through which SQL tests run against a real site.
 
-    cd mock && uv run python contract/proxy.py [--port N] [--streams N] [--no-seed] [-- command ...]
+    cd mock && uv run python contract/proxy.py [--port N] [--streams N] [--max-issues N] [--no-seed] [-- command ...]
 
 It listens on 127.0.0.1, sends to the site of .env, and lets `Guard` decide on every request. The client logs in with
 the placeholder token `story-login`; the proxy puts the real login in its place, so the tests never see the token. Any
@@ -123,7 +123,7 @@ def read_body(method: str, raw: bytes) -> dict[str, Any] | None:
 
 class Proxy:
     def __init__(self, url: str, user: str, token: str, project: str, *, streams: int = 2,
-                 log: Callable[[str], None] | None = None, port: int = 0) -> None:
+                 max_issues: int = 300, log: Callable[[str], None] | None = None, port: int = 0) -> None:
         parts = urlsplit(url)
         secure = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK)
         if not secure or parts.path.strip("/") or parts.query or "@" in parts.netloc:
@@ -132,6 +132,7 @@ class Proxy:
         self.host = parts.hostname or ""
         self.project, self.port, self.streams = project, port, streams
         self.run_label = "duckdb-jira-run-" + os.urandom(4).hex()
+        self.max_issues, self._made = max_issues, 0  # creates sent, also failed or deleted ones: a loop must end
         self.complete = True  # False once the clean-up could not search for lost issues
         self.points_field: str | None = None
         self.guard: Guard
@@ -241,6 +242,12 @@ class Proxy:
         login = self._client_login(authorization)
         self._check_targets(method, path, body, as_the_proxy=login == self._login)
         create = method == "POST" and path in (f"{API}/issue", f"{API}/issue/bulk")
+        if create:
+            count = len(body.get("issueUpdates", [body]))
+            with self._rules:
+                if self._made + count > self.max_issues:
+                    raise Refused(f"a run may create at most {self.max_issues} issues")
+                self._made += count
         try:
             upstream = self._upstream(method, path, params, body, login)
         except httpx.HTTPError:
@@ -623,9 +630,11 @@ def main(argv: list[str] | None = None, credentials: dict[str, str] | None = Non
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--streams", type=int, default=2, choices=range(1, 9), help="requests to the site at a time")
     p.add_argument("--no-seed", action="store_true", help="create no issues for the reading stories")
+    p.add_argument("--max-issues", type=int, default=300, help="issues that the run may create in all")
     args = p.parse_args(argv)
     c = credentials or site_credentials()
-    proxy = Proxy(c["URL"], c["EMAIL"], c["API_TOKEN"], c["PROJECT"], streams=args.streams, port=args.port)
+    proxy = Proxy(c["URL"], c["EMAIL"], c["API_TOKEN"], c["PROJECT"], streams=args.streams, port=args.port,
+                  max_issues=args.max_issues)
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
     def interrupt(*_: Any) -> None:
