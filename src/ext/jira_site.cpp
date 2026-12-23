@@ -44,6 +44,10 @@ SiteNames &Site::Names() {
 	throw NotImplementedException(NOT_YET);
 }
 
+SiteColumns &Site::Columns() {
+	throw NotImplementedException(NOT_YET);
+}
+
 shared_ptr<Site> SiteOf(ClientContext &, const string &) {
 	throw NotImplementedException(NOT_YET);
 }

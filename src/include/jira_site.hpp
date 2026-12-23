@@ -14,7 +14,8 @@ namespace jira {
 using datazoo::http::PagedScanOptions;
 using datazoo::http::Response;
 
-class SiteNames; // jira_names.hpp
+class SiteNames;   // jira_names.hpp
+class SiteColumns; // jira_metadata.hpp
 
 struct Credentials {
 	std::string secret_name, provider, email, token;
@@ -47,6 +48,8 @@ public:
 	PagedScanOptions ScanOptions(ClientContext &context);
 	//! The lists of names of this site; lives as long as the Site.
 	SiteNames &Names();
+	//! The columns of its issues table, kept for MetadataOf; lives as long as the Site.
+	SiteColumns &Columns();
 
 private:
 	std::unique_ptr<State> state;

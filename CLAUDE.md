@@ -14,7 +14,8 @@
   commits or PRs (ERPL family convention).
 - Python tooling uses `uv` only (`uv sync`, `uv run`). No pip, no requirements.txt.
 - Pure logic lives in `src/pure` (headers in `src/include`) and must not include DuckDB headers, so Catch2 tests build
-  fast. The one exception is `yyjson.hpp`, which DuckDB bundles and which stands alone.
+  fast. The two exceptions stand alone: `yyjson.hpp`, which DuckDB bundles (on 1.5.6 with the shim in `test/cpp/shim`),
+  and the requests of datazoo-http (`datazoo/http/request.hpp`: no sockets).
 - Never name a secret option `SCOPE` (clashes with DuckDB's secret scope). Use `OAUTH_SCOPE`.
 - sqllogictest `require-env` skips only when the variable is unset.
 
