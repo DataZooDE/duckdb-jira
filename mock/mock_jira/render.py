@@ -97,6 +97,12 @@ class Renderer:
     def value(self, field: Field, row: dict[str, Any]) -> Any:
         if field.kind == "json":
             return self.children(field.id, row["id"])
+        if field.kind == "subtasks":
+            return [self.stub(r["id"]) for r in self.store.rows(
+                "SELECT i.id FROM issue i JOIN issuetype t ON t.id = i.issuetype WHERE i.parent = ? AND t.subtask ORDER BY i.id",
+                [row["id"]])]
+        if field.kind == "links":
+            return self.links(row["id"])
         if field.kind == "category":
             return self.category(self.lookup("status", row["status"])["category"])
         raw = row[field.id]
@@ -129,6 +135,23 @@ class Renderer:
                         "fields": {"summary": parent["summary"], "issuetype": self.named("issuetype", parent["issuetype"])}}
             case _:
                 return raw
+
+    def stub(self, id_: int) -> dict[str, Any]:
+        """Another issue, as a subtask or a link names it."""
+        r = self.lookup("issue", id_)
+        return {"id": str(id_), "key": r["key"], "self": f"{self.base}/issue/{id_}", "fields": {
+            "summary": r["summary"], "status": self.named("status", r["status"]),
+            "priority": self.named("priority", r["priority"]), "issuetype": self.named("issuetype", r["issuetype"])}}
+
+    def links(self, issue_id: int) -> list[dict[str, Any]]:
+        """A link names the other end only: outwards from the one that blocks, inwards from the blocked one."""
+        kind = {"id": "10000", "name": "Blocks", "inward": "is blocked by", "outward": "blocks",
+                "self": f"{self.base}/issueLinkType/10000"}
+        out = []
+        for r in self.store.rows("SELECT * FROM issuelink WHERE $1 IN (blocker, blocked) ORDER BY id", [issue_id]):
+            end, other = ("outwardIssue", r["blocked"]) if r["blocker"] == issue_id else ("inwardIssue", r["blocker"])
+            out.append({"id": str(r["id"]), "self": f"{self.base}/issueLink/{r['id']}", "type": kind, end: self.stub(other)})
+        return out
 
     def option(self, field: Field, id_: str) -> dict[str, str]:
         return {"self": f"{self.base}/customFieldOption/{id_}", "value": field.options[int(id_) - field.number * 10], "id": id_}

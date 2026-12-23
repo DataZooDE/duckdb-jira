@@ -149,6 +149,9 @@ def load(store) -> None:
             when = found["created"] + (k + 2) * hour
             store.insert("worklog", issue_id=found["id"], author=PEOPLE[(n + k) % 4][0], comment=None, started=when - hour,
                          seconds=1800 * (k + 1), created=when, updated=when)
+    ids = {r["key"]: r["id"] for r in store.rows("SELECT id, key FROM issue")}
+    for blocker, blocked in (("DEV-4", "DEV-6"), ("DEV-7", "SUP-2")):
+        store.insert("issuelink", blocker=ids[blocker], blocked=ids[blocked])
     # One comment that a role alone may read, edited by somebody else a day later.
     store.con.execute("UPDATE comment SET update_author = ?, updated = updated + INTERVAL 1 DAY, visibility = ? WHERE id = "
                       "(SELECT c.id FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'DEV-5' ORDER BY c.id "

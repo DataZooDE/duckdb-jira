@@ -61,6 +61,7 @@ def delete(store, issue_id: int) -> None:
             store.con.execute(f"DELETE FROM property WHERE kind = ? AND owner IN (SELECT id FROM {what} WHERE issue_id = ?)",
                               [what, issue_id])
         store.con.execute("DELETE FROM property WHERE kind = 'issue' AND owner = ?", [issue_id])
+        store.con.execute("DELETE FROM issuelink WHERE $1 IN (blocker, blocked)", [issue_id])
         store.con.execute("DELETE FROM issue WHERE id = ?", [issue_id])
         for table in ("comment", "worklog", "changelog", "moved"):
             store.con.execute(f"DELETE FROM {table} WHERE issue_id = ?", [issue_id])

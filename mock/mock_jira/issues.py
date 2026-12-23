@@ -13,7 +13,7 @@ from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
 from .properties import add_properties, properties_of, with_properties
-from .render import wanted_fields
+from .render import unknown_fields, wanted_fields
 from .store import now
 from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
@@ -28,6 +28,17 @@ def body() -> dict[str, Any]:
     if not isinstance(sent, dict):
         raise ApiError(400, "Invalid request payload. Refer to the REST API documentation and try again.")
     return sent
+
+
+def known_members(sent: dict[str, Any], *members: str) -> None:
+    unknown = sorted(set(sent) - set(members))
+    if g.strict and unknown:
+        raise ApiError(400, f"mock strict mode: unknown member '{unknown[0]}'")
+
+
+def known_fields(names: list[str]) -> None:
+    if g.strict and unknown_fields(names):
+        raise ApiError(400, f"mock strict mode: unknown field '{unknown_fields(names)[0]}'")
 
 
 def register(app: Flask, site) -> None:
@@ -204,7 +215,9 @@ def register(app: Flask, site) -> None:
     @app.post(f"{API}/issue/bulkfetch")
     def bulk_fetch() -> Response:
         sent = body()
+        known_members(sent, "issueIdsOrKeys", "fields", "expand", "properties", "fieldsByKeys")
         ids, names = [str(i) for i in sent.get("issueIdsOrKeys", [])], sent.get("fields") or []
+        known_fields(names)
         eligible = (0 < len(names) <= 100 and not any(n.startswith(("*", "-")) or n in MULTI_VALUED for n in names)
                     and not SLOW_EXPANDS & set(sent.get("expand") or []))
         limit = 1000 if eligible else 100
@@ -232,11 +245,13 @@ def register(app: Flask, site) -> None:
     def changelogs() -> Response:
         """Observed: newest first, times in milliseconds since 1970, and no members that are null."""
         sent = body()
+        known_members(sent, "issueIdsOrKeys", "fieldIds", "maxResults", "nextPageToken")
         ids = [str(i) for i in sent.get("issueIdsOrKeys", [])]
         if not 0 < len(ids) <= 1000:
             raise ApiError(400, "The number of issue ids or keys must be between 1 and 1000.")
         if len(sent.get("fieldIds") or []) > 10:
             raise ApiError(400, "Mock: at most 10 field ids can be given.")
+        known_fields(sent.get("fieldIds") or [])
         found = [r["id"] for r in store.issues(g.user, ids)]
         rows = store.rows("SELECT * FROM changelog WHERE issue_id IN (SELECT unnest(?::BIGINT[])) ORDER BY issue_id, created DESC, id DESC",
                           [found])

@@ -202,3 +202,44 @@ def test_a_deleted_issue_that_is_still_listed_comes_without_fields_not_at_all(cl
     mock.post("/config", json={"index_lag": 30}).raise_for_status()
     mock.post("/change", json={"delete": "DEV-1"}).raise_for_status()
     assert (issue in keys(["id"]), issue in keys(["summary"])) == (True, False)
+
+
+def fetched(client, key, **more):
+    return client.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": [key], **more})
+
+
+def links(client, key):
+    f = fetched(client, key, fields=["issuelinks"]).json()["issues"][0]["fields"]
+    return [(k, v["key"]) for link in f["issuelinks"] for k, v in link.items() if k.endswith("Issue")]
+
+
+@pytest.mark.assumption("J-53")  # the OpenAPI document (IssueLink, LinkedIssue); not checked on a site
+def test_subtasks_and_links_of_an_issue(client, mock):
+    listed = {f["id"]: f["schema"] for f in client.get(f"{API}/field").json() if f["id"] in ("subtasks", "issuelinks")}
+    assert listed == {n: {"type": "array", "items": "issuelinks", "system": n} for n in ("subtasks", "issuelinks")}
+    parent = fetched(client, "DEV-4", fields=["subtasks"]).json()["issues"][0]
+    (sub,) = parent["fields"]["subtasks"]
+    assert set(sub) == {"id", "key", "self", "fields"} and sub["fields"]["issuetype"]["subtask"]
+    assert set(sub["fields"]) == {"summary", "status", "priority", "issuetype"}
+    assert fetched(client, sub["key"], fields=["parent"]).json()["issues"][0]["fields"]["parent"]["id"] == parent["id"]
+    assert links(client, "DEV-4") == [("outwardIssue", "DEV-6")]
+    assert links(client, "DEV-6") == [("inwardIssue", "DEV-4")]
+    assert links(client, "DEV-7") == [("outwardIssue", "SUP-2")]
+    assert links(client, "DEV-1") == []
+    mock.post("/change", json={"delete": "SUP-2"}).raise_for_status()
+    assert links(client, "DEV-7") == []
+    r = client.put(f"{API}/issue/DEV-4", json={"fields": {"issuelinks": []}})
+    assert r.status_code == 400 and "issuelinks" in r.json()["errors"]
+
+
+def test_strict_mode_refuses_what_a_bulk_request_does_not_know(client):
+    for sent, message in ((dict(fields=["worklogs"]), "unknown field 'worklogs'"),
+                          (dict(field=["worklog"]), "unknown member 'field'")):
+        r = fetched(client, "DEV-4", **sent)
+        assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: " + message])
+        loose = client.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": ["DEV-4"], **sent}, headers=LOOSE)
+        assert loose.status_code == 200
+    for sent, message in ((dict(fieldId=["status"]), "unknown member 'fieldId'"), (dict(fieldIds=["Status"]), "unknown field 'Status'")):
+        r = client.post(f"{API}/changelog/bulkfetch", json={"issueIdsOrKeys": ["DEV-4"], **sent})
+        assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: " + message])
+        assert client.post(f"{API}/changelog/bulkfetch", json={"issueIdsOrKeys": ["DEV-4"], **sent}, headers=LOOSE).status_code == 200

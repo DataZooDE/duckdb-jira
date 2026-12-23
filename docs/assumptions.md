@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-52: what has been checked
+# API assumptions J-1 … J-53: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -92,6 +92,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-50 | `resolution IS EMPTY` is true exactly where `resolution` is null, also after a transition to Done and back (M-4). | Measured (team); depends on the workflow | `test_status_category_by_id…` |
 | J-51 | `/project/search` names a project's `lead` only with `expand=lead`. | **Not checked** (Atlassian's API document) | `test_lists.py` |
 | J-52 | A comment that only a group or role may read has `visibility` (`type`, `value`, `identifier`); `updateAuthor` is who edited it last. | **Not checked** (Atlassian's API document) | `test_children.py` |
+| J-53 | `subtasks` lists the sub-tasks, `issuelinks` the links with the other end alone (`outwardIssue` or `inwardIssue`), each with `summary`, `status`, `priority` and `issuetype`; an issue without any has an empty list. | **Not checked** (Atlassian's API document); what a user who cannot see the other end gets is not known, and the mock shows it | `test_search.py` |
 
 ## Measured times (M-2)
 
