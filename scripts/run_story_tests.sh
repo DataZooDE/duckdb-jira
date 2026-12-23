@@ -4,18 +4,19 @@
 # Usage: scripts/run_story_tests.sh [build_dir]              against a fresh mock
 #        scripts/run_story_tests.sh --any-site [build_dir]   against the site of JIRA_STORY_*, as mock/contract/proxy.py sets
 #                                                            them; without the stories that need the mock's own data
+# ONLY_LINKED=1: without the CLI, which cannot load the extension of a sanitizer build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DATAZOO_DISABLE_TELEMETRY=1
 ANY_SITE=()
 [ "${1:-}" = --any-site ] && { ANY_SITE=(--any-site); shift; }
 BUILD="${1:-build/release}"
-STORIES=build/stories # a folder of its own: DuckDB's runner looks for tests below test/
+STORIES="$BUILD-stories" # one per build, as runs can overlap, and outside of test/: DuckDB's runner looks for tests below test/
 scripts/story_slice.py "${ANY_SITE[@]}" --out "$STORIES/test/stories"
 CLI="$(scripts/stock_duckdb.sh "$(git -C duckdb describe --tags --exact-match HEAD)")"
 export STORIES BUILD CLI
 run='TEST_DIR="$PWD/$STORIES" scripts/unittest_no_skips.sh "$BUILD" "test/stories/*"
-	scripts/run_stories_in_cli.py "$CLI" "$BUILD/extension/jira/jira.duckdb_extension" "$STORIES/test/stories"'
+	[ -n "${ONLY_LINKED:-}" ] || scripts/run_stories_in_cli.py "$CLI" "$BUILD/extension/jira/jira.duckdb_extension" "$STORIES/test/stories"'
 if [ ${#ANY_SITE[@]} -gt 0 ]; then
 	bash -euo pipefail -c "$run"
 else

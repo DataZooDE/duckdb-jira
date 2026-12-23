@@ -639,7 +639,6 @@ The headers in `src/include` are the interfaces of slices 1 to 4, with their own
 - A `Site` creates its `SiteNames` and `SiteColumns` (`Site::Names()`, `Site::Columns()`), whose constructors do not throw. What is remembered about a site is so bound to its login, not to a catalog.
 - `FixedTables()` calls each `Add*` function once; the catalog (1D) takes the tables besides `issues` from it.
 - A boolean setting can be `NULL`; whoever reads one treats it as the default. Numbers refuse it.
-- `FindMistake` throws until 2A; nothing calls it before. `Translate` uses only `offset_at` of the `SiteFacts` until then.
 - datazoo-http is not built with Emscripten, so there is no WASM build. The community descriptor excludes it (4D).
 
 ### Slice 1

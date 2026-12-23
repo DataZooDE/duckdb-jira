@@ -65,6 +65,24 @@ site_test: release
 site_sanitize: release
 	$(SITE_TEST) build/site-sanitize -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH)) -DSANITIZE=address,undefined
 
+# DuckDB, the extension and all tests that use DuckDB, with a sanitizer: builds of their own (build/asan, build/tsan).
+SANITIZED_BUILD = cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_RELEASE_FLAGS) $(VCPKG_MANIFEST_FLAGS) -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="-g1" -S $(DUCKDB_SRCDIR)
+SANITIZED_TESTS = JOBS=$(JOBS) scripts/run_sanitized_tests.sh
+.PHONY: asan asan_build tsan tsan_build
+asan_build:
+	mkdir -p build/asan
+	$(SANITIZED_BUILD) -B build/asan -DFORCE_ASSERT=1 -DDISABLE_VPTR_SANITIZER=1
+	cmake --build build/asan --config Release
+asan: asan_build
+	$(SANITIZED_TESTS) address,undefined build/asan -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
+tsan_build:
+	mkdir -p build/tsan
+	$(SANITIZED_BUILD) -B build/tsan -DENABLE_THREAD_SANITIZER=1 -DENABLE_SANITIZER=0 -DENABLE_UBSAN=0
+	cmake --build build/tsan --config Release
+tsan: tsan_build
+	$(SANITIZED_TESTS) thread build/tsan -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
+
 sanitize:
 	$(UNIT_CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON
 	cmake --build build/sanitize -j $(JOBS)
