@@ -137,6 +137,18 @@ def load(store) -> None:
         if i % 4 == 1:
             store.insert("worklog", issue_id=id_, author=PEOPLE[2][0], comment=adf("Vor Ort") if i % 8 == 1 else None,
                          started=at + hour, seconds=900 * (1 + i % 5), created=at + 2 * hour, updated=at + 2 * hour)
+    # The development project has comments and hours too; DEV-4 has neither.
+    for n, (key, comments, worklogs) in enumerate((("DEV-1", 2, 0), ("DEV-2", 1, 1), ("DEV-5", 3, 1), ("DEV-6", 0, 2),
+                                                   ("DEV-9", 1, 1))):
+        found = store.one("SELECT id, created FROM issue WHERE key = ?", [key])
+        for k in range(comments):
+            when = found["created"] + (k + 1) * hour
+            store.insert("comment", issue_id=found["id"], author=PEOPLE[(n + k) % 4][0], body=adf(f"Notiz {k + 1} zu {key}"),
+                         created=when, updated=when)
+        for k in range(worklogs):
+            when = found["created"] + (k + 2) * hour
+            store.insert("worklog", issue_id=found["id"], author=PEOPLE[(n + k) % 4][0], comment=None, started=when - hour,
+                         seconds=1800 * (k + 1), created=when, updated=when)
     for i, summary in enumerate(("Gehaltsrunde 2026", "Neue Kollegin in Halle 3")):
         issue(HR, TASK, summary, BASE + i * hour)
     # Issues created at the same time can get ids and keys in opposite order, as observed.
