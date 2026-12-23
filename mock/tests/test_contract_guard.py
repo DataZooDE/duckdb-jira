@@ -32,6 +32,9 @@ ALLOWED = [
     ("PUT", f"{API}/issue/10001", {"notifyUsers": "false"}, {"fields": {"summary": "y"}}),
     ("POST", f"{API}/issue/DUCK-1/transitions", {}, {"transition": {"id": "11"}}),
     ("DELETE", f"{API}/issue/10001", {}, None),
+    ("GET", f"{API}/issue/10001/comment", {}, None),
+    ("POST", f"{API}/issue/10001/comment", {}, {"body": {"type": "doc"}}),
+    ("POST", f"{API}/issue/10001/worklog", {"notifyUsers": "false"}, {"timeSpentSeconds": 60}),
 ]
 
 REFUSED = [
@@ -60,6 +63,10 @@ REFUSED = [
     ("POST", f"{API}/user", {}, {}),
     ("POST", f"{API}/webhook", {}, {}),
     ("POST", f"{API}/issue/DUCK-1/watchers", {}, {}),
+    ("POST", f"{API}/issue/10002/comment", {}, {"body": {"type": "doc"}}),
+    ("POST", f"{API}/issue/10001/comment", {}, {"body": {"content": [{"type": "mention", "attrs": {"id": "5b10"}}]}}),
+    ("POST", f"{API}/issue/10001/worklog", {}, {"timeSpentSeconds": 60}),
+    ("DELETE", f"{API}/issue/10001/comment", {}, None),
 ]
 
 
