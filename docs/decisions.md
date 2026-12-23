@@ -250,7 +250,8 @@ The search answer can also carry `warnings`, among them that the result was cut 
   at the end. So rows of an answer without the user's id wait until `/myself` has answered.
 - **A page of whole issues that is too large or too slow is halved** like a block. A page of ids is repeated.
 - `resolution IS NULL` is sent as `IS EMPTY` because of J-50. `IS NOT NULL` is sent as `IS NOT EMPTY`, which relies on "a value that is not
-  null is not empty" for each kind of field; the mock cannot tell the two apart.
+  null is not empty" for each kind of field; the mock cannot tell the two apart. The real site agrees for the kinds in J-57.
+- **A long `IN` list is sent as it is**: 20 000 values are fine (J-58).
 
 ## Contract suite on a real site
 

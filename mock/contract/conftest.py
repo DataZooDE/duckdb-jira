@@ -119,7 +119,7 @@ def issues(writable):
         url = f"{API}/issue/{made[number]}/transitions"
         offered = s.get(url).json()["transitions"]
         s.post(url, {"transition": {"id": next(t["id"] for t in offered if t["to"]["name"] == transition)}})
-    names = ["summary", "labels", "duedate", "status", "issuetype", "priority", "resolution", "assignee", "created", "updated",
+    names = ["summary", "labels", "duedate", "status", "issuetype", "priority", "resolution", "assignee", "reporter", "created", "updated",
              "description", "parent", STORY_POINTS]
     deadline = time.monotonic() + 60
 

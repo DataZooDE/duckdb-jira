@@ -33,6 +33,38 @@ def test_empty_values(same, issues, finds, observe):
     observe("resolution.quoted_unresolved_is_empty", finds('resolution = "Unresolved"') == finds("resolution IS EMPTY"))
 
 
+@pytest.mark.assumption("J-57")
+@pytest.mark.parametrize("jql, field", [
+    ("resolution", "resolution"), ("duedate", "duedate"), ("cf[10016]", STORY_POINTS), ("assignee", "assignee"),
+    ("reporter", "reporter"), ("priority", "priority"), ("labels", "labels"), ("parent", "parent"),
+    ("description", "description"), ("status", "status"), ("issuetype", "issuetype"), ("created", "created")])
+def test_empty_means_without_a_value(finds, issues, jql, field):
+    """The scan sends IS [NOT] NULL as IS [NOT] EMPTY: if the two differ, rows are missing."""
+    having = {i for i, f in issues.items() if f.get(field) not in (None, [])}
+    assert finds(f"{jql} IS NOT EMPTY") == having
+    assert finds(f"{jql} IS EMPTY") == set(issues) - having
+
+
+@pytest.mark.assumption("J-58")
+@pytest.mark.parametrize("count", [100, 1000, 5000, 20000])
+def test_a_long_list_of_values(site, run, issues, observe, count):
+    """All of it counts, or it is refused: a list that is cut off silently would lose rows."""
+    wanted = sorted(issues)[:3]
+    others = [str(9_000_000 + n) for n in range(count - 3)]
+    answer = site.page(f"{run} AND id IN ({', '.join(others + wanted)})", maxResults=100, fields=["id"])
+    observe(f"env.jql.in_{count}", answer.status_code)
+    if answer.status_code == 200:
+        assert {i["id"] for i in answer.json()["issues"]} == set(wanted)
+    else:
+        assert answer.status_code in (400, 413, 414)
+
+
+@pytest.mark.assumption("J-34")
+def test_the_project_alone_brings_the_key(site, run, issues):
+    found = site.page(run, maxResults=100, fields=["project"]).json()["issues"]
+    assert len(found) == 100 and all(i["key"] == issues[i["id"]]["key"] for i in found)
+
+
 @pytest.mark.assumption("J-9")
 def test_labels_with_every_escape(same):
     for label in LABELS:
