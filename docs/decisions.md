@@ -226,6 +226,31 @@ The search answer can also carry `warnings`, among them that the result was cut 
   is edited during the scan can still be missed if the order depends on what was edited (J-20).
 - The error says "would give a wrong result", as Jira's search ignores an unknown sort field (J-55).
 
+## Which way a query on `issues` is run (package 2D)
+
+- **The lists of names and the checks of terms are asked for while DuckDB plans**, so that `EXPLAIN` shows the ids that are sent.
+  `DESCRIBE`, views and binding ask nothing. **A statement that starts more than 5 seconds after it was planned decides again**: a
+  prepared one can be old, and a new status with the same name would be missed. Lists and verdicts are kept (60 s, `jira_metadata_ttl`), so that costs a
+  request only when they are old.
+- **All filters of a scan are translated together**, also if DuckDB hands them over in several calls. A list that nobody asked for is empty in
+  `SiteFacts`, which reads as "no other entry has this name".
+- **No list is read for a filter that could not be sent anyway.** It is translated first with facts that know every name.
+- **An error of a list or a check is the error of the query.** Reading every issue instead would hide it behind a query of an hour.
+- **Way A** needs no lists: `key` or `id` with `=` or `IN` decides alone, and the other filters stay with DuckDB.
+- **Way B only if every filter is sent.** With one that DuckDB checks alone, the rows for `LIMIT 1` can be anywhere, and B reads one page after
+  another; C reads the same issues in parallel.
+- **Without any filter, way B ends after the rows that `LIMIT` and `OFFSET` need.** If the scan waits for DuckDB to stop, the page after them
+  is already asked for: twice the requests of each `LIMIT 10`. The number is only used if nothing but projections is between `LIMIT` and
+  scan. With a filter the pages have 100 issues and go on until DuckDB stops.
+- **Way B asks for `project` if no field is needed.** With ids alone Jira sends no key and can list deleted issues (J-34).
+- **`count(*)` counts the ids of the search**, 5000 with a request, if no filter is left for DuckDB and so no column is read. The number is
+  that of Jira's search: just after a deletion or a move it can be the older one (J-34). With a `WHERE` every issue is read and checked.
+- **No row before the login is proven**, in ways A and B too. With `LIMIT` DuckDB stops after the first rows and would never ask for the proof
+  at the end. So rows of an answer without the user's id wait until `/myself` has answered.
+- **A page of whole issues that is too large or too slow is halved** like a block. A page of ids is repeated.
+- `resolution IS NULL` is sent as `IS EMPTY` because of J-50. `IS NOT NULL` is sent as `IS NOT EMPTY`, which relies on "a value that is not
+  null is not empty" for each kind of field; the mock cannot tell the two apart.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

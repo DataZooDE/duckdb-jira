@@ -8,6 +8,7 @@
 #include "datazoo/http_duckdb/paged_scan.hpp"
 #include "duckdb.hpp"
 
+#include "jira_answers.hpp"
 #include "jira_blocks.hpp"
 #include "jira_ids.hpp"
 #include "jira_site.hpp"
@@ -20,6 +21,30 @@ using datazoo::http::Outcome;
 using datazoo::http::PageSource;
 using datazoo::http::PageStep;
 using datazoo::http::RangeListing;
+
+//! The pages of one search, for the listing and for a scan that reads whole issues from them.
+class SearchPages {
+public:
+	//! prove_each: /myself is asked right after an answer that does not name the user, not at the end.
+	SearchPages(shared_ptr<Site> site, SearchRequest first, ProjectScope scope, bool prove_each);
+	~SearchPages();
+
+	Request Next(size_t max);
+	//! `page`: its issues that no page had before, without those outside of PROJECTS if the field project was asked
+	//! for. Throws if the search is not complete.
+	PageStep Accept(Response &answer, ListedPage &page);
+	[[noreturn]] void Failed(const Outcome &outcome) const;
+	//! All answers so far came to the user who is logged in.
+	bool IsProven() const;
+	//! The request sent last was for issues.
+	bool AskedForIssues() const;
+	size_t Pages() const;
+
+private:
+	//! Defined in jira_listing.cpp.
+	struct State;
+	std::unique_ptr<State> state;
+};
 
 class IssueListing : public RangeListing {
 public:

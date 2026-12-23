@@ -13,12 +13,19 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <set>
 #include <thread>
+
+namespace duckdb {
+namespace jira {
+extern std::atomic<int64_t> names_seconds_ahead; // jira_names.cpp
+} // namespace jira
+} // namespace duckdb
 
 using namespace duckdb;
 using namespace duckdb::jira;
@@ -163,6 +170,12 @@ struct Db {
 		}
 		Secret("j", between.Url());
 		Secret("direct", Env("JIRA_MOCK_URL"));
+		names_seconds_ahead = 0;
+	}
+	//! LIMIT and count(*) reach the scan, as in the extension.
+	void Hints() {
+		ExtensionLoader loader(*db.instance, "jira");
+		RegisterOptimizer(loader);
 	}
 	void Secret(const string &name, const string &site, const string &token = "mock-token") {
 		Do("CREATE OR REPLACE SECRET " + name + " (TYPE jira, SITE '" + site +
@@ -722,6 +735,87 @@ TEST_CASE("LIMIT stops the scan", "[scan]") {
 	CHECK(db.Asked(SEARCH) <= 8);
 	std::this_thread::sleep_for(std::chrono::milliseconds(300));
 	CHECK(db.Asked(FETCH) <= 6); // and nothing goes on behind it
+}
+
+TEST_CASE("a LIMIT shows no row before the login is proven", "[scan][login]") {
+	Db db(false);
+	db.Hints();
+	const string where = GENERATE(as<string> {}, "", " WHERE key IN ('DEV-1', 'DEV-2')", " WHERE summary <> 'x'");
+	const auto sql = "SELECT id, summary FROM scan_issues('j')" + where + " LIMIT 1";
+	INFO(sql);
+	db.Do(sql); // from now on /myself is known
+	db.between.Change([](const string &path, int, Between::Response &response) {
+		if (path == SEARCH || path == FETCH) {
+			response.headers.erase("X-AACCOUNTID");
+		}
+	});
+	db.ForgetRequests();
+	db.Do(sql);
+	CHECK(db.Asked(MYSELF) >= 1);
+	// the token was revoked: whoever is not logged in may see an issue without some of its fields
+	db.Faults(Fault(MYSELF, 0, R"("revoke": true)"));
+	CHECK_THAT(db.ErrorOf(sql), ContainsSubstring("The site rejected the login of secret 'j'"));
+	db.Reset();
+	db.between.Change(NamedAs("712020:a0000002", where.empty() ? SEARCH : FETCH));
+	CHECK_THAT(db.ErrorOf(sql), ContainsSubstring("Jira answered as another user"));
+}
+
+TEST_CASE("a page of whole issues that is too heavy is halved, not repeated", "[scan][faults]") {
+	Db db(false);
+	db.Hints();
+	const string sql = "SELECT id, summary FROM scan_issues('j') LIMIT 100";
+	const auto all = db.IdsOf(sql);
+	REQUIRE(all.size() == 81);
+	db.ForgetRequests();
+	db.Faults(Fault(SEARCH, 0, R"("status": 504, "times": 2)"));
+	const auto start = std::chrono::steady_clock::now();
+	CHECK(db.IdsOf(sql) == all);
+	CHECK(SecondsSince(start) < 1);
+	CHECK(db.Asked(SEARCH) == 6); // of 100, 50, then four of 25
+	// ids alone are light: repeated like anything else
+	db.ForgetRequests();
+	db.Faults(Fault(SEARCH, 0, R"("status": 504, "times": 2, "headers": {"Retry-After": "0"})"));
+	CHECK(db.One("SELECT count(*) FROM scan_issues('j')") == "81");
+	CHECK(db.Asked(SEARCH) == 3);
+}
+
+TEST_CASE("a statement that starts long after it was planned looks at the names again", "[scan][names]") {
+	Db db(false);
+	db.Do("PREPARE done AS SELECT key FROM scan_issues('j') WHERE status.name = 'Done' AND key LIKE 'SUP-1%' ORDER BY "
+	      "key");
+	const auto before = db.Column("EXECUTE done");
+	// a new status of the same name: its issues match too
+	db.Control("change", R"({"add_status": "Done", "category": "done", "issues": ["SUP-1"]})");
+	names_seconds_ahead = 61;
+	CHECK(db.Column("EXECUTE done") == db.Column("SELECT key FROM scan_issues('j') WHERE concat(status.name, '') = "
+	                                             "'Done' AND key LIKE 'SUP-1%' ORDER BY key"));
+	CHECK(db.Column("EXECUTE done") != before);
+	// pushdown that was switched off meanwhile
+	db.Do("SET jira_pushdown = false");
+	db.ForgetRequests();
+	db.Do("EXECUTE done");
+	CHECK_THAT(db.One("SELECT jira_mock('GET', '/__mock/requests')"), !ContainsSubstring("status IN"));
+}
+
+TEST_CASE("planning can be interrupted while a list of names is read", "[scan][names]") {
+	Db db(false);
+	db.Do("SELECT id FROM scan_issues('j')");
+	const string sql = GENERATE(as<string> {}, "EXPLAIN SELECT id FROM scan_issues('j') WHERE status.name = 'Done'",
+	                            "PREPARE p AS SELECT id FROM scan_issues('j') WHERE status.name = 'Done'",
+	                            "SELECT id FROM scan_issues('j') WHERE status.name = 'Done'");
+	INFO(sql);
+	db.Faults(Fault("/rest/api/3/status", 0, R"("delay_ms": 5000)"));
+	const auto start = std::chrono::steady_clock::now();
+	std::thread stop([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
+		db.con.Interrupt();
+	});
+	const auto error = db.ErrorOf(sql);
+	stop.join();
+	CHECK_THAT(error, ContainsSubstring("Interrupt"));
+	CHECK(SecondsSince(start) < 3);
+	// nothing of it stays behind
+	db.Do(StringUtil::Replace(sql, "PREPARE p ", "PREPARE q "));
 }
 
 TEST_CASE("a consumer that does not fetch stops the requests", "[scan]") {

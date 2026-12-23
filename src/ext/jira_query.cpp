@@ -81,6 +81,14 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	return std::move(bind);
 }
 
+//! What count(*) reads. Without it DuckDB asks for the first column, and with that for every issue.
+virtual_column_map_t VirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
+	virtual_column_map_t columns;
+	columns.insert(
+	    make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
+	return columns;
+}
+
 //! Each time the statement runs: it can be an old, prepared one, and what the text names can be gone.
 unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<QueryBind>();
@@ -177,6 +185,7 @@ void RegisterQuery(ExtensionLoader &loader) {
 	    TableFunction(QUERY, {LogicalType::VARCHAR, LogicalType::VARCHAR}, nullptr);
 	function.bind = Bind;
 	function.init_global = Init;
+	function.get_virtual_columns = VirtualColumns;
 	Register(loader, std::move(function),
 	         "The issues that this JQL finds, with the columns of the issues table and in the order of its ORDER BY. "
 	         "Jira checks the text first: what it cannot resolve is an error. Without a condition it means all issues. "

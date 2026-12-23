@@ -107,7 +107,7 @@ statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["DEV-1", "SUP-3"], "message": "Try again."}]');
 
 query I
-SELECT count(*) FROM j.issues;
+SELECT count(id) FROM j.issues;
 ----
 81
 
@@ -115,7 +115,7 @@ statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 100, "issue_errors": ["DEV-1"], "message": "Try again."}]');
 
 statement error
-SELECT count(*) FROM j.issues;
+SELECT count(id) FROM j.issues;
 ----
 Jira could not deliver issue 10001, although asked several times: Try again. Without it the result would be incomplete. Run the statement again later
 
@@ -127,7 +127,7 @@ statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "do": {"delete": "SUP-3"}}]');
 
 query I
-SELECT count(*) FROM j.issues;
+SELECT count(id) FROM j.issues;
 ----
 80
 

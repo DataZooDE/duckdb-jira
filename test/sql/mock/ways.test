@@ -1,0 +1,523 @@
+# name: test/sql/mock/ways.test
+# description: which way a query is run, with its requests: named issues, a plain search for a LIMIT, ids first; and what is sent of WHERE
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+# One line per request: the end of its path; of a search the fields, the size of the page and the JQL without our own order; of a
+# fetch the number of issues and the fields.
+statement ok
+CREATE VIEW asked AS
+SELECT replace(CASE r->>'$.path'
+    WHEN '/rest/api/3/search/jql' THEN concat('search ', r->>'$.body.fields', ' ', r->>'$.body.maxResults', ' ', r->>'$.body.jql')
+    WHEN '/rest/api/3/issue/bulkfetch' THEN concat('fetch ', json_array_length(r->'$.body.issueIdsOrKeys'), ' ', r->>'$.body.fields')
+    WHEN '/rest/api/3/jql/parse' THEN concat('parse ', r->>'$.body.queries')
+    ELSE replace(r->>'$.path', '/rest/api/3/', '') END, ' ORDER BY created ASC, key ASC', '') AS request
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r);
+
+statement ok
+CREATE TABLE copied AS SELECT * FROM j.issues;
+
+# --- nothing to send: the ids, then the issues
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT key, summary FROM j.issues;
+
+query T
+FROM asked;
+----
+search ["id"] 5000 project IS NOT EMPTY
+fetch 81 ["summary"]
+
+# --- names become ids; the list is read once, and used again
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM copied WHERE status.name = 'Done') AND count(*) > 0 FROM j.issues WHERE status.name = 'Done';
+----
+true
+
+query I
+SELECT count(*) = (SELECT count(*) FROM copied WHERE status.name IN ('Done', 'To Do')) FROM j.issues WHERE status.name IN ('Done', 'To Do');
+----
+true
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'fetch%';
+----
+status
+search ["id"] 5000 status IN (10012)
+search ["id"] 5000 status IN (10012, 10010)
+
+# two filters that need two lists; the lists of pages end with an empty one
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM copied WHERE priority.name = 'High' AND issue_type.name = 'Bug') AND count(*) > 0
+FROM j.issues WHERE priority.name = 'High' AND issue_type.name = 'Bug';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'fetch%' AND request NOT LIKE 'search%' ORDER BY request;
+----
+issuetype
+priority/search
+priority/search
+
+query T
+SELECT request FROM asked WHERE request SIMILAR TO 'search.*priority IN \(2\).*' AND request SIMILAR TO 'search.*issuetype IN \(10002\).*' AND request LIKE '% AND %';
+----
+<REGEX>:search \["id"\] 5000 .*
+
+# a name that no entry has is not sent: the list can lack it
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.issues WHERE status.name = 'Nowhere' AND priority.name = 'High';
+----
+0
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'fetch%';
+----
+search ["id"] 5000 priority IN (2)
+
+# a list is not read for a filter that cannot be sent whatever is in it
+statement ok
+CALL jira_refresh_metadata('j');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM copied WHERE status.name = 'Done' OR summary LIKE '%leak%') FROM j.issues WHERE status.name = 'Done' OR summary LIKE '%leak%';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'fetch%';
+----
+search ["id"] 5000 project IS NOT EMPTY
+
+# --- values that are in no list: Jira is asked whether it knows them, once
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM copied WHERE 'leak' IN labels AND customer_tier.name = 'Gold') FROM j.issues WHERE 'leak' IN labels AND customer_tier.name = 'Gold';
+----
+true
+
+statement ok
+SELECT key FROM j.issues WHERE 'leak' IN labels;
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'parse%';
+----
+1
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'parse%labels = \"leak\"%' AND request LIKE '%cf[%] = \"Gold\"%';
+----
+1
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'search%labels = "leak"%';
+----
+2
+
+# what Jira complains about is not sent
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.issues WHERE customer_tier.name = 'Platinum';
+----
+0
+
+query T
+SELECT request FROM asked WHERE request LIKE 'search%';
+----
+search ["id"] 5000 project IS NOT EMPTY
+
+# --- names that JQL could mistake for the id of another entry
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_status": "10012", "category": "new", "issues": ["SUP-3"]}, {"add_status": "Done", "category": "done", "issues": ["SUP-4"]}]');
+
+statement ok
+CALL jira_refresh_metadata('j');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+# no other row than with DuckDB alone, and nothing about the id 10012 is sent
+query I
+SELECT count(*) = (SELECT count(*) FILTER (status.id = '10012') FROM j.issues) AND count(*) > 0 FROM j.issues WHERE status.id = '10012';
+----
+true
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'search%status IN%';
+----
+0
+
+query T
+SELECT key FROM j.issues WHERE status.name = '10012';
+----
+SUP-3
+
+# every status of that name, and one of them has an id that is another's name
+query I
+SELECT count(*) = (SELECT count(*) FILTER (status.name = 'Done') FROM j.issues) AND bool_or(key = 'SUP-4') FROM j.issues WHERE status.name = 'Done';
+----
+true
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'search%status IN%10012%';
+----
+0
+
+# a project whose name is the key of another one
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_projects": [{"key": "ZZZ", "name": "DEV"}]}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"move": "SUP-5", "to": "ZZZ"}');
+
+statement ok
+CALL jira_refresh_metadata('j');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), max(project.key) FROM j.issues WHERE project.key = 'DEV';
+----
+39	DEV
+
+query T
+SELECT project.name FROM j.issues WHERE project.key = 'ZZZ';
+----
+DEV
+
+query T
+SELECT request FROM asked WHERE request LIKE 'search%';
+----
+search ["id"] 5000 project IN (10000)
+search ["id"] 5000 project IN (10003)
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CALL jira_refresh_metadata('j');
+
+# --- a project that the user cannot see: the list is read, and no issue is looked for
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.issues WHERE project.key = 'OLD';
+----
+0
+
+query T
+FROM asked;
+----
+project/search
+project/search
+
+# --- issues that WHERE names: no search, and no list for the other filters
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query T
+SELECT key FROM j.issues WHERE key IN ('DEV-1', 'SUP-2') AND status.name <> 'x' AND priority.name IN ('High', 'Low', 'Medium', 'Highest', 'Lowest') AND 'no such' NOT IN labels ORDER BY key;
+----
+DEV-1
+SUP-2
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'fetch 2 %';
+----
+1
+
+query I
+SELECT count(*) FROM asked;
+----
+1
+
+# --- LIMIT: whole issues from the search, no more than needed
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(summary) FROM (SELECT key, summary FROM j.issues LIMIT 10);
+----
+10
+
+query I
+SELECT count(x) FROM (SELECT key, summary || 'x' AS x FROM j.issues LIMIT 10 OFFSET 5);
+----
+10
+
+query I
+SELECT count(key) FROM (SELECT key FROM j.issues LIMIT 100);
+----
+81
+
+query I
+SELECT count(key) FROM (SELECT key FROM sup.issues LIMIT 5);
+----
+5
+
+query T
+FROM asked;
+----
+search ["summary"] 10 project IS NOT EMPTY
+search ["summary"] 15 project IS NOT EMPTY
+search ["project"] 100 project IS NOT EMPTY
+search ["project"] 5 project IN (10001)
+
+# the first in the order of the listing, with every value
+query I
+SELECT count(*) FROM (FROM j.issues LIMIT 60) l JOIN copied c USING (id) WHERE l.key = c.key AND l.summary = c.summary AND l.status = c.status
+AND l.labels = c.labels AND l.description IS NOT DISTINCT FROM c.description AND l.assignee IS NOT DISTINCT FROM c.assignee AND l.created = c.created;
+----
+60
+
+# a filter that is sent: a page of 100, as DuckDB checks the rows again
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query T
+SELECT DISTINCT status.category FROM (SELECT status FROM j.issues WHERE status.category = 'done' LIMIT 3);
+----
+done
+
+query T
+FROM asked;
+----
+search ["status"] 100 statusCategory IN (3)
+
+# Jira ignores case and finds issues that DuckDB drops: the pages go on until there are enough, or no more
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_page": 5}');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM (SELECT key FROM j.issues WHERE customer_tier.name = 'gold' LIMIT 3);
+----
+0
+
+query I
+SELECT count(*) > 1 AND bool_and(request LIKE 'search ["customfield_10030"] 100 %') FROM asked WHERE request NOT LIKE 'parse%';
+----
+true
+
+query II
+SELECT count(*), count(DISTINCT id) FROM (SELECT id, summary FROM j.issues LIMIT 90);
+----
+81	81
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# a filter that only DuckDB can check may need every issue: ids first, as they are read in parallel
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM (SELECT key FROM j.issues WHERE summary LIKE '%maintenance%' LIMIT 1);
+----
+1
+
+query T
+SELECT request FROM asked WHERE request LIKE 'search%';
+----
+search ["id"] 5000 project IS NOT EMPTY
+
+# more than a page, a sort, an unknown number: no hint
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(summary) FROM (SELECT key, summary FROM j.issues LIMIT 60 OFFSET 41);
+----
+40
+
+query I
+SELECT count(key) FROM (SELECT key FROM j.issues ORDER BY summary LIMIT 5);
+----
+5
+
+query I
+SELECT count(key) FROM (SELECT key FROM j.issues LIMIT 10%);
+----
+8
+
+query I
+SELECT count(*) FROM asked WHERE request NOT LIKE 'search ["id"] 5000 %' AND request NOT LIKE 'fetch%';
+----
+0
+
+# --- jira_query: the order of the text, also from the search
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+CREATE TABLE newest AS SELECT key, created FROM jira_query('j', 'project = SUP ORDER BY created DESC') LIMIT 7;
+
+query I
+SELECT (SELECT list(key ORDER BY rowid) FROM newest) = (SELECT list(key ORDER BY created DESC, key DESC)[1:7] FROM copied WHERE project.key = 'SUP');
+----
+true
+
+query T
+FROM asked;
+----
+parse ["project = SUP ORDER BY created DESC"]
+search ["created"] 7 project = SUP ORDER BY created DESC
+
+# WHERE and PROJECTS on top
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM (SELECT key FROM jira_query('sup', 'ORDER BY key') WHERE status.name = 'Done' LIMIT 2);
+----
+2
+
+query T
+SELECT request FROM asked WHERE request LIKE 'search%';
+----
+search ["status","project"] 100 status IN (10012) AND project IN (10001) ORDER BY key
+
+# --- PROJECTS holds in a search page: its filter can use an older state than the values it brings (J-34)
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"index_lag": 60}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"move": "SUP-2", "to": "HR"}');
+
+query II
+SELECT count(*), count(*) FILTER (key LIKE 'HR-%') FROM (SELECT key FROM sup.issues LIMIT 100);
+----
+39	0
+
+query II
+SELECT count(*), count(*) FILTER (key LIKE 'HR-%') FROM (SELECT key FROM jira_query('sup', 'ORDER BY key') LIMIT 100);
+----
+39	0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- faults on the way of a LIMIT: an error or the rows
+
+foreach fault "status":503,"headers":{"Retry-After":"0"} "drop":"after"
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", ${fault}}]');
+
+query I
+SELECT count(key) FROM (SELECT key FROM j.issues LIMIT 100);
+----
+81
+
+endloop
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "status": 500}]');
+
+statement error
+SELECT key FROM j.issues LIMIT 10;
+----
+Jira 500 on POST /rest/api/3/search/jql
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"warnings": ["The result was cut short."]}}]');
+
+statement error
+SELECT key FROM j.issues LIMIT 10;
+----
+Jira's search gave a warning, so its result may be incomplete: The result was cut short.
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"nextPageToken": null, "isLast": false}}]');
+
+statement error
+SELECT key FROM j.issues LIMIT 100;
+----
+Jira's search ended early: page 1 says that more follow (isLast is false) but has no nextPageToken; the result would be incomplete
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"issues": [{"id": "10001", "fields": {}}]}}]');
+
+statement error
+SELECT key FROM j.issues LIMIT 1;
+----
+Jira's search: issue 10001 came without a usable key
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- an empty answer counts only for the user who is logged in. The lists and verdicts are young, the token is revoked now.
+
+statement ok
+SELECT count(*) FROM j.issues WHERE status.name = 'Done' AND 'leak' IN labels;
+
+foreach limit 5 1000
+
+foreach where true status.name='Done' status.category='done' list_contains(labels,'leak') key='NOSUCH-1' project.key='OLD'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "revoke": true}]');
+
+statement error
+SELECT key FROM j.issues WHERE ${where} LIMIT ${limit};
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+endloop
+
+endloop

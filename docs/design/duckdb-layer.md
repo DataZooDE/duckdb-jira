@@ -227,7 +227,7 @@ finds every row, it is not sent.
 - **Order:** the extension's own searches end in `ORDER BY created ASC, key ASC`. `created` never changes, so neither an edit nor a move to another
   project shifts an issue while the scan runs. Measured (M-11, without moves): paging goes on behind the last issue it brought; edits, deletes and creates between two pages neither skip nor repeat another issue. *Rejected:* `ORDER BY key`: a moved issue gets a new key and can jump to a part that was
   listed already. DuckDB sorts.
-- **`LIMIT n`** is a hint, as DuckDB checks the rows again: up to 100 rows are read by plain search and the scan stops when DuckDB does.
+- **`LIMIT n`** is a hint, as DuckDB checks the rows again: up to 100 rows are read by plain search and the scan stops when DuckDB does. Without any filter it stops after those rows by itself, as the next page would already be on its way.
 - **Top-N is not sent.** The filter is not exact, and an issue changed just now stands at its old place in Jira's order of `updated`.
   `jira_query('j', 'project = SUP ORDER BY updated DESC') LIMIT 10` does it in one request. *Proposed, not decided:* the one form that is
   certain, `ORDER BY created [DESC] LIMIT n` without a `WHERE`. `created` never changes, so its order cannot be old. The scan lists in that order and stops
@@ -259,7 +259,7 @@ A second table there has "You wrote / DuckDB says / Write", as in ServiceNow's R
 | Way | When | Requests |
 |---|---|---|
 | **A** `bulkfetch` directly | filter on `id` or `key` | one per 1000 (100) issues |
-| **B** plain search with fields | `LIMIT` up to 100 without a sort | one per 100 issues, one after another |
+| **B** plain search with fields | `LIMIT` (with `OFFSET`) up to 100 without a sort, and no filter that only DuckDB can check; `count(*)` without a filter, ids alone | one per 100 issues (5000 ids), one after another |
 | **C** ids first, then `bulkfetch` | everything else | one per 5000 ids (200 seen, M-2), then one per 1000 (100) issues, `jira_max_streams` at a time |
 
 C is a `RangeListing`: `Accept` cuts each page of ids into blocks, and each block is a `PageSource`. *Rejected:* windows of

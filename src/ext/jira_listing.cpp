@@ -41,46 +41,133 @@ void LoginProof::Settle(Response &myself) {
 	open = false;
 }
 
-struct IssueListing::State {
-	State(shared_ptr<Site> site_p, SearchRequest first, ProjectScope scope_p, BlockRule rule_p, MakeRange make_p)
-	    : site(site_p), search(std::move(first)), scope(std::move(scope_p)), rule(rule_p), make(std::move(make_p)),
-	      proof(std::move(site_p)), with_project(Has(search.fields, "project")),
-	      limited(!scope.ids.empty() || !scope.keys.empty()) {
+struct SearchPages::State {
+	State(shared_ptr<Site> site_p, SearchRequest first, ProjectScope scope_p, bool prove_each)
+	    : site(site_p), search(std::move(first)), scope(std::move(scope_p)), prove_each(prove_each),
+	      check_projects(Has(search.fields, "project") && (!scope.ids.empty() || !scope.keys.empty())),
+	      proof(std::move(site_p)) {
 	}
 
 	const shared_ptr<Site> site;
 	SearchRequest search; //!< the next page
 	const ProjectScope scope;
-	const BlockRule rule;
-	const MakeRange make;
+	const bool prove_each, check_projects;
 
 	Request request; //!< sent last
 	TokenPageCursor cursor;
 	LoginProof proof;
-	const bool with_project, limited;
-	bool listed_all = false; //!< only the proof is left
+	bool asks_myself = false; //!< the request sent last
+	bool listed_all = false;
 	IdSet seen;
 	size_t pages = 0, empty_pages = 0;
 
 	//! The issue as it is now; its filter can have used an older state. False: it left PROJECTS.
-	bool Read(const std::string &id, duckdb_yyjson::yyjson_val *issue, Listed &out) const {
-		const auto project = JsonMember(JsonMember(issue, "fields"), "project");
-		out = {id, JsonText(issue, "key"), JsonText(project, "id"), JsonText(project, "key")};
-		if (!with_project || !limited) { // whoever fetches the issues checks it
+	bool IsInside(const std::string &id, duckdb_yyjson::yyjson_val *issue) const {
+		if (!check_projects) { // whoever fetches the issues does it
 			return true;
 		}
+		const auto project = JsonText(JsonMember(JsonMember(issue, "fields"), "project"), "id");
 		uint64_t number;
-		if (!ParseIssueId(out.project_id, number)) {
+		if (!ParseIssueId(project, number)) {
 			throw IOException("Jira's search: issue " + id +
 			                  " came without its project, so PROJECTS cannot be checked");
 		}
-		return scope.Allows(out.project_id);
+		return scope.Allows(project);
 	}
+};
+
+SearchPages::SearchPages(shared_ptr<Site> site, SearchRequest first, ProjectScope scope, bool prove_each)
+    : state(new State(std::move(site), std::move(first), std::move(scope), prove_each)) {
+}
+
+SearchPages::~SearchPages() = default;
+
+Request SearchPages::Next(size_t max) {
+	auto &s = *state;
+	s.asks_myself = s.proof.IsOpen() && (s.listed_all || s.prove_each);
+	s.search.max = max;
+	s.request = s.asks_myself ? s.site->Api().Myself() : s.site->Api().Search(s.search);
+	return s.request;
+}
+
+PageStep SearchPages::Accept(Response &answer, ListedPage &page) {
+	auto &s = *state;
+	page = ListedPage();
+	if (s.asks_myself) {
+		s.proof.Settle(answer);
+		return s.listed_all ? PageStep::DONE : PageStep::MORE;
+	}
+	s.site->CheckAnswer(s.request, answer);
+	s.proof.Look(answer);
+	ListedPage all;
+	std::string error;
+	if (!ReadListedPage(answer.body, all, error)) {
+		throw IOException(error);
+	}
+	s.pages++;
+	const auto step = s.cursor.Advance(all.page);
+	if (step == TokenPageCursor::State::FAILED) {
+		throw IOException(s.cursor.Error());
+	}
+	const bool more = step == TokenPageCursor::State::MORE;
+
+	size_t fresh = 0;
+	for (size_t i = 0; i < all.ids.size(); i++) {
+		uint64_t number;
+		if (!ParseIssueId(all.ids[i], number)) {
+			throw IOException("Jira's search: an issue in the answer has no usable id");
+		}
+		if (!s.seen.Insert(number)) {
+			continue; // listed again
+		}
+		fresh++;
+		if (s.IsInside(all.ids[i], all.issues[i])) {
+			page.ids.push_back(all.ids[i]);
+			page.issues.push_back(all.issues[i]);
+		}
+	}
+	s.empty_pages = all.ids.empty() ? s.empty_pages + 1 : 0;
+	if (more && !all.ids.empty() && fresh == 0) {
+		throw IOException("Jira's search runs in a loop: page " + std::to_string(s.pages) +
+		                  " has only issues that were listed before");
+	}
+	if (more && s.empty_pages == MOST_EMPTY_PAGES) {
+		throw IOException("Jira's search does not end: " + std::to_string(MOST_EMPTY_PAGES) +
+		                  " pages one after another have no issues and say that more follow");
+	}
+	page.page = all.page;
+	page.doc = std::move(all.doc);
+	s.search.token = s.cursor.Token();
+	s.listed_all = !more;
+	return more || s.proof.IsOpen() ? PageStep::MORE : PageStep::DONE;
+}
+
+void SearchPages::Failed(const Outcome &outcome) const {
+	state->site->NoAnswer(state->request, outcome);
+}
+
+bool SearchPages::IsProven() const {
+	return !state->proof.IsOpen();
+}
+
+bool SearchPages::AskedForIssues() const {
+	return !state->asks_myself;
+}
+
+size_t SearchPages::Pages() const {
+	return state->pages;
+}
+
+struct IssueListing::State {
+	SearchPages pages;
+	const size_t max;
+	const BlockRule rule;
+	const MakeRange make;
 
 	void Cut(std::vector<Listed> &issues, std::vector<std::unique_ptr<PageSource>> &ranges) const {
 		// Nothing is known about the weight of the issues on the first page. Later the largest blocks go out, and
 		// each asks for as much at a time as the weight seen until then allows.
-		const auto size = std::max<size_t>(1, pages == 1 ? rule.first : rule.most);
+		const auto size = std::max<size_t>(1, pages.Pages() == 1 ? rule.first : rule.most);
 		for (size_t first = 0; first < issues.size(); first += size) {
 			const auto end = std::min(first + size, issues.size());
 			std::vector<Listed> block(std::make_move_iterator(issues.begin() + static_cast<std::ptrdiff_t>(first)),
@@ -91,75 +178,36 @@ struct IssueListing::State {
 };
 
 IssueListing::IssueListing(shared_ptr<Site> site, SearchRequest first, ProjectScope scope, BlockRule rule,
-                           MakeRange make)
-    : state(new State(std::move(site), std::move(first), std::move(scope), rule, std::move(make))) {
+                           MakeRange make) {
+	const auto max = first.max;
+	state.reset(new State {{std::move(site), std::move(first), std::move(scope), false}, max, rule, std::move(make)});
 }
 
 IssueListing::~IssueListing() = default;
 
 Request IssueListing::Next() {
-	auto &api = state->site->Api();
-	state->request = state->listed_all ? api.Myself() : api.Search(state->search);
-	return state->request;
+	return state->pages.Next(state->max);
 }
 
 PageStep IssueListing::Accept(Response &answer, std::vector<std::unique_ptr<PageSource>> &ranges) {
-	auto &s = *state;
-	if (s.listed_all) {
-		s.proof.Settle(answer);
-		return PageStep::DONE;
-	}
-	s.site->CheckAnswer(s.request, answer);
-	s.proof.Look(answer);
 	ListedPage page;
-	std::string error;
-	if (!ReadListedPage(answer.body, page, error)) {
-		throw IOException(error);
-	}
-	s.pages++;
-	const auto step = s.cursor.Advance(page.page);
-	if (step == TokenPageCursor::State::FAILED) {
-		throw IOException(s.cursor.Error());
-	}
-	const bool more = step == TokenPageCursor::State::MORE;
-
+	const auto step = state->pages.Accept(answer, page);
 	std::vector<Listed> issues;
-	size_t fresh = 0;
 	for (size_t i = 0; i < page.ids.size(); i++) {
-		uint64_t number;
-		if (!ParseIssueId(page.ids[i], number)) {
-			throw IOException("Jira's search: an issue in the answer has no usable id");
-		}
-		if (!s.seen.Insert(number)) {
-			continue; // listed again
-		}
-		fresh++;
-		Listed issue;
-		if (s.Read(page.ids[i], page.issues[i], issue)) {
-			issues.push_back(std::move(issue));
-		}
+		const auto project = JsonMember(JsonMember(page.issues[i], "fields"), "project");
+		issues.push_back(
+		    {page.ids[i], JsonText(page.issues[i], "key"), JsonText(project, "id"), JsonText(project, "key")});
 	}
-	s.empty_pages = page.ids.empty() ? s.empty_pages + 1 : 0;
-	if (more && !page.ids.empty() && fresh == 0) {
-		throw IOException("Jira's search runs in a loop: page " + std::to_string(s.pages) +
-		                  " has only issues that were listed before");
-	}
-	if (more && s.empty_pages == MOST_EMPTY_PAGES) {
-		throw IOException("Jira's search does not end: " + std::to_string(MOST_EMPTY_PAGES) +
-		                  " pages one after another have no issues and say that more follow");
-	}
-	s.Cut(issues, ranges);
-	s.search.token = s.cursor.Token();
-	s.listed_all = !more;
-	return more || s.proof.IsOpen() ? PageStep::MORE : PageStep::DONE;
+	state->Cut(issues, ranges);
+	return step;
 }
 
 PageStep IssueListing::Failed(const Outcome &outcome) {
-	state->site->NoAnswer(state->request, outcome);
+	state->pages.Failed(outcome);
 }
 
 bool IssueListing::SawEmptyPage() const {
-	return state->proof.IsOpen();
+	return !state->pages.IsProven();
 }
 
 } // namespace jira

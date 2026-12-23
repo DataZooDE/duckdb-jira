@@ -1,0 +1,174 @@
+# name: test/sql/mock/count.test
+# description: count(*) counts the ids that a search lists, and reads the issues only if DuckDB has something to check
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+statement ok
+CREATE VIEW asked AS
+SELECT replace(CASE r->>'$.path'
+    WHEN '/rest/api/3/search/jql' THEN concat('search ', r->>'$.body.fields', ' ', r->>'$.body.maxResults', ' ', r->>'$.body.jql')
+    WHEN '/rest/api/3/issue/bulkfetch' THEN concat('fetch ', json_array_length(r->'$.body.issueIdsOrKeys'), ' ', r->>'$.body.fields')
+    WHEN '/rest/api/3/jql/parse' THEN concat('parse ', r->>'$.body.queries')
+    ELSE replace(r->>'$.path', '/rest/api/3/', '') END, ' ORDER BY created ASC, key ASC', '') AS request
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r);
+
+statement ok
+CREATE TABLE copied AS SELECT * FROM j.issues;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.issues;
+----
+81
+
+query I
+SELECT count(*) FROM sup.issues;
+----
+40
+
+query I
+SELECT count(*) FROM (SELECT * FROM j.issues LIMIT 5);
+----
+5
+
+query I
+SELECT count(*) FROM (SELECT * FROM j.issues LIMIT 1000);
+----
+81
+
+query I
+SELECT count(*) FROM jira_query('j', 'project = DEV ORDER BY key');
+----
+39
+
+query I
+SELECT 1 FROM sup.issues LIMIT 1;
+----
+1
+
+query T
+FROM asked;
+----
+search ["id"] 5000 project IS NOT EMPTY
+search ["id"] 5000 project IN (10001)
+search ["id"] 5 project IS NOT EMPTY
+search ["id"] 1000 project IS NOT EMPTY
+parse ["project = DEV ORDER BY key"]
+search ["id"] 5000 project = DEV ORDER BY key
+search ["id"] 1 project IN (10001)
+
+# several pages
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 9}');
+
+query II
+SELECT (SELECT count(*) FROM j.issues), (SELECT count(*) FROM j.issues, range(3));
+----
+81	243
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 5000}');
+
+# --- with a filter DuckDB checks each issue, as Jira's filter can use an older state
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM copied WHERE status.category = 'done') FROM j.issues WHERE status.category = 'done';
+----
+true
+
+query T
+SELECT split_part(request, ' ', 1) FROM asked;
+----
+search
+fetch
+
+# named issues are always read: they need not exist
+query I
+SELECT count(*) FROM j.issues WHERE key IN ('DEV-1', 'NOSUCH-1');
+----
+1
+
+# counts beside other aggregates read the issues once
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), count(DISTINCT project.key) FROM j.issues;
+----
+81	3
+
+query I
+SELECT count(*) FROM asked;
+----
+2
+
+# --- whatever goes wrong: an error or the right number
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 30}');
+
+foreach fault "status":503,"headers":{"Retry-After":"0"} "status":504,"headers":{"Retry-After":"0"} "drop":"before" "drop":"after"
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": ${skip}, ${fault}}]');
+
+query I
+SELECT count(*) FROM j.issues;
+----
+81
+
+endloop
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": ${skip}, "cut": 40}]');
+
+statement error
+SELECT count(*) FROM j.issues;
+----
+the answer is not valid JSON
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": ${skip}, "revoke": true}]');
+
+statement error
+SELECT count(*) FROM j.issues;
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+endloop
+
+# a site without issues that the user can see
+query I
+SELECT count(*) FROM jira_query('j', 'project = SUP AND project = DEV');
+----
+0

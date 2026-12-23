@@ -1,0 +1,141 @@
+# name: test/sql/mock/explain.test
+# description: EXPLAIN shows what Jira is asked, how the issues are read, and what is left to DuckDB; it reads no issues
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS two (TYPE jira, SECRET j, PROJECTS ['DEV', 'SUP']);
+
+# --- nothing is sent
+
+# also in the usual picture, where a long line would be broken
+query II
+EXPLAIN SELECT key FROM j.issues WHERE summary LIKE '%seal%';
+----
+physical_plan	<REGEX>:(?s).*none \(reads every.*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues;
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)",\s*"Reads": "ids from the search, then the issues in parallel".*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM two.issues WHERE summary LIKE '%seal%' AND assignee IS NULL;
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue of DEV, SUP\)".*"Checked by DuckDB Alone": .*seal.*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE status.name = 'No such';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)".*"Checked by DuckDB Alone": .*No such.*
+
+# --- a filter as Jira gets it, and the one that it does not get
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE priority.name = 'High' AND summary LIKE '%seal%';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "priority IN \(2\)",\s*"Reads": "ids from the search, then the issues in parallel",\s*"Checked by DuckDB Alone": "[^"]*seal[^"]*".*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM two.issues WHERE status.category = 'done';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "statusCategory IN \(3\) AND project IN \(10000, 10001\)".*
+
+# nothing is left out of a WHERE that Jira gets as a whole
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE status.category = 'done' AND priority.name = 'High';
+----
+physical_plan	<!REGEX>:(?s).*Checked by DuckDB Alone.*
+
+# --- the other ways
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE key IN ('DEV-1', 'DEV-2') AND summary <> 'x';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads 2 issues by key\)",\s*"Reads": "the named issues, without a search",\s*"Checked by DuckDB Alone": .*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE id = 10001;
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads 1 issue by id\)".*
+
+query II
+EXPLAIN (FORMAT json) SELECT key, summary FROM j.issues LIMIT 10;
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads the first issues you can see\)",\s*"Reads": "whole issues from the search, until LIMIT is reached".*
+
+query II
+EXPLAIN (FORMAT json) SELECT count(*) FROM j.issues;
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)",\s*"Reads": "only ids from the search, to count them".*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE project.key = 'OLD';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(no issue can match\)",\s*"Reads": "nothing".*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE key = 'no key';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(no issue can match\)",\s*"Reads": "nothing".*
+
+# --- jira_query: the user's JQL with what is added to it
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM jira_query('two', 'priority = High OR priority = Low ORDER BY created DESC') WHERE status.category = 'done' AND summary <> 'x';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "\(priority = High OR priority = Low\) AND statusCategory IN \(3\) AND project IN \(10000, 10001\) ORDER BY created DESC".*"Checked by DuckDB Alone": .*
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM jira_query('j', 'ORDER BY created DESC');
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\) ORDER BY created DESC".*
+
+# --- without pushdown everything is left to DuckDB
+
+statement ok
+SET jira_pushdown = false;
+
+query II
+EXPLAIN (FORMAT json) SELECT key FROM j.issues WHERE key = 'DEV-1' AND status.category = 'done';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)".*"Checked by DuckDB Alone": .*DEV-1.*
+
+statement ok
+RESET jira_pushdown;
+
+# --- the lists of names may be read for it, never an issue
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r)
+WHERE r->>'$.path' SIMILAR TO '.*/(search/jql|issue/bulkfetch|approximate-count)';
+----
+0
+
+query I
+SELECT count(*) > 0 FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r) WHERE r->>'$.path' LIKE '%/priority/search';
+----
+true
+
+# what is run is what was shown
+query II
+EXPLAIN ANALYZE SELECT key FROM j.issues WHERE priority.name = 'High';
+----
+analyzed_plan	<REGEX>:(?s).*priority IN \(2\).*
