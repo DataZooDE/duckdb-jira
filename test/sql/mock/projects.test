@@ -1,0 +1,81 @@
+# name: test/sql/mock/projects.test
+# description: PROJECTS holds for every way to read issues, also when an issue moves in the meantime
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+query I
+SELECT DISTINCT project.key FROM dev.issues;
+----
+DEV
+
+query I
+SELECT (SELECT count(*) FROM dev.issues) = (SELECT count(*) FROM j.issues WHERE project.key = 'DEV');
+----
+true
+
+# by name: no issue of another project
+query I
+SELECT count(*) FROM dev.issues WHERE key = 'HR-1';
+----
+0
+
+query I
+SELECT key FROM dev.issues WHERE key IN ('HR-1', 'DEV-1', 'SUP-1');
+----
+DEV-1
+
+query I
+SELECT count(*) FROM j.issues WHERE key = 'HR-1';
+----
+1
+
+statement ok
+SET VARIABLE hr = (SELECT id FROM j.issues WHERE key = 'HR-1');
+
+query I
+SELECT count(*) FROM dev.issues WHERE id = getvariable('hr');
+----
+0
+
+# an issue leaves the project after it was listed
+statement ok
+CREATE TABLE before AS SELECT id, key FROM sup.issues;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "do": {"move": "SUP-2", "to": "HR"}}]');
+
+query I
+SELECT key FROM before WHERE id NOT IN (SELECT id FROM sup.issues);
+----
+SUP-2
+
+query I
+SELECT project.key FROM j.issues WHERE id = (SELECT id FROM before WHERE key = 'SUP-2');
+----
+HR
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

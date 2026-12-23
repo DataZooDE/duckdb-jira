@@ -1,5 +1,5 @@
 # name: test/sql/mock/conversion_failures.test
-# description: jira_conversion_failures() before any scan. What a scan records: test/sql/pending_1e (package 1E)
+# description: jira_conversion_failures() before a scan, and what a scan records
 # group: [jira]
 
 require jira
@@ -16,3 +16,35 @@ column_name	VARCHAR
 id	VARCHAR
 value	VARCHAR
 duckdb_type	VARCHAR
+
+# --- a value that does not fit is NULL and listed, and the scan goes on
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset')
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token')
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j)
+
+# by key, so the answer of one bulkfetch is replaced; a text for a number, and a label list with a number in it
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV", "name": "Pump Controller"}, "customfield_10016": "many", "labels": ["leak", 5], "duedate": "soon"}}]}}]')
+
+query IIII
+SELECT key, story_points IS NULL, labels IS NULL, due_date IS NULL FROM j.issues WHERE key = 'DEV-1'
+----
+DEV-1	true	true	true
+
+query IIIII
+SELECT table_name, column_name, id, value, duckdb_type FROM jira_conversion_failures() ORDER BY column_name
+----
+issues	due_date	10001	"soon"	DATE
+issues	labels	10001	["leak",5]	VARCHAR[]
+issues	story_points	10001	"many"	DOUBLE

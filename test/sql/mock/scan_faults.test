@@ -1,0 +1,147 @@
+# name: test/sql/mock/scan_faults.test
+# description: whatever goes wrong while issues are read: an error or all rows, never fewer. Here at the
+# first, the middle and the last of three requests; more faults, with 1, 4 and 16 streams: test/duckdb/test_scan.cpp
+# group: [jira]
+# JIRA_MOCK_URL2: a pause is remembered per site for the whole process.
+
+require jira
+
+require-env JIRA_MOCK_URL2
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# 81 issues: three pages of ids, three blocks
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 30}');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+foreach path search/jql issue/bulkfetch
+
+foreach skip 0 1 2
+
+# --- one more try brings all rows
+
+foreach fault "status":429,"headers":{"Retry-After":"0"} "status":503,"headers":{"Retry-After":"0"} "status":504,"headers":{"Retry-After":"0"} "drop":"before" "drop":"after"
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, ${fault}}]');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.issues;
+----
+81	81
+
+endloop
+
+# --- an error, and what to do about it
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, "status": 500}]');
+
+statement error
+SELECT id FROM j.issues;
+----
+Jira 500 on POST /rest/api/3/${path}
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, "html": "<html>Log in</html>"}]');
+
+statement error
+SELECT id FROM j.issues;
+----
+Check SITE of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, "cut": 40}]');
+
+statement error
+SELECT id FROM j.issues;
+----
+the answer is not valid JSON
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, "revoke": true}]');
+
+statement error
+SELECT id FROM j.issues;
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 30}');
+
+endloop
+
+endloop
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"nextPageToken": null, "isLast": false}}]');
+
+statement error
+SELECT id FROM j.issues;
+----
+Jira's search ended early: page 1 says that more follow (isLast is false) but has no nextPageToken; the result would be incomplete
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"warnings": ["The result was cut short."]}}]');
+
+statement error
+SELECT id FROM j.issues;
+----
+Jira's search gave a warning, so its result may be incomplete: The result was cut short.
+
+# issues that Jira cannot deliver now
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["DEV-1", "SUP-3"], "message": "Try again."}]');
+
+query I
+SELECT count(*) FROM j.issues;
+----
+81
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 100, "issue_errors": ["DEV-1"], "message": "Try again."}]');
+
+statement error
+SELECT count(*) FROM j.issues;
+----
+Jira could not deliver issue 10001, although asked several times: Try again. Without it the result would be incomplete. Run the statement again later
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+# an issue that is deleted while the scan runs is left out, without an error
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "do": {"delete": "SUP-3"}}]');
+
+query I
+SELECT count(*) FROM j.issues;
+----
+80
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# half a character, as a cut emoji leaves it, costs neither the row nor the scan
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"summary": "Pump \ud83d stops"}}]}}]');
+
+query I
+SELECT summary = 'Pump ' || chr(65533) || ' stops' FROM j.issues WHERE key = 'DEV-1';
+----
+true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

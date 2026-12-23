@@ -1,5 +1,5 @@
-# name: test/sql/pending_1e/decode.test
-# description: every kind of column of the mock's issues, through a scan. NOT RUN until package 1E moves it to test/sql/mock
+# name: test/sql/mock/decode.test
+# description: every kind of column of the mock's issues, through a scan
 # group: [jira]
 
 require jira
