@@ -20,6 +20,12 @@ CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', 
 statement ok
 ATTACH '' AS j (TYPE jira, SECRET j);
 
+# Jira sends no "fields" at all for an issue that has none of those asked for (J-54): here, without a parent
+query II
+SELECT count(*) > 0, bool_and(parent IS NULL) FROM (SELECT key, parent FROM j.issues WHERE key = 'SUP-1');
+----
+true	true
+
 # what the mock itself lists
 statement ok
 CREATE TABLE listed AS SELECT unnest(from_json(body->'$.issues[*].id', '["VARCHAR"]')) AS id

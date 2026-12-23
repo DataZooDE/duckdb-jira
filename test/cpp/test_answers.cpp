@@ -60,7 +60,7 @@ static std::string FetchError(std::string body, const Texts &asked, Asked how = 
 	FetchedPage page;
 	page.gone = 99;
 	std::string error;
-	CHECK_FALSE(ReadFetchedPage(std::move(body), asked, how, scope, false, page, error));
+	CHECK_FALSE(ReadFetchedPage(std::move(body), asked, how, scope, page, error));
 	CHECK(page.gone == 99);
 	return error;
 }
@@ -153,7 +153,7 @@ TEST_CASE("a search answer that could hide rows is an error", "[answers]") {
 TEST_CASE("fetched issues come in the order asked for", "[answers]") {
 	FetchedPage page;
 	std::string error, body = Answer({Issue("1"), Issue("2"), Issue("3")});
-	REQUIRE(ReadFetchedPage(std::move(body), {"3", "1", "2"}, Asked::IDS, EVERYWHERE, false, page, error));
+	REQUIRE(ReadFetchedPage(std::move(body), {"3", "1", "2"}, Asked::IDS, EVERYWHERE, page, error));
 	CHECK(IdsOf(page) == Texts {"3", "1", "2"});
 	CHECK((page.again.empty() && page.why.empty() && page.gone == 0 && page.outside == 0));
 	CHECK(body.empty()); // NOLINT: moved from, and its memory is free
@@ -165,15 +165,15 @@ TEST_CASE("an issue that Jira could not deliver is not gone", "[answers]") {
 	FetchedPage page;
 	std::string error;
 	REQUIRE(ReadFetchedPage(Answer({Issue("2")}, {Failed("4", ""), Failed("1", "Try again."), Failed("5", "Other.")}),
-	                        {"1", "2", "3", "4", "5"}, Asked::IDS, EVERYWHERE, false, page, error));
+	                        {"1", "2", "3", "4", "5"}, Asked::IDS, EVERYWHERE, page, error));
 	CHECK(IdsOf(page) == Texts {"2"});
 	CHECK(page.again == Texts {"4", "1", "5"});
 	CHECK(page.why == "Try again.");
 	CHECK(page.gone == 1);
-	REQUIRE(ReadFetchedPage(Answer({}, {R"({"id":"1","errorMessage":7})"}), {"1"}, Asked::IDS, EVERYWHERE, false, page,
+	REQUIRE(ReadFetchedPage(Answer({}, {R"({"id":"1","errorMessage":7})"}), {"1"}, Asked::IDS, EVERYWHERE, page,
 	                        error));
 	CHECK((page.again == Texts {"1"} && page.why == "Jira gave no reason"));
-	REQUIRE(ReadFetchedPage(Answer({}), {"1", "2"}, Asked::IDS, EVERYWHERE, false, page, error));
+	REQUIRE(ReadFetchedPage(Answer({}), {"1", "2"}, Asked::IDS, EVERYWHERE, page, error));
 	CHECK((page.issues.empty() && page.again.empty() && page.why.empty() && page.gone == 2));
 }
 
@@ -189,23 +189,23 @@ TEST_CASE("a block of ids brings what was asked for, each once", "[answers]") {
 	      who + "the answer names issue 1 twice");
 	FetchedPage page;
 	std::string error;
-	REQUIRE(ReadFetchedPage(Answer({Issue("1")}), {"1", "2", "1", "2"}, Asked::IDS, EVERYWHERE, false, page, error));
+	REQUIRE(ReadFetchedPage(Answer({Issue("1")}), {"1", "2", "1", "2"}, Asked::IDS, EVERYWHERE, page, error));
 	CHECK((IdsOf(page) == Texts {"1"} && page.gone == 1));
 }
 
 TEST_CASE("a moved issue comes under its new key, and once", "[answers]") {
 	FetchedPage page;
 	std::string error;
-	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7")}), {"OLD-1"}, Asked::KEYS, EVERYWHERE, false, page, error));
+	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7")}), {"OLD-1"}, Asked::KEYS, EVERYWHERE, page, error));
 	CHECK((IdsOf(page) == Texts {"7"} && page.gone == 0));
 	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7"), Issue("3", "DEV-3"), Issue("7", "NEW-7")}),
-	                        {"OLD-1", "NEW-7", "dev-3", "DEV-3"}, Asked::KEYS, EVERYWHERE, false, page, error));
+	                        {"OLD-1", "NEW-7", "dev-3", "DEV-3"}, Asked::KEYS, EVERYWHERE, page, error));
 	CHECK((IdsOf(page) == Texts {"7", "3"} && page.gone == 1)); // OLD-1 or NEW-7: nobody can tell that both led to it
 	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7")}, {Failed("7", "x"), Failed("8", "y"), Failed("8", "z")}),
-	                        {"OLD-1", "NEW-7", "DEV-8", "DEV-9"}, Asked::KEYS, EVERYWHERE, false, page, error));
+	                        {"OLD-1", "NEW-7", "DEV-8", "DEV-9"}, Asked::KEYS, EVERYWHERE, page, error));
 	CHECK((IdsOf(page) == Texts {"7"} && page.again == Texts {"8"} && page.why == "y" && page.gone == 2));
 	REQUIRE(
-	    ReadFetchedPage(Answer({}, {Failed("DEV-8", "y")}), {"dev-8"}, Asked::KEYS, EVERYWHERE, false, page, error));
+	    ReadFetchedPage(Answer({}, {Failed("DEV-8", "y")}), {"dev-8"}, Asked::KEYS, EVERYWHERE, page, error));
 	CHECK((page.again == Texts {"DEV-8"} && page.gone == 0));
 	CHECK(FetchError(Answer({Issue("1"), Issue("2")}), {"DEV-1"}, Asked::KEYS) ==
 	      "Jira's issue/bulkfetch: the answer names more issues than were asked for");
@@ -214,11 +214,10 @@ TEST_CASE("a moved issue comes under its new key, and once", "[answers]") {
 TEST_CASE("issues of other projects are dropped and counted", "[answers]") {
 	FetchedPage page;
 	std::string error;
-	REQUIRE(ReadFetchedPage(Answer({Issue("1"), Issue("2", "HR-2", "10001")}), {"1", "2", "3"}, Asked::IDS, ONLY_DEV,
-	                        false, page, error));
+	REQUIRE(ReadFetchedPage(Answer({Issue("1"), Issue("2", "HR-2", "10001")}), {"1", "2", "3"}, Asked::IDS, ONLY_DEV, page, error));
 	CHECK((IdsOf(page) == Texts {"1"} && page.outside == 1 && page.gone == 1));
 	const auto hr = Issue("2", "HR-2", "10001");
-	REQUIRE(ReadFetchedPage(Answer({hr, hr}), {"HR-2", "HR-1"}, Asked::KEYS, ONLY_DEV, false, page, error));
+	REQUIRE(ReadFetchedPage(Answer({hr, hr}), {"HR-2", "HR-1"}, Asked::KEYS, ONLY_DEV, page, error));
 	CHECK((page.issues.empty() && page.outside == 1 && page.gone == 1));
 }
 
@@ -235,23 +234,25 @@ TEST_CASE("an issue whose project is not known is an error where projects matter
 	}
 }
 
-TEST_CASE("an issue without its fields is no issue whose fields are all empty", "[answers]") {
+TEST_CASE("an issue can come without fields, but not with something else in their place", "[answers]") {
 	FetchedPage page;
 	std::string error;
-	for (auto fields :
-	     {"", R"(,"fields":null)", R"(,"fields":[])", R"(,"fields":"x")", R"(,"fields":{},"fields":{})"}) {
-		INFO(fields);
-		const auto body = Answer({std::string(R"({"id":"1","key":"DEV-1")") + fields + "}"});
-		for (auto how : {Asked::IDS, Asked::KEYS}) {
-			const std::vector<std::string> asked {how == Asked::IDS ? "1" : "DEV-1"};
-			CHECK_FALSE(ReadFetchedPage(std::string(body), asked, how, EVERYWHERE, true, page, error));
-			CHECK(error == "Jira's issue/bulkfetch: issue 1 came without its fields");
-			CHECK(ReadFetchedPage(std::string(body), asked, how, EVERYWHERE, false, page, error)); // none asked for
+	for (auto how : {Asked::IDS, Asked::KEYS}) {
+		const std::vector<std::string> asked {how == Asked::IDS ? "1" : "DEV-1"};
+		// it has none of those asked for (J-54), or not all of them (J-31)
+		for (auto fields : {"", R"(,"fields":{})", R"(,"fields":{"summary":null})"}) {
+			INFO(fields);
+			const auto body = Answer({std::string(R"({"id":"1","key":"DEV-1")") + fields + "}"});
+			CHECK(ReadFetchedPage(std::string(body), asked, how, EVERYWHERE, page, error));
+			CHECK(IdsOf(page) == Texts {"1"});
+		}
+		for (auto fields : {R"(,"fields":null)", R"(,"fields":[])", R"(,"fields":"x")", R"(,"fields":{},"fields":{})"}) {
+			INFO(fields);
+			const auto body = Answer({std::string(R"({"id":"1","key":"DEV-1")") + fields + "}"});
+			CHECK_FALSE(ReadFetchedPage(std::string(body), asked, how, EVERYWHERE, page, error));
+			CHECK(error == "Jira's issue/bulkfetch: issue 1 came with fields that cannot be read");
 		}
 	}
-	// one field can be missing: the site no longer has it, or the user may not see it (J-31)
-	CHECK(ReadFetchedPage(Answer({R"({"id":"1","key":"DEV-1","fields":{}})"}), {"1"}, Asked::IDS, EVERYWHERE, true,
-	                      page, error));
 }
 
 TEST_CASE("a bulkfetch answer that could hide rows is an error", "[answers]") {
@@ -294,7 +295,7 @@ TEST_CASE("deep, huge and odd values inside an issue do no harm", "[answers]") {
 	for (auto &value : {deep + end, "\"" + std::string(5000000, 'x') + "\"", std::string("1e999"),
 	                    std::string(5000, '9'), std::string("-1e-999"), std::string(R"("\u0000")")}) {
 		INFO(value.substr(0, 20));
-		REQUIRE(ReadFetchedPage(with(value), {"1"}, Asked::IDS, ONLY_DEV, false, page, error));
+		REQUIRE(ReadFetchedPage(with(value), {"1"}, Asked::IDS, ONLY_DEV, page, error));
 		CHECK(IdsOf(page) == Texts {"1"});
 	}
 	CHECK(FetchError(with(deep), {"1"}).find("the answer is not valid JSON (") != std::string::npos);
@@ -338,7 +339,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 		const auto body = Answer(issues, errors);
 		FetchedPage page;
 		std::string error;
-		REQUIRE(ReadFetchedPage(std::string(body), asked, Asked::IDS, ONLY_DEV, false, page, error));
+		REQUIRE(ReadFetchedPage(std::string(body), asked, Asked::IDS, ONLY_DEV, page, error));
 		REQUIRE(IdsOf(page) == brought);
 		REQUIRE(page.again.size() == again.size());
 		REQUIRE(std::set<std::string>(page.again.begin(), page.again.end()) == again);
@@ -346,7 +347,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 
 		// Cut off anywhere, it is an error and never a shorter answer.
 		const auto cut = body.substr(0, static_cast<size_t>(rng.Int(0, static_cast<int>(body.size()) - 1)));
-		REQUIRE_FALSE(ReadFetchedPage(std::string(cut), asked, Asked::IDS, ONLY_DEV, false, page, error));
+		REQUIRE_FALSE(ReadFetchedPage(std::string(cut), asked, Asked::IDS, ONLY_DEV, page, error));
 		REQUIRE_FALSE(error.empty());
 	}
 }
@@ -395,7 +396,7 @@ TEST_CASE("whatever arrives is read as a whole or is an error", "[answers][prope
 		for (auto how : {Asked::IDS, Asked::KEYS}) {
 			FetchedPage page;
 			error.clear();
-			if (ReadFetchedPage(std::string(body), {"1", "2", "3"}, how, ONLY_DEV, false, page, error)) {
+			if (ReadFetchedPage(std::string(body), {"1", "2", "3"}, how, ONLY_DEV, page, error)) {
 				REQUIRE(page.issues.size() + page.again.size() + page.gone + page.outside == 3);
 			} else {
 				REQUIRE_FALSE(error.empty());

@@ -41,10 +41,9 @@ struct FetchedPage {
 //! id is counted once, also if it was asked for twice, and issues + again + gone + outside is their number; an id that
 //! was not asked for or comes twice is an error. With KEYS Jira ignores case and follows moved issues, so an issue is
 //! dropped where it comes again, but only within this answer. A limited scope needs the field project in every issue.
-//! with_fields: fields were asked for, so an issue without the object that holds them is an error; that one of them is
-//! missing is not.
+//! An issue that has none of the fields asked for comes without the object for them (J-54).
 bool ReadFetchedPage(std::string &&body, const std::vector<std::string> &asked, Asked how, const ProjectScope &scope,
-                     bool with_fields, FetchedPage &out, std::string &error);
+                     FetchedPage &out, std::string &error);
 
 } // namespace jira
 } // namespace duckdb
