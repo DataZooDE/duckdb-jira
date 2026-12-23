@@ -91,7 +91,8 @@ def register(app: Flask, site) -> None:
         else:
             page = found[start:start + min(size, site.control.max_page)]
             wanted = wanted_fields(names)
-            issues = [g.render.issue(r, wanted) for r in page]
+            present = {r["id"]: r for r in store.issues(g.user, [str(r["id"]) for r in page])}
+            issues = [g.render.issue(present.get(r["id"], r), wanted) for r in page]  # observed: only the filter lags
         out: dict[str, Any] = {"issues": issues}
         last = start + len(page) >= len(found)
         if not last:

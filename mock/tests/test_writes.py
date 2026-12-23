@@ -141,7 +141,7 @@ def test_changelog_in_both_shapes(client):
     first, second = log["values"]
     assert first["items"][0] == {"field": "summary", "fieldtype": "jira", "fieldId": "summary", "from": None,
                                  "fromString": "alt", "to": None, "toString": "neu ü"}
-    assert [i["field"] for i in second["items"]] == ["status", "resolution"]
+    assert [i["field"] for i in second["items"]] == ["resolution", "status"]
     assert first["created"].endswith(("+0100", "+0200"))
     bulk = client.post(f"{API}/changelog/bulkfetch", json={"issueIdsOrKeys": [made["key"], "SUP-99999"]}).json()
     (issue,) = bulk["issueChangeLogs"]
@@ -181,7 +181,12 @@ def test_bulk_fetch_leaves_out_what_it_does_not_find(client, agent):
 def test_bulk_fetch_limits(client):
     def status(n, **body):
         ids = {"issueIdsOrKeys": [str(i) for i in range(1, n + 1)]}
-        return client.post(f"{API}/issue/bulkfetch", json=ids | body).status_code
+        r = client.post(f"{API}/issue/bulkfetch", json=ids | body)
+        limit = "1,000" if n > 1000 else "100"
+        assert r.status_code == 200 or r.json() == [  # observed: a bare list
+            f"You are requesting to load too many issues. You may only load a maximum of {limit} issues by ID or key at a time."]
+        return r.status_code
+    assert status(101, fields=["description"]) == 200
     assert status(100) == 200 and status(101) == 400
     assert status(1000, fields=["summary", "status"]) == 200 and status(1001, fields=["summary"]) == 400
     assert status(101, fields=["*all"]) == status(101, fields=["-summary"]) == status(101, fields=["comment"]) == 400

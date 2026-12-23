@@ -31,6 +31,22 @@ def test_search_lags_behind_writes_unless_issues_are_reconciled(client, mock, se
     assert search("labels = fresh") == ["SUP-2"]
 
 
+@pytest.mark.assumption("J-34")
+def test_a_lagging_filter_returns_present_values(client, mock):
+    """Observed: the filter still uses the old label while the issue is returned with the new one."""
+    client.put(f"{API}/issue/SUP-2", json={"fields": {"labels": ["old"]}})
+    mock.post("/config", json={"index_lag": 0.4})
+    client.put(f"{API}/issue/SUP-2", json={"fields": {"labels": ["new"]}})
+
+    def labels(jql):
+        r = client.post(f"{API}/search/jql", json={"jql": jql, "fields": ["labels"]})
+        return [i["fields"]["labels"] for i in r.json()["issues"]]
+    assert labels("labels = new") == []
+    assert labels("labels = old") == [["new"]]
+    time.sleep(0.45)
+    assert labels("labels = new") == [["new"]] and labels("labels = old") == []
+
+
 @pytest.mark.assumption("J-17")
 def test_at_most_50_issues_are_reconciled(client):
     r = client.post(f"{API}/search/jql", json={"jql": "project = SUP", "reconcileIssues": list(range(51))})

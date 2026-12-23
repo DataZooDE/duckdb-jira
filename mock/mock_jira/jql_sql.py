@@ -23,6 +23,7 @@ ALLOWED = {  # besides IS [NOT] EMPTY
     "text": ("~", "!~"), "adf": ("~", "!~"), "number": EQUAL + ORDERED, "date": EQUAL + ORDERED, "datetime": EQUAL + ORDERED,
     "issue": EQUAL + ORDERED,
 }
+WRITTEN_TIME = re.compile(r"(\d{4})([-/])(\d\d?)\2(\d\d?)(?: (\d\d?):(\d\d?)(:\d\d)?)?")
 NOT_FOUND = "Issue does not exist or you do not have permission to see it."
 
 
@@ -39,6 +40,21 @@ class Compiled:
     params: list[Any]
     order: str
     problems: list[Problem] = field(default_factory=list)
+
+
+def written_time(year, _, month, day, hour, minute, seconds) -> tuple[dt.datetime | None, bool]:
+    """The wall clock time, and whether only the search accepts the text: it ignores seconds, and days up to 31 run over."""
+    if not 1 <= int(day) <= 31:
+        return None, False
+    try:
+        first = dt.datetime(int(year), int(month), 1, int(hour or 0), int(minute or 0))
+    except ValueError:
+        return None, False
+    try:
+        local = first + dt.timedelta(days=int(day) - 1)
+    except OverflowError:
+        return None, False
+    return local, local.month != first.month or seconds is not None
 
 
 class Compiler:
@@ -66,7 +82,7 @@ class Compiler:
             if not node.values[0].empty:
                 return self.nothing(f"The operator '{node.operator}' is only supported with EMPTY.")
             return self.empty(f) if node.operator == "is" else f"(NOT {self.empty(f)})"
-        if node.operator not in ALLOWED.get(f.kind, EQUAL):
+        if node.operator not in ALLOWED.get(f.kind, EQUAL) or (f.id == "parent" and node.operator in ORDERED):
             return self.nothing(f"The operator '{node.operator}' is not supported by the '{node.field}' field.")
         if f.kind in ("text", "adf"):
             return self.text(node, [f.id])
@@ -109,11 +125,15 @@ class Compiler:
 
     def ordered(self, f: Field, node: Clause) -> str:
         stored = self.resolve(f, node, node.values[0])
-        if not stored:
-            if f.kind == "issue":
+        if f.kind == "issue":
+            if not stored:
                 self.problems[-1].usual = False  # a range from an issue that does not exist loses its rows
+                return "false"
+            bound = self.store.one("SELECT project, num FROM issue WHERE id = ?", [stored[0]])
+            return f"(project = {self.bind(bound['project'])} and num {node.operator} {self.bind(bound['num'])})"
+        if not stored:
             return "false"
-        return f'coalesce("{self.column(f)}" {node.operator} {self.bind(stored[0])}, false)'
+        return f'coalesce("{f.id}" {node.operator} {self.bind(stored[0])}, false)'
 
     @staticmethod
     def column(f: Field) -> str:
@@ -169,16 +189,16 @@ class Compiler:
         elif m := re.fullmatch(r"-(\d+)([wdhm])", value.text):
             unit = {"w": "weeks", "d": "days", "h": "hours", "m": "minutes"}[m.group(2)]
             local = dt.datetime.now(zone).replace(tzinfo=None) - dt.timedelta(**{unit: int(m.group(1))})
-        for pattern in ("%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M", "%Y-%m-%d", "%Y/%m/%d"):
-            try:
-                local = local or dt.datetime.strptime(value.text, pattern)
-            except ValueError:
-                pass
+        lenient = False
+        if local is None and (m := WRITTEN_TIME.fullmatch(value.text)):
+            local, lenient = written_time(*m.groups())
         if local is None:
             self.nothing(f"Date value '{value.text}' for field '{node.field}' is invalid. Valid formats include: "
                          "'yyyy/MM/dd HH:mm', 'yyyy-MM-dd HH:mm', 'yyyy/MM/dd', 'yyyy-MM-dd', or a period format e.g. "
                          "'-5d', '4w 2d'.")
             return []
+        if lenient:
+            self.nothing(f"Date value '{value.text}' for field '{node.field}' is invalid.")  # the search takes it all the same
         if f.kind == "date":
             return [local.date()]
         if not 1900 < local.year < 9999:  # a conversion overflows at the edges of the calendar
@@ -188,15 +208,15 @@ class Compiler:
     # ---------------------------------------------------------------- order
     @staticmethod
     def order(query: Query) -> str:
-        """Fields that cannot be sorted are ignored, as observed; without an order the newest issue comes first."""
+        """Fields that cannot be sorted are ignored. Times sort newest first unless ASC is written; so do keys at the end."""
         terms = []
-        for name, descending in query.order:
+        for name, direction in query.order:
             f = CLAUSES.get(name.lower())
             if f is None or f.kind in ("labels", "names", "options", "sprints", "json"):
                 continue
-            down = " DESC" if descending else ""
-            if name.lower() in ("key", "issuekey"):
+            down = " DESC" if direction == "desc" or (direction is None and f.kind == "datetime") else ""
+            if f.id == "issuekey":
                 terms += ["project" + down, "num" + down]
             else:
-                terms.append(f'"{Compiler.column(f)}"{down} NULLS LAST')
-        return ", ".join(terms + ["id DESC"])
+                terms.append(f'"{f.id}"{down} NULLS LAST')
+        return ", ".join(terms + ["project DESC", "num DESC"])

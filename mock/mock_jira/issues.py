@@ -8,7 +8,7 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
-from .errors import ApiError
+from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
 from .render import wanted_fields
@@ -154,7 +154,7 @@ def register(app: Flask, site) -> None:
         if target is None:
             raise ApiError(400, f"Transition id '{wanted}' is not valid for this issue.")
         done, at = target["category"] == "done", now()
-        change(row, {"status": target["id"], "resolution": 10000 if done else None, "resolutiondate": at if done else None,
+        change(row, {"resolution": 10000 if done else None, "status": target["id"], "resolutiondate": at if done else None,
                      "statuscategorychangedate": at})
         return Response(status=204)
 
@@ -209,7 +209,8 @@ def register(app: Flask, site) -> None:
                     and not SLOW_EXPANDS & set(sent.get("expand") or []))
         limit = 1000 if eligible else 100
         if not 0 < len(ids) <= limit:
-            raise ApiError(400, f"The number of issue ids or keys must be between 1 and {limit}.")
+            raise BareError(400, f"You are requesting to load too many issues. You may only load a maximum of {limit:,} issues by ID "
+                                 "or key at a time.")
         issues = [g.render.issue(r, wanted_fields(names)) for r in store.issues(g.user, ids)]
         return jsonify({"expand": "names,schema", "issues": issues, "issueErrors": []})
 

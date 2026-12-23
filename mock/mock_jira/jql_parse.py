@@ -53,7 +53,7 @@ class Group:
 @dataclass
 class Query:
     where: Clause | Group | None = None
-    order: list[tuple[str, bool]] = field(default_factory=list)  # field, descending
+    order: list[tuple[str, str | None]] = field(default_factory=list)  # field, "asc" or "desc" if written
 
 
 def _fail(message: str, at: int | None = None) -> JqlSyntaxError:
@@ -142,10 +142,8 @@ class _Parser:
             self.pos += 2
             while True:
                 name = self.field_name()
-                descending = self.word("desc")
-                if not descending:
-                    self.word("asc")
-                q.order.append((name, descending))
+                direction = self.take().value.lower() if self.now.is_word("asc", "desc") else None
+                q.order.append((name, direction))
                 if not self.symbol(","):
                     break
         if self.now.kind != "end":

@@ -139,3 +139,7 @@ def load(store) -> None:
                          started=at + hour, seconds=900 * (1 + i % 5), created=at + 2 * hour, updated=at + 2 * hour)
     for i, summary in enumerate(("Gehaltsrunde 2026", "Neue Kollegin in Halle 3")):
         issue(HR, TASK, summary, BASE + i * hour)
+    # Issues created at the same time can get ids and keys in opposite order, as observed.
+    a, b = (store.one("SELECT id FROM issue WHERE key = ?", [k])["id"] for k in ("SUP-20", "SUP-21"))
+    for id_, number in ((a, 21), (b, 20)):
+        store.con.execute("UPDATE issue SET key = ?, num = ? WHERE id = ?", [f"SUP-{number}", number, id_])

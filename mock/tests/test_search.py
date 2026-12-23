@@ -120,9 +120,10 @@ def test_rights_hide_a_project_and_an_issue(client, agent, search):
 SILENT = [  # observed: 200 and no issue, although the query says something that Jira knows to be wrong
     ("nonsense = 1", "Field 'nonsense' does not exist or you do not have permission to view it."),
     ('summary = "x"', "The operator '=' is not supported by the 'summary' field."),
-    ('created >= "2026-02-30"', "Date value '2026-02-30' for field 'created' is invalid. Valid formats include: "
+    ('created >= "2026-13-01"', "Date value '2026-13-01' for field 'created' is invalid. Valid formats include: "
                                 "'yyyy/MM/dd HH:mm', 'yyyy-MM-dd HH:mm', 'yyyy/MM/dd', 'yyyy-MM-dd', or a period format e.g. '-5d', '4w 2d'."),
-    ('created >= "2026-01-05 10:30:45"', None),
+    ('created >= "2026-11-53"', None),
+    ('created >= "2026-01-05T10:30"', None),
     ("id >= 1", "Issue does not exist or you do not have permission to see it."),
     ('cf[10016] = "x"', "Value 'x' for the 'cf[10016]' field is not a valid number."),
 ]
@@ -146,17 +147,31 @@ def test_jql_parse_reports_what_the_search_hides(client):
     assert [q["query"] for q in results] == queries
     for (_, message), q in zip(SILENT, results):
         assert len(q["errors"]) == 1 and (message is None or q["errors"] == [message])
-    assert results[6]["errors"] == ["The value 'Nope' does not exist for the field 'status'."]
-    assert results[7]["errors"] == ["Issue does not exist or you do not have permission to see it."]
-    assert "errors" not in results[8] and "structure" in results[8]
-    assert "structure" not in results[9]
+    assert results[7]["errors"] == ["The value 'Nope' does not exist for the field 'status'."]
+    assert results[8]["errors"] == ["Issue does not exist or you do not have permission to see it."]
+    assert "errors" not in results[9] and "structure" in results[9]
+    assert "structure" not in results[10]
+
+
+@pytest.mark.assumption("J-33")
+def test_some_wrong_times_are_read_leniently(client):
+    """The search ignores seconds and lets day 29 to 31 run into the next month; the parser and strict mode refuse both."""
+    def ids(condition):
+        return post(client, f"project = SUP AND created {condition}", headers=LOOSE).json()["issues"]
+    for wrong, right in (("2026-01-05 13:50:59", "2026-01-05 13:50"), ("2026-02-30", "2026-03-02")):
+        for operator in (">=", "<"):
+            assert ids(f'{operator} "{wrong}"') == ids(f'{operator} "{right}"')
+        assert ids(f'>= "{wrong}"') or ids(f'< "{wrong}"')
+        assert post(client, f'project = SUP AND created >= "{wrong}"').status_code == 400
+        (parsed,) = client.post(f"{API}/jql/parse", json={"queries": [f'created >= "{wrong}"']}).json()["queries"]
+        assert len(parsed["errors"]) == 1
 
 
 @pytest.mark.assumption("J-7")
 def test_a_wrong_part_of_an_or(client):
     def count(jql):
         return len(post(client, f"project = SUP AND ({jql} OR issuetype IS NOT EMPTY)", headers=LOOSE).json()["issues"])
-    assert count('status = "Nope"') == count("nonsense = 1") == count("id >= 1") == count('created >= "2026-02-30"') == 40
+    assert count('status = "Nope"') == count("nonsense = 1") == count("id >= 1") == count('created >= "2026-13-01"') == 40
     assert count('cf[10016] = "x"') == 0  # observed: a malformed number empties the whole result
 
 

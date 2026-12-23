@@ -1,4 +1,4 @@
-"""J-1 .. J-7, J-11 .. J-13, J-17, J-20, J-28: how the search answers."""
+"""J-1 .. J-7, J-11 .. J-13, J-17, J-20, J-28, J-32, J-33: how the search answers."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
-from jira_site import API, seconds_until
+from jira_site import API, STABLE, settle
 
 
 @pytest.mark.assumption("J-1")
@@ -39,7 +39,7 @@ def test_tokens(site, run, issues):
     jql = run + " ORDER BY id"
     token = site.page(jql, maxResults=40).json()["nextPageToken"]
     pages = [[i["id"] for i in site.page(jql, maxResults=40, nextPageToken=token).json()["issues"]] for _ in range(2)]
-    assert pages[0] == pages[1] == sorted(issues, key=int)[40:80]
+    assert pages[0] == pages[1] == sorted(issues, key=lambda i: number(issues[i]))[40:80]
     for other, bad in ((run, token), (jql, "made-up")):
         r = site.page(other, nextPageToken=bad)
         assert (r.status_code, r.json()["errorMessages"]) == (400, ["The provided next page token is invalid or expired."])
@@ -51,7 +51,7 @@ def test_paging_while_an_issue_is_created(site, run, issues, writable):
     orders = {order: site.page(f"{run} ORDER BY {order}", maxResults=60).json() for order in ("id", "created DESC")}
     new = writable.create("created between two pages")
     try:
-        seconds_until(lambda: site.ids(f'key = "{new["key"]}"'))
+        settle(lambda: site.ids(f'key = "{new["key"]}"'), 0)
         for order, page in orders.items():
             seen, token = [i["id"] for i in page["issues"]], page["nextPageToken"]
             while token:
@@ -61,40 +61,97 @@ def test_paging_while_an_issue_is_created(site, run, issues, writable):
             assert len(seen) == len(set(seen)) and set(issues) <= set(seen), order
     finally:
         assert writable.delete(new["id"]) == 204
-    seconds_until(lambda: new["id"] not in site.ids(run))  # the other tests count this run's issues
+    settle(lambda: new["id"] not in site.ids(run), 0 if site.is_mock else STABLE)  # the other tests count this run's issues
+
+
+def number(issue: dict) -> int:
+    return int(issue["key"].rpartition("-")[2])
 
 
 @pytest.mark.assumption("J-4")
-def test_id_ranges(site, run, issues, finds, observe):
-    ids = sorted(issues, key=int)
-    a, b = ids[30], ids[70]
-    parts = [finds(f"id < {a}"), finds(f"id >= {a} AND id < {b}"), finds(f"id >= {b}")]
-    assert [len(p) for p in parts] == [30, 40, len(ids) - 70] and set().union(*parts) == set(ids)
-    assert site.ids(run + " ORDER BY id") == ids
+def test_id_ranges_follow_the_number_in_the_key(site, run, issues, finds, observe):
+    """Bulk creates at the same time can give ids and keys opposite orders; the key decides, also for `id`."""
+    keys = sorted(issues, key=lambda i: number(issues[i]))
+    observe("env.neighbours_with_ids_and_keys_in_opposite_order", sum(int(x) > int(y) for x, y in zip(keys, keys[1:])))
+    for order in ("id", "key"):
+        assert site.ids(f"{run} ORDER BY {order}") == keys, order
+    assert site.ids(run) == keys[::-1]
+    bounds = [keys[30], keys[70]] + [x for x, y in zip(keys, keys[1:]) if int(x) > int(y)][:3]
+    for bound in bounds:
+        at = keys.index(bound)
+        assert finds(f"id < {bound}") == set(keys[:at])
+        assert finds(f"id >= {bound}") == finds(f'key >= "{issues[bound]["key"]}"') == set(keys[at:])
     observe("id.bound_must_exist", finds("id >= 1") == set())
-    observe("id.quoted_bound", len(finds(f'id >= "{a}"')) == len(ids) - 30)
+    observe("id.quoted_bound", finds(f'id >= "{keys[30]}"') == set(keys[30:]))
+
+
+@pytest.mark.assumption("J-32")
+def test_times_sort_newest_first_unless_asc_is_written(site, run, issues):
+    def created(order):
+        return [issues[i]["created"] for i in site.ids(f"{run} ORDER BY {order}")]
+    up = sorted(f["created"] for f in issues.values())
+    assert created("created ASC") == up
+    assert created("created") == created("created DESC") == up[::-1]
 
 
 @pytest.mark.assumption("J-5")
 def test_created_ranges(site, issues, finds):
     """Whole minutes in the user's zone split the issues completely and without overlap; the seconds decide on which side."""
-    zone = ZoneInfo(site.time_zone)
     for field in ("created", "updated"):
         times = {i: dt.datetime.fromisoformat(f[field]) for i, f in issues.items()}
-        middle = sorted(times.values())[len(times) // 2].astimezone(zone).replace(second=0, microsecond=0)
+        middle = minute_of(site, sorted(times.values())[len(times) // 2])
         for minutes in (0, 1):
             bound = middle + dt.timedelta(minutes=minutes)
-            literal = bound.strftime("%Y-%m-%d %H:%M")
             after = {i for i, t in times.items() if t >= bound}
-            assert finds(f'{field} >= "{literal}"') == after
-            assert finds(f'{field} < "{literal}"') == set(issues) - after
-            assert finds(f'{field} <= "{literal}"') == {i for i, t in times.items() if t <= bound}
+            assert finds(f'{field} >= "{bound:{MINUTE}}"') == after
+            assert finds(f'{field} < "{bound:{MINUTE}}"') == set(issues) - after
+            assert finds(f'{field} <= "{bound:{MINUTE}}"') == {i for i, t in times.items() if t <= bound}
     assert finds('created >= "0001-01-01"') == set(issues)
     assert finds('created >= "9999-12-31 23:59"') == set()
 
 
-WRONG = ["nonsense = 1", 'summary = "x"', 'created >= "2026-02-30"', 'created >= "2026-01-05 10:30:45"', "id >= 1",
-         'status = "Nope"', 'project = "NOPE9"', "id = 99999999", 'cf[10016] = "x"']
+MINUTE = "%Y-%m-%d %H:%M"
+
+
+def minute_of(site, time: dt.datetime) -> dt.datetime:
+    return time.astimezone(ZoneInfo(site.time_zone)).replace(second=0, microsecond=0)
+
+
+@pytest.mark.assumption("J-5")
+def test_a_scan_split_by_minutes_and_a_full_minute_split_by_id(site, issues, finds, observe):
+    minutes: dict[dt.datetime, set[str]] = {}
+    for i, f in issues.items():
+        minutes.setdefault(minute_of(site, dt.datetime.fromisoformat(f["created"])), set()).add(i)
+
+    def window(start):
+        return f'created >= "{start:{MINUTE}}" AND created < "{start + dt.timedelta(minutes=1):{MINUTE}}"'
+    parts = {m: finds(window(m)) for m in minutes}
+    assert parts == minutes
+    assert sum(map(len, parts.values())) == len(issues)
+    fullest = max(minutes, key=lambda m: len(minutes[m]))
+    observe("env.issues_in_the_fullest_minute", len(minutes[fullest]))
+    keys = sorted(minutes[fullest], key=lambda i: number(issues[i]))
+    half = len(keys) // 2
+    assert finds(f"{window(fullest)} AND id < {keys[half]}") == set(keys[:half])
+    assert finds(f"{window(fullest)} AND id >= {keys[half]}") == set(keys[half:])
+
+
+@pytest.mark.assumption("J-33")
+def test_some_wrong_times_are_read_leniently(site, issues, finds, observe):
+    """Seconds are ignored, not used; the parser refuses them, and a day that the month does not have."""
+    some = sorted(dt.datetime.fromisoformat(f["created"]) for f in issues.values())[len(issues) // 2]
+    minute = minute_of(site, some)
+    for operator in (">=", "<"):
+        assert finds(f'created {operator} "{minute:{MINUTE}}:59"') == finds(f'created {operator} "{minute:{MINUTE}}"')
+    assert finds('created < "2026-02-30"') == set()
+    observe("time.day_30_of_february_is_accepted", finds('created >= "2026-02-30"') == set(issues))
+    queries = [f'created >= "{minute:{MINUTE}}:59"', 'created >= "2026-02-30"']
+    parsed = site.post(f"{API}/jql/parse", {"queries": queries}, validation="strict").json()["queries"]
+    assert [len(p["errors"]) for p in parsed] == [1, 1]
+
+
+WRONG = ["nonsense = 1", 'summary = "x"', 'created >= "2026-13-01"', 'created < "2026-13-01"', 'created >= "2026-01-05T10:30"',
+         "id >= 1", 'status = "Nope"', 'project = "NOPE9"', "id = 99999999", 'cf[10016] = "x"']
 
 
 @pytest.mark.assumption("J-6")

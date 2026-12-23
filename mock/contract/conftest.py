@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from jira_site import API, MAX_REQUESTS, REDACT, CannotCleanUp, Site, credentials
+from jira_site import API, MAX_REQUESTS, REDACT, STABLE, CannotCleanUp, Site, credentials, settle
 
 OBSERVED = Path(__file__).parent / "observed"
 STORY_POINTS = "customfield_10016"  # exists on every new site with Jira Software, and in the mock
@@ -78,6 +78,7 @@ def site(target):
     REDACT.hide(me.json()["accountId"], "<account>")
     REDACT.hide(me.json()["displayName"], "<name>")
     s.time_zone = me.json()["timeZone"]
+    s.is_mock = target == "mock"
     yield s
 
 
@@ -121,6 +122,13 @@ def issues(writable):
     names = ["summary", "labels", "duedate", "status", "issuetype", "priority", "resolution", "assignee", "created", "updated",
              "description", "parent", STORY_POINTS]
     deadline = time.monotonic() + 60
+
+    def filters_agree() -> bool:
+        """The filters may lag behind the values that a search returns."""
+        run = s_run(s)
+        return (len(s.ids(run)) == len(made) and s.ids(f'{run} AND status = "In Progress"') == [made[4]]
+                and s.ids(f"{run} AND resolution IS NOT EMPTY") == [made[3]])
+    settle(filters_agree, 1.0 if s.is_mock else STABLE)
     while True:
         found, token = {}, None
         while True:

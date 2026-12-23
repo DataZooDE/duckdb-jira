@@ -10,7 +10,7 @@ from conftest import API
 @pytest.fixture
 def issues(client):
     r = client.post(f"{API}/search/jql", json={"jql": "project IS NOT EMPTY", "maxResults": 100, "fields": ["*all"]})
-    return {i["key"]: i["fields"] | {"id": i["id"]} for i in r.json()["issues"]}
+    return {i["key"]: i["fields"] | {"id": i["id"], "key": i["key"]} for i in r.json()["issues"]}
 
 
 @pytest.fixture
@@ -120,13 +120,31 @@ def test_times_are_wall_clock_minutes_of_the_user(matches, issues, search, agent
 
 
 @pytest.mark.assumption("J-4")
-def test_ids_compare_as_numbers_if_the_bound_exists(matches, issues):
-    low, high = issues["DEV-10"]["id"], issues["SUP-10"]["id"]
-    matches(f"id >= {low} AND id < {high}", lambda f: int(low) <= int(f["id"]) < int(high))
-    matches(f'issuekey IN ({low}, "sup-10", 99999999)', lambda f: f["id"] in (low, high))
-    matches(f"id = {low} OR key = SUP-10", lambda f: f["id"] in (low, high))
-    epic = issues["DEV-1"]["id"]
-    matches("parent = DEV-1", lambda f: f.get("parent", {}).get("id") == epic)
+def test_id_ranges_follow_the_number_in_the_key(matches, issues, search):
+    """Two issues created at the same time can have ids and keys in opposite order; SUP-20 and SUP-21 do."""
+    assert int(issues["SUP-20"]["id"]) > int(issues["SUP-21"]["id"])
+
+    def sup(test):
+        return lambda f: f["project"]["key"] == "SUP" and test(int(f["key"][4:]))
+    low, high = issues["SUP-10"]["id"], issues["SUP-21"]["id"]
+    matches(f"project = SUP AND id >= {low} AND id < {high}", sup(lambda n: 10 <= n < 21))
+    matches(f"project = SUP AND id >= {high}", sup(lambda n: n >= 21))
+    matches('project = SUP AND key < "SUP-21"', sup(lambda n: n < 21))
+    keys = search("project = SUP ORDER BY id")
+    assert keys == search("project = SUP ORDER BY key") == sorted(keys, key=lambda k: int(k[4:]))
+    assert search("project = SUP") == keys[::-1]
+    matches(f'issuekey IN ({low}, "sup-20", 99999999)', lambda f: f["key"] in ("SUP-10", "SUP-20"))
+    matches(f"id = {low} OR key = SUP-20", lambda f: f["key"] in ("SUP-10", "SUP-20"))
+    matches("parent = DEV-1", lambda f: f.get("parent", {}).get("id") == issues["DEV-1"]["id"])
+
+
+@pytest.mark.assumption("J-32")
+def test_times_sort_newest_first_unless_asc_is_written(search, issues):
+    def created(jql):
+        return [issues[k]["created"] for k in search(f"project = SUP {jql}")]
+    down = sorted(created(""), reverse=True)
+    assert created("ORDER BY created") == created("ORDER BY created DESC") == down
+    assert created("ORDER BY created ASC") == down[::-1]
 
 
 @pytest.mark.assumption("J-10")
@@ -137,6 +155,7 @@ def test_the_text_search_is_fuzzy(matches):
     matches('summary ~ "PUMPS"', has("pump"))
     matches('summary ~ "pump restarts"', has("pump", "restarts"))
     matches('summary ~ "\\"seal leaks\\""', has("seal leaks"))
+    matches('summary ~ "\\"seals leak\\""', lambda f: False, some=False)  # a phrase finds no other forms of its words
     matches('summary ~ "dicht*"', has("dichtung"))
     matches('summary ~ "ump"', lambda f: False, some=False)  # words, not substrings
     matches('summary !~ "pump"', lambda f: not has("pump")(f))
@@ -152,5 +171,3 @@ def test_precedence_and_order(matches, search, issues):
     assert [issues[k]["created"] for k in keys] == sorted((issues[k]["created"] for k in keys), reverse=True)
     numbers = [int(k[4:]) for k in search("project = DEV ORDER BY key")]
     assert numbers == sorted(numbers)
-    ids = [int(issues[k]["id"]) for k in search("project = DEV")]
-    assert ids == sorted(ids, reverse=True)  # observed: the newest first without ORDER BY

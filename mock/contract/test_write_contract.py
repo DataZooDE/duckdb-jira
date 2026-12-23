@@ -1,10 +1,10 @@
-"""J-14, J-15, J-18, J-19, J-21 .. J-25, J-31: writes, how soon they are seen, and records read by id."""
+"""J-14, J-15, J-18, J-19, J-21 .. J-25, J-31, J-34: writes, how soon they are seen, and records read by id."""
 
 from __future__ import annotations
 
 import pytest
 
-from jira_site import API, LABEL, seconds_until
+from jira_site import API, LABEL, STABLE, settle
 
 
 @pytest.mark.assumption("J-18")
@@ -33,15 +33,38 @@ def test_reconciled_issues_are_seen_at_once(writable, observe):
     new = s.create("fresh")
     number, find = int(new["id"]), f'labels = "{s.run_label}" AND id = {new["id"]}'
     assert s.ids(find, reconcileIssues=[number]) == [new["id"]]
-    observe("env.seconds_until_created_is_found", seconds_until(lambda: s.ids(find)))
     s.edit(new["id"], labels=[LABEL, s.run_label, "changed"])
     changed = f'{find} AND labels = "changed"'
     assert s.ids(changed, reconcileIssues=[number]) == [new["id"]]
-    observe("env.seconds_until_edit_is_found", seconds_until(lambda: s.ids(changed)))
+    settle(lambda: s.ids(changed), 0)
     assert s.delete(new["id"]) == 204
     by_label = f'labels = "{s.run_label}" AND labels = "changed"'
-    assert s.ids(by_label, reconcileIssues=[number]) == []
-    observe("env.seconds_until_deleted_is_gone", seconds_until(lambda: not s.ids(by_label)))
+    observe("delete.gone_at_once_if_reconciled", s.ids(by_label, reconcileIssues=[number]) == [])
+    settle(lambda: not s.ids(by_label), 0 if s.is_mock else STABLE)
+
+
+@pytest.mark.assumption("J-34")
+def test_filters_lag_behind_the_values_that_a_search_returns(writable, observe):
+    """After each edit: does the first search return the new value, and does a filter find it? Only recorded."""
+    s = writable
+    stable = 0 if s.is_mock else STABLE
+    new = s.create("lag")
+    find = f'labels = "{s.run_label}" AND id = {new["id"]}'
+    lag = {"created": settle(lambda: s.ids(find), stable)}
+    values = filters = 0
+    for n in range(5):
+        s.edit(new["id"], labels=[LABEL, s.run_label, f"round-{n}"])
+        issues = s.page(find, fields=["labels"]).json()["issues"]
+        values += bool(issues) and f"round-{n}" in issues[0]["fields"]["labels"]
+        filters += s.ids(f'{find} AND labels = "round-{n}"') == [new["id"]]
+        lag["edited"] = settle(lambda n=n: s.ids(f'{find} AND labels = "round-{n}"'), 0)
+    observe("env.first_search_after_5_edits_returns_the_new_value", values)
+    observe("env.first_search_after_5_edits_filters_by_the_new_value", filters)
+    assert s.delete(new["id"]) == 204
+    lag["deleted"] = settle(lambda: not s.ids(find.partition(" AND ")[0] + ' AND labels = "round-4"'), stable)
+    for what, (seconds, relapses) in lag.items():
+        observe(f"env.seconds_until_{what}_is_seen", seconds)
+        observe(f"env.relapses_after_{what}", relapses)
 
 
 @pytest.mark.assumption("J-21")
@@ -73,7 +96,7 @@ def test_transition_and_changelog(writable, observe):
     assert (fields["status"]["name"], fields["resolution"]["name"]) == ("Done", "Done") and fields["resolutiondate"]
     assert s.post(f"{url}/transitions", {"transition": {"id": "999"}}).status_code == 400
     log = s.get(f"{url}/changelog").json()
-    assert log["isLast"] and [[i["field"] for i in h["items"]] for h in log["values"]] == [["summary"], ["status", "resolution"]]
+    assert log["isLast"] and [{i["field"] for i in h["items"]} for h in log["values"]] == [{"summary"}, {"status", "resolution"}]
     assert isinstance(log["values"][0]["created"], str) and log["values"][0]["items"][0]["from"] is None
     (bulk,) = s.post(f"{API}/changelog/bulkfetch", {"issueIdsOrKeys": [new["id"]]}).json()["issueChangeLogs"]
     histories = bulk["changeHistories"]
@@ -91,10 +114,25 @@ def test_bulk_fetch(writable, issues, observe):
     r = writable.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": [ids[2], gone["id"], ids[0]], "fields": ["summary"]})
     assert [i["id"] for i in r.json()["issues"]] == [ids[0], ids[2]]
     observe("bulkfetch.missing_issue_is_an_error", len(r.json()["issueErrors"]) > 0)
-    r = writable.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": ids[:101], "fields": ["*all"]})
-    assert r.status_code == 400
-    r = writable.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": ids[:101], "fields": ["summary"]})
-    assert len(r.json()["issues"]) == 101
+
+
+@pytest.mark.assumption("J-24")
+def test_bulk_fetch_limits(writable, issues):
+    """100 issues, or 1000 if only simple fields are named. Repeated ids count, so that few issues are enough here."""
+    def fetch(n, **body):
+        return writable.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": (list(issues) * 10)[:n], **body})
+    for fields in (["summary"], ["description"]):
+        assert len(fetch(101, fields=fields).json()["issues"]) == 101
+    assert len(fetch(1000, fields=["summary"]).json()["issues"]) == len(issues)
+    assert len(fetch(100, fields=["*all"]).json()["issues"]) == 100
+    too_many = [(101, {}), (101, {"fields": ["*all"]}), (101, {"fields": ["*navigable"]}), (101, {"fields": ["-summary"]}),
+                (101, {"fields": ["comment"]}), (101, {"fields": ["summary"], "expand": ["changelog"]}),
+                (1001, {"fields": ["summary"]})]
+    for n, body in too_many:
+        r = fetch(n, **body)
+        limit = "1,000" if n > 1000 else "100"
+        assert (r.status_code, r.json()) == (400, [
+            f"You are requesting to load too many issues. You may only load a maximum of {limit} issues by ID or key at a time."])
 
 
 @pytest.mark.assumption("J-25")
@@ -107,7 +145,8 @@ def test_a_field_that_cannot_be_set_hides_other_errors(writable, issues):
 
 @pytest.mark.assumption("J-14")
 @pytest.mark.assumption("J-31")
-def test_fields(site, issues):
+def test_fields(site, issues, observe):
+    observe("env.team_managed_project", bool(site.get(f"{API}/project/{site.project}").json().get("simplified")))
     fields = {f["id"]: f for f in site.get(f"{API}/field").json()}
     assert "schema" not in fields["parent"] and "schema" not in fields["issuekey"]
     types = {i: fields[i]["schema"]["type"] for i in ("summary", "description", "duedate", "created", "assignee", "status", "labels")}

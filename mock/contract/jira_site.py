@@ -149,11 +149,26 @@ class CannotCleanUp(Exception):
     pass
 
 
-def seconds_until(condition) -> float:
-    """Polls gently: a real site is on the other end."""
+STABLE = 5.0  # seconds
+
+
+def settle(condition, stable: float = STABLE) -> tuple[float, int]:
+    """Waits until the condition holds for a while: observed, a search can show an older state again after a newer one.
+
+    Returns the seconds until it held for the first time, and how often it stopped to hold.
+    """
     start = time.monotonic()
-    while not condition():
-        if time.monotonic() - start > 60:
-            raise AssertionError("not visible after a minute")
+    first = since = None
+    relapses = 0
+    while True:
+        holds, at = condition(), time.monotonic()
+        if holds:
+            since = since or at
+            first = first or at
+            if at - since >= stable:
+                return round(first - start, 1), relapses
+        elif since:
+            relapses, since = relapses + 1, None
+        if at - start > 90:
+            raise AssertionError("not visible, or not stable, after 90 seconds")
         time.sleep(0.2)
-    return round(time.monotonic() - start, 1)
