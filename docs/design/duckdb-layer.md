@@ -187,9 +187,9 @@ finds every row, it is not sent.
 | `key` or `id` with `=`, `IN` | no search: `bulkfetch` of these issues, which does not lag | |
 | `project.key`, `project.id` with `=`, `IN` | `project IN (ids)`; keys the user cannot see are left out; if none is left, the scan is empty without a request | |
 | `.name` or `.id` of status, type, priority, resolution; `=`, `IN` | `status IN (ids)`: every id that shows this name | |
-| `status.category` with `=`, `IN`, `<>`, `NOT IN` | `statusCategory IN (ids)`; negated: the other ids, always with 1, "no category" | M-3 |
+| `status.category` with `=`, `IN`, `<>`, `NOT IN` | `statusCategory IN (ids)`; negated: the other ids, always with 1, "no category" | measured (M-3) |
 | `.name` of a select list, `parent.key`, `parent.id`; `=`, `IN` | `clause = "x"`, `IN (...)`, if `/jql/parse` has no complaint | |
-| user `.id` with `=`, `IN` | `assignee = "<account id>"`; `IN` as an `OR`, if `/jql/parse` has no complaint | M-23 |
+| user `.id` with `=`, `IN` | `assignee = "<account id>"`; `IN` as an `OR`. `/jql/parse` says nothing about an unknown account id; in an `OR` it finds nothing and harms nothing | measured (M-23) |
 | user `.name` with `=`, `IN` | all account ids that show this name | M-22 |
 | `'x' IN labels`, `'x' IN components.name` (versions, multi-select) | `labels = "x"` | |
 | `'12' IN sprint.id` | `sprint = 12` | M-16 |
@@ -198,7 +198,7 @@ finds every row, it is not sent.
 | dates, the same | widened by a day | |
 | numbers, the same and `IN` | widened to whole numbers | |
 | `IS NOT NULL` on single values | `IS NOT EMPTY` | |
-| `resolution IS NULL` | `IS EMPTY` | M-4 |
+| `resolution IS NULL` | `IS EMPTY` | measured (M-4) |
 | `AND`; `OR` if every part can be sent | the same | |
 | other `<>`, `NOT IN`, `IS NULL`; text and `LIKE`; names of projects and sprints; ranges of `id` or `key`; functions | not sent | |
 
@@ -219,20 +219,21 @@ finds every row, it is not sent.
 - **What a pushed filter can miss:** an issue changed seconds ago (minutes after bulk changes, *doc*). `SET jira_pushdown = false` avoids it
   for changed issues; a new issue can still be missing for a moment. This is said in the README. After its own writes the extension corrects it (§8).
 - **An empty page is not believed.** `X-Seraph-LoginReason` on any answer is an error. A scan that got an empty page asks `/myself` once more at its end, after the last such
-  page, before it reports its last rows (M-12 may make it free).
+  page, before it reports its last rows. Measured (M-12): every answer to a login names the user in `X-AACCOUNTID`, also an empty one, and an answer to a wrong
+  login does not. So an empty page that names the user of `/myself` is proven, and the extra request is only made if the header is missing.
 - **Warnings.** Jira can cut a search short and say so only in `warnings` *(doc, experimental)*. Any warning on a page is an error with Jira's text, in scans, `jira_query` and
   `jira_sync`: a shortened result must not look complete.
 - **Order:** the extension's own searches end in `ORDER BY created ASC, key ASC`. `created` never changes, so neither an edit nor a move to another
-  project shifts an issue while the scan runs (M-11). *Rejected:* `ORDER BY key`: a moved issue gets a new key and can jump to a part that was
+  project shifts an issue while the scan runs. Measured (M-11, without moves): paging goes on behind the last issue it brought; edits, deletes and creates between two pages neither skip nor repeat another issue. *Rejected:* `ORDER BY key`: a moved issue gets a new key and can jump to a part that was
   listed already. DuckDB sorts.
 - **`LIMIT n`** is a hint, as DuckDB checks the rows again: up to 100 rows are read by plain search and the scan stops when DuckDB does.
 - **Top-N is not sent.** The filter is not exact, and an issue changed just now stands at its old place in Jira's order of `updated`.
   `jira_query('j', 'project = SUP ORDER BY updated DESC') LIMIT 10` does it in one request. *Proposed, not decided:* the one form that is
   certain, `ORDER BY created [DESC] LIMIT n` without a `WHERE`. `created` never changes, so its order cannot be old. The scan lists in that order and stops
-  after `n` rows plus those within a minute of the last one (ties, and Jira may order more coarsely than it shows, M-24). A missing newest issue is
+  after `n` rows plus those within a minute of the last one (ties; the order was exact to the millisecond on 215 issues, M-24). A missing newest issue is
   missing in a full scan too. With a `WHERE` it is not certain, since only DuckDB knows which rows pass. It would come with slice 8.
 - **`count(*)`** counts listed ids without reading issues; with a filter or remembered ids it reads what it must check.
-  `jira_approximate_count` is never used for it. An issue deleted or moved out of `PROJECTS` just now can be counted for a few seconds.
+  `jira_approximate_count` is never used for it. An issue deleted or moved out of `PROJECTS` just now can still be counted: mostly for seconds, once for more than 2 minutes after a burst of deletes (J-34). The README says so.
 - **`jira_query`** sends the user's text after a strict `/jql/parse`: every problem is an error, unknown values included. `WHERE` and `PROJECTS`
   are added as `(user's JQL) AND ...`. A text with only `ORDER BY`, or none, means all issues: `BuildJql` puts `project IS NOT EMPTY` there (J-28, J-29).
 - **`EXPLAIN`** shows the JQL, the fields and how the issues are read. If no filter could be sent it says so: `none (reads every issue you can see)`, or
@@ -245,7 +246,7 @@ What reads everything, and what to write instead, is a table in the README, one 
 | `ORDER BY updated DESC LIMIT 10` | `jira_query('j', 'ORDER BY updated DESC') LIMIT 10` |
 | `assignee.name = 'Mara Lindqvist'` (until M-22) | `assignee.id = '<id>'`; the ids are in `users` |
 | `'active' IN sprint.state` (until M-16) | `jira_query('j', 'sprint in openSprints()')` |
-| `changelog WHERE created >= ...` (until M-9) | choose the issues by `updated`, then `issue_id IN getvariable('ids')` |
+| `changelog WHERE created >= ...` | choose the issues by `updated`, then `issue_id IN getvariable('ids')` |
 | `changelog WHERE field = 'Status'` | `field_id = 'status'` |
 | `comments` joined with filtered `issues` | the same variable of ids |
 
@@ -273,8 +274,8 @@ C is a `RangeListing`: `Accept` cuts each page of ids into blocks, and each bloc
 - **No row twice:** an id that is listed again is skipped. A block of *ids* must bring only ids that were asked for, each once; anything else is an error. *Keys* are different:
   Jira ignores case and follows moved issues, so `OLD-1` brings `NEW-7`. There duplicates are dropped by id and DuckDB's filter decides. A text that is no key or id is not sent; it matches nothing.
 - **No row lost:** `TokenPageCursor` stops with an error on a repeated token, a repeated page, and a page that names no next token without saying `isLast: true`.
-- **Small results** need two requests. If a token can go on with other `fields` (M-1), the first page brings 100 whole issues and
-  the listing continues from its token: one request for up to 100 issues. It comes with the performance slice.
+- **Small results** need two requests. A token can go on with other `fields` (M-1, measured), so the first page can bring 100 whole issues and
+  the listing continue from its token: one request for up to 100 issues. It comes with the performance slice.
 - **Memory:** pages count in `PagedScan`. In addition the listing keeps a compressed bitmap of the ids it has seen: about 8 KB per 65,000
   neighbouring ids. The number of rows does not otherwise matter.
 - **Not a snapshot:** an issue is read later than it is listed. The filter is checked on the values read, so an answer never shows a
@@ -288,14 +289,15 @@ No endpoint lists the comments of a site, so a child scan first lists issues as 
 
 | Table | Per block | Then |
 |---|---|---|
-| `comments`, `worklogs` | `bulkfetch` of 100 issues with the fields `project` and `comment` or `worklog` | `/issue/<id>/comment` or `/worklog` only where `total` says that some are missing (more than 20 worklogs; M-8) |
+| `comments`, `worklogs` | `bulkfetch` of 100 issues with the fields `project` and `comment` or `worklog` | `/issue/<id>/comment` or `/worklog` only where `total` is more than came. Measured (M-8): an issue brings its **newest 20 comments** and its **oldest 20 worklogs**; the pages of `/comment` hold 100, of `/worklog` 5000 |
 | `changelog` | `changelog/bulkfetch` of 1000 issues, page tokens; `field_id` with `=`, `IN` up to 10 is sent as `fieldIds` | – |
 
 - Filters on `issue_id`, `issue_key` and `project_key` choose the issues. The bulk changelog names only the issue's id, so its key and project come from the
-  listing. `created >= t`, `updated >= t` become `updated >= t` of the issue, if a comment, a worklog and a change always move it (M-9, before slice 4);
-  until then they are not sent.
+  listing. For comments and worklogs `created >= t` becomes `updated >= t` of the issue: a new one moves it (M-9, measured). Not sent: their `updated >= t`, as
+  nobody has measured what editing one does; and everything on times of the changelog, as a link writes into the history of both issues and may move only one.
 - The rules of §5 for `issueErrors`, missing ids and `PROJECTS` hold here too.
 - A join is not sent. The recipe is as in ServiceNow: `SET VARIABLE ids = (SELECT list(id) ...)`, `WHERE issue_id IN getvariable('ids')`.
+- The bulk changelog counts changes, not issues: one issue can be split over pages, and the issues of a page come in no fixed order (M-19). Rows are matched by `issueId` alone.
 - The two shapes of the changelog (J-22) have two readers. Only the bulk one is used on Cloud.
 - **Time in status** needs more than the changelog: creating an issue is no change, and the present status has no end. The README and `flow_analyst` have the
   whole recipe.
