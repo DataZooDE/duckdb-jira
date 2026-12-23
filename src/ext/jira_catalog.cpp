@@ -688,10 +688,7 @@ string SuggestAttach(const Attached &present, const string &name, Access access)
 idx_t RefreshCatalog(ClientContext &context, const string &name) {
 	auto &catalog = GetJiraCatalog(context, name);
 	const auto attached = Present(context, catalog.Options());
-	try {
-		attached.site->Names().Clear();
-	} catch (const NotImplementedException &) { // until package 2C there are no lists of names to forget
-	}
+	attached.site->Names().Clear();
 	const auto metadata = MetadataOf(context, *attached.site, attached.options.rich_text, true);
 	catalog.Main().Issues(metadata);
 	return metadata->columns.size();
