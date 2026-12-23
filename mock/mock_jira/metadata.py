@@ -12,10 +12,10 @@ API = "/rest/api/3"
 AGILE = "/rest/agile/1.0"
 
 
-def page(values: list[Any], default: int = 50) -> dict[str, Any]:
+def page(values: list[Any], default: int = 50, most: int = 100) -> dict[str, Any]:
     """The startAt/maxResults pages of every endpoint but the search."""
     start = max(0, request.args.get("startAt", 0, int))
-    size = min(max(1, request.args.get("maxResults", default, int)), 100)
+    size = min(max(1, request.args.get("maxResults", default, int)), most)
     return {"maxResults": size, "startAt": start, "total": len(values), "isLast": start + size >= len(values),
             "values": values[start:start + size]}
 
@@ -90,6 +90,10 @@ def register(app: Flask, site) -> None:
         if not site.control.browse_users:
             raise ApiError(403, "Mock: you may not browse users and groups.")
         people = [g.render.person(p["account_id"]) for p in store.rows("SELECT account_id FROM person ORDER BY account_id")]
+        if request.args.get("startAt", 0, int) < 0:
+            raise ApiError(400, "Mock: startAt must not be negative.")
+        if request.args.get("maxResults", 1, int) == 0:  # observed: the default size
+            return jsonify(people[request.args.get("startAt", 0, int):][:50])
         return jsonify(page(people)["values"])
 
     @app.get(f"{AGILE}/board")

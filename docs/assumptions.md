@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-34: what has been checked
+# API assumptions J-1 … J-50: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -8,6 +8,9 @@ Two projects of one Jira Cloud site (English user, time zone Europe/Berlin) were
 
 - **Tested (team)**: the contract suite passes on a team-managed project (2026-12-23). Its issue types are Epic, Story,
   Task, Bug, Feature and Subtask.
+- **Measured (team)**: the measurements of §13 of `design/duckdb-layer.md` (2026-12-23), through the guarded proxy, on 276
+  issues of the run's own in the same project; all deleted afterwards. The contract tests of `test_measured_contract.py`
+  passed there through the proxy.
 - **Probed (company)**: seen by hand in a company-managed Scrum project (2026-12-22), which is gone. The suite never passed
   there: nobody could delete issues in it.
 - **Not checked**: from Atlassian's OpenAPI document, or assumed.
@@ -28,6 +31,8 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | `issue/bulkfetch` answers 400 with a bare JSON list of messages. | The error reader knows both shapes. |
 | Seconds in a time are ignored and 30 February is accepted, though `/jql/parse` calls both errors. | Times are written in whole minutes. |
 | Any field besides `id` limits a page to 100 issues. | Page size and progress must come from the answer, not from the request. |
+| `issue/bulkfetch` and a search bring only the **newest 20 comments** (`startAt` = total - 20) and the **oldest 20 worklogs** of an issue. | Every issue with `total` > 20 of either needs its own requests; `/comment` pages have 100, `/worklog` 5000. |
+| Once, after a burst of edits and deletes, the index stayed behind for more than 2 minutes (healed within 6): 4 relabeled issues were not found by the new label, 3 deleted ones were still listed (with `fields=id`, not with other fields). `reconcileIssues` showed the new state at once. | No bound of the lag can be assumed. A count taken from listed ids can be too high; only what `bulkfetch` brings exists. |
 | Creating 50 issues in one request took 16 to 23 seconds. | Timeouts for writes must be much longer than for reads. |
 | The bulk changelog has times in milliseconds, newest first and without null members; the one per issue has ISO texts, oldest first, with nulls. | Two readers. |
 
@@ -36,11 +41,11 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | ID | Assumption | Real site | Tests |
 |---|---|---|---|
 | J-1 | A search page has `issues`, `isLast` and, unless last, `nextPageToken`; no total. Without `fields` only ids. | Tested (team), probed (company) | `test_shape_of_a_page` |
-| J-2 | `maxResults` 1 to 5000; at most 100 issues per page with any field besides `id`. | Tested (team), probed (company). 200 bare ids came in one page; the limit for ids is unknown | `test_page_sizes` |
-| J-3 | A page token can be used again, belongs to its JQL, and works with another page size. | Tested (team), probed (company); how long it lives is **not checked** | `test_tokens` |
+| J-2 | `maxResults` 1 to 5000; at most 100 issues per page with any field besides `id`. Without it 50. | Tested (team), probed (company). 250 bare ids came in one page (measured); 5001 is 400; a page of more ids is **not checked** | `test_page_sizes` |
+| J-3 | A page token can be used again, belongs to its JQL, and works with another page size and other `fields` (M-1): a token from ids goes on with whole issues and back. | Tested (team), probed (company); other `fields`: measured; how long it lives is **not checked** | `test_tokens`, `test_a_token_goes_on_with_other_fields…` |
 | J-4 | `id` and `key` ranges compare the number in the key and split without gaps or overlap if the bound is an existing issue. `ORDER BY id` is the order of the keys; without `ORDER BY` it is reversed. | Tested (team). Company: probed only where ids and keys had the same order | `test_id_ranges_follow…` |
 | J-5 | `created` and `updated` compare with whole minutes in the user's time zone and split without gaps or overlap; one minute with 102 issues was split further by `id`. | Tested (team), probed (company) for `created`. Clock changes **not checked** | `test_created_ranges`, `test_a_scan_split…` |
-| J-6 | A condition that cannot be resolved finds nothing, silently; `/jql/parse` reports it. | Tested (team), probed (company) | `test_a_condition_that_cannot_be_resolved…` |
+| J-6 | A condition that cannot be resolved finds nothing, silently; `/jql/parse` reports it. **Not** reported: an account id that nobody has (`assignee`, `reporter`, `creator`), a label, a team id, and an unknown issue next to a known one in `parent IN` or `id IN`. Unknown names of status, type, priority, resolution, component, version, sprint, option, and an unknown single parent, key or id are reported. `IN` with one unknown and one known status finds the known one. | Tested (team), probed (company) for the first sentence; the rest measured (M-23), components and versions only as unknown values (the project has none) | `test_a_condition_that_cannot_be_resolved…`, `test_what_jql_parse_does_not_complain_about` |
 | J-7 | In an `OR` such a condition is just false; a malformed number empties everything. | Tested (team), probed (company) | `test_a_wrong_part_of_an_or` |
 | J-8 | Names, labels and keys ignore case, not accents. `!=`, `NOT IN` and `NOT` leave out empty values. | Tested (team), probed (company) | `test_names_ignore_case`, `test_empty_values` |
 | J-9 | Every label can be written as a quoted text with JQL escapes. | Tested (team), probed (company) | `test_labels_with_every_escape` |
@@ -53,10 +58,10 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-16 | Numbers and dates compare exactly. | Tested (team), probed (company) with a few values | `test_numbers`, `test_dates` |
 | J-17 | At most 50 `reconcileIssues`. | Tested (team), probed (company) | `test_at_most_50_issues…` |
 | J-18 | Bulk create: at most 50; valid issues are kept, the others are listed with their position; 400 if all are bad. | Tested (team), probed (company) | `test_bulk_create_keeps…` |
-| J-19 | Search lags behind writes; reconciled issues are seen at once. | Tested (team): new, edited and deleted issues within 3 seconds in all runs; reconciled ones at the first look. Company: no lag was seen | `test_reconciled_issues…` |
-| J-20 | An issue created while paging causes no gap and no repetition. | Tested (team), probed (company); an issue edited or deleted meanwhile **not checked** | `test_paging_while…` |
+| J-19 | Search lags behind writes; reconciled issues are seen at once. | Tested (team): mostly within 3 seconds; once more than 2 minutes (see J-34). Company: no lag was seen | `test_reconciled_issues…` |
+| J-20 | Paging goes on **behind the last issue of the page** (M-11). No unchanged issue is skipped or repeated if, between two pages, issues are created, edited, deleted (also the last of a page or the first of the next), leave the filter or come into it. One that comes in before that place is not seen; new ones at the end are. | Tested (team), probed (company) for creates; the rest measured on 60 issues in pages of 10, `ORDER BY created, key` and `ORDER BY key`, also with a change between all pages and no wait. Sorting by a value that an edit changes, equal `created` times and moves to another project are **not checked** | `test_paging_while…`, `test_a_page_token_continues_behind…` |
 | J-21 | ADF comes back as sent, but an empty paragraph loses its `content`. | Tested (team), probed (company); the size limit **not checked** | `test_documents_are_stored` |
-| J-22 | The two shapes of the changelog. | Tested (team), probed (company). A transition listed `resolution` before `status` (team); no order is relied on. Paging of the bulk one **not checked** | `test_transition_and_changelog` |
+| J-22 | The two shapes of the changelog. The bulk one counts `maxResults` in changes, not issues: an issue can be split over pages. Pages go by issue id, the changes of an issue newest first; the issues within one page come in **no fixed order** (M-19). | Tested (team), probed (company). Paging: measured on 28 changes of 2 issues. A transition listed `resolution` before `status` (team); no order is relied on | `test_transition_and_changelog`, `test_pages_of_the_bulk_changelog…` |
 | J-23 | A transition answers 204; "Done" sets a resolution. | Tested (team), probed (company); depends on the workflow | `test_transition_and_changelog` |
 | J-24 | `issue/bulkfetch` leaves out missing issues silently. 100 issues, or 1000 if only simple fields are named (at most 100 of them, by the OpenAPI document); `*all`, `*navigable`, `-field`, `comment`, no fields and `expand=changelog` keep the limit at 100. Repeated ids count. | Tested (team). The omission also probed (company) | `test_bulk_fetch`, `test_bulk_fetch_limits` |
 | J-25 | A field that cannot be set hides all other errors of the request. | Tested (team), probed (company) for one field | `test_a_field_that_cannot…` |
@@ -66,19 +71,43 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-29 | `project IS NOT EMPTY` counts as a condition and finds all issues. | Tested (team) together with a project condition; alone only accepted by `/jql/parse`, because it would read other projects | `test_the_match_all_condition…` |
 | J-30 | Id ranges also work across projects. | **Not checked**: the test user may read one project | none |
 | J-31 | An issue without a parent has no member `parent`, instead of null. | Tested (team) | `test_fields` |
-| J-32 | `ORDER BY` a time without a direction sorts newest first. | Tested (team) for `created`; other times assumed | `test_times_sort_newest…` |
+| J-32 | `ORDER BY` a time without a direction sorts newest first. `ORDER BY created` is exact to the millisecond (M-24). | Tested (team) for `created`; other times assumed. Milliseconds: measured on 215 issues, 157 of one minute, no two equal | `test_times_sort_newest…` |
 | J-33 | Seconds in a time are ignored; 30 February is accepted, a day 53 is not; `/jql/parse` refuses all of them. | Tested (team). Company: 30 February found nothing. That it means 2 March, and that other months do the same, is assumed | `test_some_wrong_times…` |
-| J-34 | The values in a search are newer than the state its filter uses, and an older state can come back. | Tested (team), recorded as `env.*`. For how long at most is unknown | `test_filters_lag…` |
+| J-34 | The values in a search are newer than the state its filter uses, and an older state can come back. A search with other `fields` than `id` leaves out an issue that is deleted and still listed. | Tested (team), recorded as `env.*`. The longest lag seen is 2 to 6 minutes, once (measured); a bound is unknown. The omission was seen once, with 3 issues; no contract test | `test_filters_lag…`, mock test `test_a_deleted_issue_that_is_still_listed…` |
 | J-35 | `issueErrors` of a bulkfetch names issues that Jira could not deliver now, as `{id, errorMessage}`. They are not gone. | **Not checked** (Atlassian's API document) | `test_issue_errors…` |
 | J-36 | A moved issue is found by its old key. Assumed besides: its changelog entries, the new `updated`, dropped versions and components (M-18). | **Not checked** (Atlassian's API document) | `test_a_moved_issue…` |
 | J-37 | A renamed field changes its name and its JQL name in `/field`; the id stays. | **Not checked** | `test_scan_faults.py` |
-| J-38 | `statusCategory` in JQL takes id, key and name; id 1 is "no category" (M-3). | **Not checked** | `test_filters.py` |
-| J-39 | `openSprints()` means sprints in state `active`; with `=` it is an error, whose text is invented (M-16). | **Not checked** | `test_filters.py` |
+| J-38 | `statusCategory` in JQL takes id, key and name (quoted or not); id 1 is "no category" (M-3). `=`, `!=`, `IN`, `NOT IN` agree with the status of the values. | Tested (team), measured on 214 issues in categories 2, 3 and 4; no status of category 1 exists there | `test_status_category_by_id…`, `test_filters.py` |
+| J-39 | `openSprints()` means sprints in state `active`; with `=` it is an error, whose text is invented (M-16). | The error of `=` in `/jql/parse` (the search finds nothing) and that `IN openSprints()`, `futureSprints()`, `closedSprints()` are accepted: measured. What they find is **not checked**: one future sprint, no issue in it | `test_filters.py` |
 | J-40 | Names are shown in the user's language; JQL knows only the original ones (M-21). | **Not checked** | `test_filters.py` |
-| J-41 | A team-managed board without sprints answers 400, like a kanban board (M-20). | **Not checked** | `test_lists.py` |
-| J-42 | `/users/search` without the right to browse users is a 403; the text is invented (M-17). | **Not checked** (Atlassian's API document) | `test_lists.py` |
-| J-43 | An issue brings all its comments and 20 worklogs (M-8). | **Not checked** (Atlassian's API document) for worklogs | `test_children.py` |
-| J-44 | The bulk changelog takes at most 10 field ids; the error text is invented. | **Not checked** (Atlassian's API document) | `test_children.py` |
+| J-41 | A team-managed board without sprints answers 400, like a kanban board (M-20). | **Not checked**. Seen: a `simple` board with sprints switched on answers 200 with the usual page, one future sprint with `originBoardId` (measured) | `test_lists.py` |
+| J-42 | `/users/search` pages by `startAt` alone: a plain list, the last page is followed by an empty one (M-17). `maxResults=0` is the default size, `startAt=-1` is 400. Without the right to browse users it is a 403; the text is invented. | Pages and odd values: measured with 35 users (10 people, 25 apps, 1 of them all inactive). The default size is at least 35; the mock takes 50. The 403 is **not checked** | `test_lists.py` |
+| J-43 | In a `bulkfetch` or a search an issue brings the **newest 20 comments** and the **oldest 20 worklogs**, with `startAt`, `maxResults` and `total`. `GET /issue/<id>` brings the newest 100 comments (`maxResults`: how many came) and 20 worklogs. `/comment` has pages of at most 100, `/worklog` of 5000, both oldest first (M-8). | Measured with 120 comments and 25 worklogs, and 21 of each. `maxResults` of a list with fewer than 20 is **not checked** | `test_comments_and_worklogs_inside…`, `test_children.py` |
+| J-44 | The bulk changelog takes at most 10 field ids; the error text is invented. | 10 are accepted, 11 are 400 (measured); the text is not recorded | `test_children.py` |
+| J-45 | Every answer to a logged-in request has `X-AACCOUNTID`, the account id of `/myself`, also an empty search; with a wrong token or without login it is missing (M-12). | Measured: search, `bulkfetch`, `/field`, `/jql/parse`, `/issue/<id>`. "Wrong" was a wrong token with an e-mail address that is no user's | `test_every_answer_of_a_login…` |
+| J-46 | Everybody an issue shows is in `/users/search`, with the same `displayName` (M-22). | Measured for **one person** only (assignee, reporter and creator of all test issues). Inactive users and customers **not checked** | none |
+| J-47 | A new comment, a new worklog, a transition and an edit move `updated`; an edit that stores the same value does not; a child that gets a parent or is edited leaves the parent's `updated` (M-9). | Measured. Editing or deleting a comment or worklog, links, attachments, versions and sprints are **not checked** | `test_what_moves_updated` |
+| J-48 | `PUT /issue/<id>?returnIssue=true` answers 200 with an issue that has only the edited fields (all of them for an empty edit), as they are stored; `returnIssue=false` is 204 (M-7). | Measured | `test_return_issue_answers…` |
+| J-49 | `properties` can be set with a create, an edit, a comment and a worklog. A search and `bulkfetch` return those named in `properties`; comments and worklogs only with `expand=properties`, never inside an issue (M-5). A search shows a new issue with its marker after about a second. | Measured (6 creates, 1.1 to 1.2 s) | `test_a_marker_in_the_properties` |
+| J-50 | `resolution IS EMPTY` is true exactly where `resolution` is null, also after a transition to Done and back (M-4). | Measured (team); depends on the workflow | `test_status_category_by_id…` |
+
+## Measured times (M-2)
+
+250 issues, each with a description of 0.2 to 2.5 kB, one site, through the proxy. The proxy checks the project of a
+`bulkfetch` with a request of its own, about 0.31 s for 100 or 250 ids; it is **subtracted** below (from the median). Sizes are
+of the JSON that the proxy passed on: uncompressed, without avatar URLs. 7 runs one at a time, 8 two at a time.
+
+| Request | Size | One at a time: median (min to max), seconds | Two at a time: median |
+|---|---|---|---|
+| search, `maxResults=5000`, 250 ids (no check) | 4 kB | 0.28 (0.26 to 0.30) | 0.27 |
+| `bulkfetch` 100, 11 simple fields | 176 kB | 0.26 (0.24 to 0.38) | 0.30 |
+| `bulkfetch` 250, the same | 439 kB | 0.44 (0.32 to 0.55) | 0.41 |
+| `bulkfetch` 100, with `description` | 343 kB | 0.33 (0.22 to 0.42) | 0.31 |
+| `bulkfetch` 250, with `description` | 864 kB | 0.43 (0.34 to 0.55) | 0.45 |
+| `bulkfetch` 100, `*all` (52 fields) | 540 kB | 0.37 (0.27 to 0.40) | 0.37 |
+| `bulkfetch` 101 or 250, `*all` | – | 400 | – |
+
+Creating 50 issues in one request: median 22.2 s (20.8 to 23.5, 5 requests); two at a time are no slower each.
 
 ## Not covered
 

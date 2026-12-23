@@ -202,9 +202,11 @@ class Guard:
             return self._own_create(body)
         if method == "POST" and path == f"{API}/issue/bulk":
             return all(self._own_create(u) for u in body["issueUpdates"])
-        if m := re.fullmatch(rf"{API}/issue/([^/]+)(?:/(transitions|changelog))?", path):
+        if m := re.fullmatch(rf"{API}/issue/([^/]+)(?:/(transitions|changelog|comment|worklog))?", path):
             sub = m.group(2)
-            methods = {None: ("GET", "PUT", "DELETE"), "transitions": ("GET", "POST"), "changelog": ("GET",)}[sub]
+            methods = {None: ("GET", "PUT", "DELETE"), "changelog": ("GET",)}.get(sub, ("GET", "POST"))
+            if (method, sub) == ("POST", "worklog") and params.get("notifyUsers") != "false":
+                return False
             if method == "PUT" and (params.get("notifyUsers") != "false" or set(body) - {"fields"}
                                     or not self._refers_to_own(body.get("fields", {}))):
                 return False

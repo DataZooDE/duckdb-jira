@@ -13,7 +13,7 @@ from .errors import ApiError, error
 from .render import Renderer
 from .store import Store
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "validation", "notifyUsers", "deleteSubtasks"} | search.MEMBERS
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "validation", "notifyUsers", "deleteSubtasks", "returnIssue"} | search.MEMBERS
 
 
 @dataclass
@@ -52,7 +52,8 @@ def create_app() -> Flask:
         if g.fault and (instead := g.fault.instead()) is not None:
             return instead
         g.render = Renderer(site.store, g.user.time_zone, request.host_url, site.control.locale,
-                            (site.control.comments_inside, site.control.worklogs_inside))
+                            (20 if site.control.comments_inside is None else site.control.comments_inside,
+                             site.control.worklogs_inside))
         unknown = sorted(set(request.args) - PARAMETERS)
         if g.strict and unknown:
             return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")
@@ -77,6 +78,8 @@ def create_app() -> Flask:
             g.entry["status"] = response.status_code
             if g.get("login_failed"):
                 response.headers["X-Seraph-LoginReason"] = "AUTHENTICATED_FAILED"
+            if g.get("user") and g.user.name:
+                response.headers["X-AACCOUNTID"] = g.user.account_id
             response.headers.setdefault("X-RateLimit-Limit", "25")
             response.headers.setdefault("X-RateLimit-Remaining", "24")
         if g.fault:

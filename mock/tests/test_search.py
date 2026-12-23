@@ -191,3 +191,14 @@ SYNTAX = [
 def test_syntax_errors_are_a_400(client, jql, message):
     r = post(client, jql, headers=LOOSE)
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["Error in the JQL Query: " + message])
+
+
+@pytest.mark.assumption("J-34")  # seen once on a real site, with three issues deleted minutes before
+def test_a_deleted_issue_that_is_still_listed_comes_without_fields_not_at_all(client, mock):
+    def keys(fields):
+        body = {"jql": "project = DEV", "fields": fields, "maxResults": 100}
+        return [i["id"] for i in client.post(f"{API}/search/jql", json=body).json()["issues"]]
+    issue = client.get(f"{API}/issue/DEV-1").json()["id"]
+    mock.post("/config", json={"index_lag": 30}).raise_for_status()
+    mock.post("/change", json={"delete": "DEV-1"}).raise_for_status()
+    assert (issue in keys(["id"]), issue in keys(["summary"])) == (True, False)
