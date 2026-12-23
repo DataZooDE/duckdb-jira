@@ -180,6 +180,15 @@ FROM jira_ping('j');
 ----
 <REGEX>:.*xxx\*\*\*.*
 
+# and where JSON writes a letter of it in another way
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', json_array(json_object('path', '/rest/', 'status', 400, 'html', '{"errorMessages": ["a \u006dock-token b"]}')));
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 400 on GET /rest/api/3/myself: a *** b
+
 # DuckDB's log names the requests, without a login, as others do
 statement ok
 CALL enable_logging('HTTP');
