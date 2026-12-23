@@ -495,13 +495,9 @@ AttachRequest ParseOptions(const AttachInfo &info, bool read_only) {
 
 //! The path of an ATTACH that names a secret must be its site, or be left out.
 bool PathNames(const string &path, const Origin &site) {
-	try {
-		const auto named = ParseSite(path);
-		// without a scheme the path names a host; the scheme is the secret's
-		return path.find("://") == string::npos ? HostOf(named) == HostOf(site) : named == site;
-	} catch (std::invalid_argument &) {
-		return false;
-	}
+	const auto named = ParseAttachPath(path);
+	// without a scheme the path names a host; the scheme is the secret's
+	return path.find("://") == string::npos ? HostOf(named) == HostOf(site) : named == site;
 }
 
 //! Key and id of every project that the login sees.

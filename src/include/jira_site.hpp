@@ -91,6 +91,8 @@ shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name);
 //! For each statement on an attached catalog, when it is bound and again when it starts (it may have been prepared long
 //! ago): the login that its secret holds now. An error if that is for another site, user or provider than `attached`.
 shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached);
+//! ParseSite for the path of an ATTACH. The error does not repeat the path, which can hold a login.
+Origin ParseAttachPath(const string &path);
 //! By host; none or several: an error.
 string FindSecret(ClientContext &context, const string &attach_path);
 
