@@ -1,0 +1,15 @@
+# name: test/sql/mock/load.test
+# description: the extension linked into the test binary loads and reports its CalVer version
+# group: [jira]
+
+require jira
+
+query I
+SELECT jira_version() SIMILAR TO '[0-9]{4}\.[0-9]{2}\.[0-9]{2}'
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'jira' AND loaded
+----
+1
