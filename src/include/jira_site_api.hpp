@@ -1,0 +1,47 @@
+// The requests of Jira's REST API: the only place that knows paths. No DuckDB, no sockets.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "datazoo/http/request.hpp"
+
+namespace duckdb {
+namespace jira {
+
+using datazoo::http::Origin;
+using datazoo::http::Request;
+
+enum class SiteList { STATUSES, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, PROJECTS, USERS, BOARDS };
+
+struct SearchRequest {
+	std::string jql, token;
+	std::vector<std::string> fields, reconcile;
+	size_t max = 5000;
+};
+
+//! Reads are marked Repeat::SAFE.
+class SiteApi {
+public:
+	virtual ~SiteApi() = default;
+	virtual Request Myself() const = 0;
+	virtual Request Fields() const = 0;
+	virtual Request List(SiteList what, size_t start_at) const = 0;
+	virtual Request Search(const SearchRequest &search) const = 0;
+	virtual Request Fetch(const std::vector<std::string> &ids_or_keys,
+	                      const std::vector<std::string> &fields) const = 0;
+	virtual Request CheckJql(const std::vector<std::string> &queries) const = 0;
+	virtual Request Count(const std::string &jql) const = 0;
+	virtual Request OfProject(const std::string &project_id, bool versions, size_t start_at) const = 0; // or components
+	virtual Request Sprints(const std::string &board_id, size_t start_at) const = 0;
+	virtual Request OfIssue(const std::string &issue_id, bool comments, size_t start_at) const = 0; // or worklogs
+	virtual Request Changelogs(const std::vector<std::string> &issue_ids, const std::vector<std::string> &field_ids,
+	                           const std::string &token) const = 0;
+	virtual Request Raw(const std::string &method, const std::string &path, const std::string &body) const = 0;
+};
+
+std::unique_ptr<SiteApi> CloudApi(const Origin &origin);
+
+} // namespace jira
+} // namespace duckdb

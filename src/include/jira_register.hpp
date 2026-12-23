@@ -1,0 +1,47 @@
+// What the extension registers when it loads; jira_extension.cpp calls each of these once. A package fills the
+// functions of its own files.
+#pragma once
+
+#include <functional>
+
+#include "duckdb.hpp"
+#include "duckdb/function/table_function.hpp"
+
+#include "jira_catalog.hpp"
+
+namespace duckdb {
+
+class ExtensionLoader;
+
+namespace jira {
+
+//! A fixed table of the catalog besides issues.
+struct TableSpec {
+	string name;
+	vector<string> columns;
+	vector<LogicalType> types;
+	std::function<unique_ptr<FunctionData>(ClientContext &, const Attached &)> bind;
+	std::function<TableFunction()> function;
+};
+
+void AddProjectTables(vector<TableSpec> &out);  // 3A projects, users
+void AddReleaseTables(vector<TableSpec> &out);  // 3B versions, components
+void AddBoardTables(vector<TableSpec> &out);    // 3C boards, sprints
+void AddCommentTables(vector<TableSpec> &out);  // 4A comments, worklogs
+void AddChangelogTable(vector<TableSpec> &out); // 4B
+//! All of the above, collected once (jira_extension.cpp).
+const vector<TableSpec> &FixedTables();
+
+void RegisterSettings(ExtensionLoader &loader);
+void RegisterSecrets(ExtensionLoader &loader);            // 1C, jira_secret.cpp
+void RegisterCatalog(ExtensionLoader &loader);            // 1D
+void RegisterPing(ExtensionLoader &loader);               // 1C
+void RegisterDescribe(ExtensionLoader &loader);           // 1D: also jira_refresh_metadata
+void RegisterConversionFailures(ExtensionLoader &loader); // 1B, jira_decode.cpp
+void RegisterRequest(ExtensionLoader &loader);            // 1F
+void RegisterTextFunctions(ExtensionLoader &loader);      // 1F
+void RegisterQuery(ExtensionLoader &loader);              // 2E: also jira_approximate_count
+void RegisterOptimizer(ExtensionLoader &loader);          // 2B
+
+} // namespace jira
+} // namespace duckdb

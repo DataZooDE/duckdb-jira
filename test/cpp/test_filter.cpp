@@ -40,15 +40,21 @@ Pred Points(PredOp op, std::vector<std::string> values) {
 	return P("customfield_10016", FieldKind::NUMBER, FieldPart::VALUE, op, std::move(values));
 }
 
+SiteFacts At(const UtcOffsetAt &offset_at) {
+	SiteFacts facts;
+	facts.offset_at = offset_at;
+	return facts;
+}
+
 //! The JQL of a filter that must be sent as a superset.
 std::string Superset(const Pred &p, const UtcOffsetAt &offset_at = nullptr) {
-	auto t = Translate(p, offset_at);
+	auto t = Translate(p, At(offset_at));
 	CHECK(t.pushed == Pushed::SUPERSET);
 	return t.jql;
 }
 
 bool Refused(const Pred &p) {
-	auto t = Translate(p);
+	auto t = Translate(p, SiteFacts());
 	return t.pushed == Pushed::REFUSED && t.jql.empty();
 }
 
@@ -209,7 +215,7 @@ TEST_CASE("nothing is exact until a real site has proved it", "[filter]") {
 	                              P("issuekey", FieldKind::ISSUE, FieldPart::ID, PredOp::EQ, {"1"}),
 	                              P("assignee", FieldKind::USER, FieldPart::ID, PredOp::IS_NOT_NULL)};
 	for (auto &p : sent) {
-		CHECK(Translate(p).pushed == Pushed::SUPERSET);
+		CHECK(Translate(p, SiteFacts()).pushed == Pushed::SUPERSET);
 	}
 }
 
@@ -226,7 +232,7 @@ TEST_CASE("no value can leave its quotes", "[filter][property]") {
 		auto op = rng.Pick(std::vector<PredOp> {PredOp::EQ, PredOp::IN, PredOp::GE, PredOp::HAS_ELEMENT});
 		auto field = rng.Pick(std::vector<std::string> {"status", "customfield_1", "issuekey", "fixVersions"});
 		auto value = rng.Text(pieces, 8);
-		auto t = Translate(P(field, rng.Pick(kinds), part, op, {value}));
+		auto t = Translate(P(field, rng.Pick(kinds), part, op, {value}), SiteFacts());
 		if (t.pushed == Pushed::REFUSED) {
 			continue;
 		}

@@ -23,7 +23,10 @@ enum class FieldKind {
 	TEXT_LIST,   //!< strings: labels
 	NAMED_LIST,  //!< objects with id and name: versions, components, sprints
 	OPTION_LIST, //!< objects with id and value
-	USER_LIST
+	USER_LIST,
+	STATUS,     //!< {id, name, category}
+	ISSUE_TYPE, //!< {id, name, level}
+	SPRINT_LIST //!< {id[], name[], state[]}
 };
 
 struct FieldMeta {

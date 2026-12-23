@@ -6,6 +6,7 @@
 #include <locale>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 
 #include "jira_jql.hpp"
 #include "jira_time.hpp"
@@ -275,16 +276,16 @@ Translation Simple(const Pred &p, const UtcOffsetAt &offset_at) {
 
 } // namespace
 
-Translation Translate(const Pred &p, const UtcOffsetAt &offset_at) {
+Translation Translate(const Pred &p, const SiteFacts &facts) {
 	if (p.op != PredOp::AND && p.op != PredOp::OR) {
-		return Simple(p, offset_at);
+		return Simple(p, facts.offset_at);
 	}
 	const bool all = p.op == PredOp::OR;
 	Pushed pushed = Pushed::EXACT;
 	std::string jql;
 	size_t terms = 0;
 	for (auto &child : p.children) {
-		auto t = Translate(child, offset_at);
+		auto t = Translate(child, facts);
 		if (t.pushed == Pushed::REFUSED) {
 			if (all) {
 				return NOT_SENT;
@@ -299,6 +300,10 @@ Translation Translate(const Pred &p, const UtcOffsetAt &offset_at) {
 		return NOT_SENT;
 	}
 	return {pushed, terms == 1 ? jql : "(" + jql + ")"};
+}
+
+std::string FindMistake(const Pred &, const std::string &) {
+	throw std::logic_error("jira: not implemented yet (package 2A)");
 }
 
 } // namespace jira
