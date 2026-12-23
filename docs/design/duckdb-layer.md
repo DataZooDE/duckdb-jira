@@ -172,7 +172,8 @@ Order: `id`, `key`, the system fields in a fixed order, then custom fields by fi
   created later, the query with `severity` fails and DuckDB names the candidates. *Rejected:* the first field keeps the name; the
   same query would mean another field on another site.
 - **Changing labels:** `customfield_10035` also works as a name, as a virtual column that `SELECT *` does not show. Scripts that must
-  survive a rename use it. Spike S-1 checks virtual columns on both DuckDB lines; if they fail, `jira_describe` is the answer.
+  survive a rename use it to read. Shown on both DuckDB lines (spike S-1, `docs/decisions.md`). It cannot be the target of `INSERT` or `SET`,
+  and is not found through a `SELECT *` view; the README says both, and `jira_describe` gives the present label.
 - **Hidden fields** are missing in `/field`, so they are no column. A value that is hidden in one issue reads as NULL.
 - **What `SELECT *` costs:** up to 100 named simple fields: 1000 issues per request. With more fields, or with `attachment`, the limit
   is 100 (J-24): ten times the requests. A scan asks only for the columns the query uses.
@@ -642,6 +643,10 @@ The headers in `src/include` are the interfaces of slices 1 to 4, with their own
 - datazoo-http is not built with Emscripten, so there is no WASM build. The community descriptor excludes it (4D).
 
 ### Slice 1
+
+What the spike found, for **1D** and **1E**: "Virtual columns for custom fields" in `docs/decisions.md` lists what the table entry and the scan have to do. A column id
+is not an index; a query can ask for a field by both names, and then it is asked for once and filled in twice. For **slice 6**: `DELETE ... RETURNING customfield_10035` is an
+internal error of DuckDB 2.0.1 while it plans; it needs a refusal before that, with a test.
 
 What 1A found, for the others:
 - **1E:** for keys, `ReadFetchedPage` drops an issue that comes twice only within one answer. The scan needs one `IdSet` over all its answers: `OLD-1` and `NEW-7` can be in different blocks.
