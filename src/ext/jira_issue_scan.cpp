@@ -574,16 +574,23 @@ SentFilters SendFilters(ClientContext &context, Site &site, const IssueScanBind 
 }
 
 //! All filters stay with DuckDB, which also removes what Jira finds by an old key or in another case. They can come in
-//! more than one call.
+//! more than one call, and DuckDB 1.5 hands over the same ones again: they need no second decision.
 void PushFilters(ClientContext &context, LogicalGet &get, FunctionData *bind_data,
                  vector<unique_ptr<Expression>> &filters) {
 	auto &bind = bind_data->Cast<IssueScanBind>();
+	bool any = false;
 	for (auto &filter : filters) {
+		const auto sql = filter->ToString();
+		if (std::any_of(bind.filters.begin(), bind.filters.end(),
+		                [&](const IssueFilter &known) { return known.sql == sql; })) {
+			continue;
+		}
+		any = true;
 		const auto pred = ToPred(*filter, get, *bind.metadata);
 		RefuseMistakes(pred, *bind.metadata); // sent or not: it does not mean what its author thinks
-		AddFilter(bind, pred, filter->ToString());
+		AddFilter(bind, pred, sql);
 	}
-	if (!filters.empty()) {
+	if (any) {
 		bind.sent = SendFilters(context, *bind.attached.site, bind);
 	}
 }

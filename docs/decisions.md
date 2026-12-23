@@ -233,7 +233,8 @@ The search answer can also carry `warnings`, among them that the result was cut 
   prepared one can be old, and a new status with the same name would be missed. Lists and verdicts are kept (60 s, `jira_metadata_ttl`), so that costs a
   request only when they are old.
 - **All filters of a scan are translated together**, also if DuckDB hands them over in several calls. A list that nobody asked for is empty in
-  `SiteFacts`, which reads as "no other entry has this name".
+  `SiteFacts`, which reads as "no other entry has this name". DuckDB 1.5
+  hands over the same filters twice; those are not looked at again.
 - **No list is read for a filter that could not be sent anyway.** It is translated first with facts that know every name.
 - **An error of a list or a check is the error of the query.** Reading every issue instead would hide it behind a query of an hour.
 - **Way A** needs no lists: `key` or `id` with `=` or `IN` decides alone, and the other filters stay with DuckDB.
