@@ -7,6 +7,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <set>
 
 using namespace duckdb::jira;
 
@@ -169,20 +170,22 @@ TEST_CASE("a list that does not give proper ids is not used", "[filter]") {
 }
 
 TEST_CASE("ids of statuses, types, priorities and resolutions", "[filter]") {
+	const auto facts = Known(); // the lists tell whether an id is also a name
 	auto id = [](const std::string &field, FieldKind kind, PredOp op, std::vector<std::string> ids) {
 		return P(field, kind, FieldPart::ID, op, std::move(ids));
 	};
-	CHECK(Superset(id("status", FieldKind::STATUS, PredOp::EQ, {"10001"})) == "status IN (10001)");
-	CHECK(Superset(id("issuetype", FieldKind::ISSUE_TYPE, PredOp::IN, {"1", "2"})) == "issuetype IN (1, 2)");
-	CHECK(Superset(id("priority", FieldKind::NAMED, PredOp::EQ, {"2"})) == "priority IN (2)");
-	CHECK(Superset(id("resolution", FieldKind::NAMED, PredOp::EQ, {"10200"})) == "resolution IN (10200)");
+	CHECK(Superset(id("status", FieldKind::STATUS, PredOp::EQ, {"10001"}), facts) == "status IN (10001)");
+	CHECK(Superset(id("issuetype", FieldKind::ISSUE_TYPE, PredOp::IN, {"1", "2"}), facts) == "issuetype IN (1, 2)");
+	CHECK(Superset(id("priority", FieldKind::NAMED, PredOp::EQ, {"2"}), facts) == "priority IN (2)");
+	CHECK(Superset(id("resolution", FieldKind::NAMED, PredOp::EQ, {"10200"}), facts) == "resolution IN (10200)");
 	// nobody has said that this id exists
-	CHECK(Translate(id("status", FieldKind::STATUS, PredOp::EQ, {"10001"}), SiteFacts()).check);
-	CHECK(Refused(id("priority", FieldKind::NAMED, PredOp::EQ, {"4"}), Known())); // the name of another one
-	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::IN, {"1", "x"})));
-	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::EQ, {"01"})));
-	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::NOT_IN, {"1"})));
-	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::GT, {"1"})));
+	CHECK(Translate(id("status", FieldKind::STATUS, PredOp::EQ, {"10001"}), facts).check);
+	CHECK(Refused(id("priority", FieldKind::NAMED, PredOp::EQ, {"4"}), facts)); // the name of another one
+	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::IN, {"1", "x"}), facts));
+	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::EQ, {"01"}), facts));
+	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::NOT_IN, {"1"}), facts));
+	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::GT, {"1"}), facts));
+	CHECK(Refused(id("status", FieldKind::STATUS, PredOp::EQ, {"10001"})));
 }
 
 TEST_CASE("status categories are sent by id, negated ones as all others", "[filter]") {
@@ -480,6 +483,7 @@ TEST_CASE("a term is never sent if a fact that it needs is missing", "[filter][p
 	    {P("issuetype", FieldKind::ISSUE_TYPE, FieldPart::NAME, PredOp::EQ, {"Bug"}), names},
 	    {P("priority", FieldKind::NAMED, FieldPart::NAME, PredOp::IN, {"High"}), names},
 	    {P("resolution", FieldKind::NAMED, FieldPart::NAME, PredOp::EQ, {"Fixed"}), names},
+	    {P("status", FieldKind::STATUS, FieldPart::ID, PredOp::EQ, {"10001"}), names},
 	    {ProjectKey(PredOp::EQ, {"SUP"}), [](SiteFacts &f) { f.project_id = nullptr; }},
 	    {ProjectKey(PredOp::EQ, {"HR"}), [](SiteFacts &f) { f.project_id = nullptr; }},
 	    {P("resolution", FieldKind::NAMED, FieldPart::VALUE, PredOp::IS_NULL),
@@ -601,4 +605,664 @@ TEST_CASE("mistakes are found inside AND and OR, and nowhere else", "[filter]") 
 	CHECK(FindMistake(Category(PredOp::GT, {"Done"}), "status").empty());
 	CHECK(FindMistake(P("customfield_1", FieldKind::OPTION, FieldPart::NAME, PredOp::EQ, {"Done"}), "x").empty());
 	CHECK(FindMistake(Pred(), "status").empty());
+}
+
+// The main property: the JQL of any filter finds every issue that SQL keeps. Below are a few issues, SQL's own rules
+// for them, and a small JQL that behaves as docs/assumptions.md says. Where Jira's behaviour is not known, it takes the
+// reading that finds fewer issues.
+namespace {
+
+using Values = std::vector<std::string>; //!< of a single value: one, or none for NULL
+
+struct Issue {
+	std::map<std::string, Values> cells; //!< by field and part, as DuckDB shows them
+	bool hidden_parent = false;
+};
+
+struct Column {
+	std::string field;
+	FieldKind kind;
+	FieldPart part;
+	std::string cell;
+	Values constants;
+};
+
+struct ListEntry {
+	std::string id, name, category;
+	bool listed; //!< false: only issues show it
+};
+
+const std::vector<ListEntry> STATUSES {{"3", "In Progress", "indeterminate", true},
+                                       {"10001", "Done", "done", true},
+                                       {"10002", "Done", "new", true},
+                                       {"10003", "done", "done", true},
+                                       {"10004", "3", "new", true},
+                                       {"10005", "Limbo", "undefined", true},
+                                       {"10006", "Odd", "", true},
+                                       {"10007", "Ghost", "done", false},
+                                       {"10008", "Empty", "new", true}};
+const std::vector<ListEntry> PRIORITIES {{"1", "High", "", true}, {"2", "1", "", true}, {"4", "Low", "", true}};
+const std::vector<ListEntry> RESOLUTIONS {{"10200", "Fixed", "", true}, {"10201", "Unresolved", "", true}};
+const std::map<std::string, std::string> PROJECT_IDS {{"SUP", "10000"}, {"DEV", "10001"}, {"NULL", "10002"}};
+const std::map<std::string, std::string> SPRINT_STATES {{"11", "closed"}, {"12", "active"}, {"13", "future"}};
+const Values OPTIONS {"Gold", "gold", "Gold \"Plus\"", "10030", "Empty", " Silver", "a) OR (b"};
+
+const std::vector<ListEntry> *ListOf(const std::string &field) {
+	return field == "status"       ? &STATUSES
+	       : field == "priority"   ? &PRIORITIES
+	       : field == "resolution" ? &RESOLUTIONS
+	                               : nullptr;
+}
+
+Values Pluck(const std::vector<ListEntry> &list, std::string ListEntry::*member) {
+	Values out {"Nope", "99999"};
+	for (auto &entry : list) {
+		out.push_back(entry.*member);
+	}
+	return out;
+}
+
+const std::vector<Column> &Columns() {
+	using K = FieldKind;
+	using F = FieldPart;
+	const Values categories {"new", "indeterminate", "done", "undefined"};
+	// around minutes, and around both clock changes of Berlin
+	const Values times {"2026-01-05T09:30:45.123+0000", "2026-01-05T09:30:00.000+0000", "2026-01-05T09:31:00.000+0000",
+	                    "2026-10-25T00:30:10.000+0000", "2026-10-25T01:30:20.000+0000", "2026-10-25T01:00:00.000+0000",
+	                    "2026-03-29T00:59:59.999+0000", "2026-03-29T01:00:00.000+0000"};
+	static const std::vector<Column> columns {
+	    {"status", K::STATUS, F::ID, "status", Pluck(STATUSES, &ListEntry::id)},
+	    {"status", K::STATUS, F::NAME, "status.name", Pluck(STATUSES, &ListEntry::name)},
+	    {"status", K::STATUS, F::CATEGORY, "status.category", categories},
+	    {"priority", K::NAMED, F::ID, "priority", Pluck(PRIORITIES, &ListEntry::id)},
+	    {"priority", K::NAMED, F::NAME, "priority.name", Pluck(PRIORITIES, &ListEntry::name)},
+	    {"resolution", K::NAMED, F::VALUE, "resolution", {}},
+	    {"resolution", K::NAMED, F::NAME, "resolution.name", Pluck(RESOLUTIONS, &ListEntry::name)},
+	    {"project", K::PROJECT, F::KEY, "project.key", {"SUP", "DEV", "NULL", "HR", "sup"}},
+	    {"project", K::PROJECT, F::ID, "project", {"10000", "10001", "10002", "10009"}},
+	    {"issuekey", K::ISSUE, F::ID, "id", {"101", "102", "103", "999"}},
+	    {"issuekey", K::ISSUE, F::KEY, "key", {"SUP-1", "SUP-2", "SUP-3", "SUP-99", "sup-1"}},
+	    {"parent", K::ISSUE, F::ID, "parent", {"101", "102", "901", "999"}},
+	    {"parent", K::ISSUE, F::KEY, "parent.key", {"SUP-1", "SUP-2", "HR-1", "SUP-99"}},
+	    {"assignee", K::USER, F::ID, "assignee", {"a-1", "b:2", "nobody"}},
+	    {"assignee", K::USER, F::NAME, "assignee.name", {"Mara", "Jon"}},
+	    {"labels", K::TEXT_LIST, F::VALUE, "labels", {"leak", "Leak", "2026", "NULL", "leak ", "a\"b\\", "none"}},
+	    {"components", K::NAMED_LIST, F::NAME, "components.name", {"API", "api", "77", "Pump", "none"}},
+	    {"customfield_30", K::OPTION, F::NAME, "customfield_30.name", OPTIONS},
+	    {"customfield_31", K::OPTION_LIST, F::NAME, "customfield_31.name", OPTIONS},
+	    {"customfield_20", K::SPRINT_LIST, F::ID, "customfield_20", {"11", "12", "13", "99"}},
+	    {"customfield_20", K::SPRINT_LIST, F::STATE, "customfield_20.state", {"active", "closed", "future", "x"}},
+	    {"customfield_16", K::NUMBER, F::VALUE, "customfield_16", {"0.0", "-0.5", "0.1", "1", "2.5", "-3", "1e300"}},
+	    {"duedate", K::DATE, F::VALUE, "duedate", {"2026-02-28", "2026-03-01", "2026-03-02", "1500-01-01"}},
+	    {"created", K::TIMESTAMP, F::VALUE, "created", times},
+	    {"resolutiondate", K::TIMESTAMP, F::VALUE, "resolutiondate", times},
+	    {"summary", K::TEXT, F::VALUE, "summary", {"x", "Pump"}},
+	};
+	return columns;
+}
+
+bool IsListKind(FieldKind kind) {
+	return kind == FieldKind::TEXT_LIST || kind == FieldKind::NAMED_LIST || kind == FieldKind::OPTION_LIST ||
+	       kind == FieldKind::SPRINT_LIST;
+}
+
+Issue RandomIssue(Rng &rng, int number) {
+	Issue issue;
+	auto &c = issue.cells;
+	const auto maybe = [&](const Values &values) {
+		return rng.Int(0, 3) == 0 ? Values() : Values {rng.Pick(values)};
+	};
+	const auto some = [&](const Values &values) {
+		Values out;
+		for (int n = rng.Int(0, 2); n > 0; n--) {
+			out.push_back(rng.Pick(values));
+		}
+		return out;
+	};
+	const auto entry = [&](const std::string &field, bool always) {
+		if (!always && rng.Int(0, 2) == 0) {
+			return;
+		}
+		auto &e = rng.Pick(*ListOf(field));
+		c[field] = {e.id};
+		c[field + ".name"] = {e.name};
+		c[field + ".category"] = e.category.empty() ? Values() : Values {e.category};
+	};
+	c["id"] = {std::to_string(100 + number)};
+	c["key"] = {"SUP-" + std::to_string(number)};
+	entry("status", true);
+	entry("priority", false);
+	entry("resolution", false);
+	auto project = std::next(PROJECT_IDS.begin(), rng.Int(0, 2));
+	c["project"] = {project->second};
+	c["project.key"] = {project->first};
+	const int parent = rng.Int(0, 3); // 3: an issue of a project that the user cannot see
+	if (parent > 0) {
+		issue.hidden_parent = parent == 3;
+		c["parent"] = {issue.hidden_parent ? "901" : std::to_string(100 + parent)};
+		c["parent.key"] = {issue.hidden_parent ? "HR-1" : "SUP-" + std::to_string(parent)};
+	}
+	const int assignee = rng.Int(0, 2);
+	if (assignee > 0) {
+		c["assignee"] = {assignee == 1 ? "a-1" : "b:2"};
+		c["assignee.name"] = {assignee == 1 ? "Mara" : "Jon"};
+	}
+	c["labels"] = some({"leak", "Leak", "2026", "NULL", "leak ", "a\"b\\"});
+	c["components.name"] = some({"API", "api", "77", "Pump"});
+	c["customfield_30.name"] = maybe(OPTIONS);
+	c["customfield_31.name"] = some(OPTIONS);
+	c["customfield_20"] = some({"11", "12", "13"});
+	for (auto &sprint : c["customfield_20"]) {
+		c["customfield_20.state"].push_back(SPRINT_STATES.at(sprint));
+	}
+	c["customfield_16"] = maybe({"0", "-0.5", "0.1", "1", "2", "2.5", "3", "-3"});
+	c["duedate"] = maybe({"2026-02-27", "2026-02-28", "2026-03-01", "2026-03-02", "2026-03-03"});
+	for (auto &column : Columns()) {
+		if (column.kind == FieldKind::TIMESTAMP) {
+			int64_t micros;
+			REQUIRE(ParseTimestamp(rng.Pick(column.constants), micros));
+			micros += rng.Pick(std::vector<int64_t> {0, 0, 1000, -1000, 59000000, -3600000000, 3600000000});
+			std::string text;
+			REQUIRE(FormatTimestamp(micros, text));
+			c[column.cell] = column.field == "created" || rng.Int(0, 2) > 0 ? Values {text} : Values();
+		}
+	}
+	c["summary"] = maybe({"x", "Pump"});
+	return issue;
+}
+
+Values Cell(const Issue &issue, const std::string &cell) {
+	auto found = issue.cells.find(cell);
+	return found == issue.cells.end() ? Values() : found->second;
+}
+
+//! A number that orders dates, times and numbers as DuckDB does.
+double Ordinal(FieldKind kind, const std::string &text) {
+	int64_t micros;
+	int32_t days;
+	if (kind == FieldKind::TIMESTAMP) {
+		REQUIRE(ParseTimestamp(text, micros));
+		return static_cast<double>(micros);
+	}
+	if (kind == FieldKind::DATE) {
+		REQUIRE(ParseDate(text, days));
+		return days;
+	}
+	return std::stod(text);
+}
+
+enum class Truth { NO, UNKNOWN, YES };
+
+Truth Not(Truth t) {
+	return t == Truth::UNKNOWN ? t : t == Truth::YES ? Truth::NO : Truth::YES;
+}
+
+//! A predicate as its user wrote it.
+struct Sql {
+	enum Op { EQ, NE, LT, LE, GT, GE, IN, NOT_IN, IS_NULL, IS_NOT_NULL, CONTAINS, STRANGE, AND, OR, NOT };
+	Op op;
+	const Column *column = nullptr;
+	Values constants;
+	bool null_in_list = false;
+	std::vector<Sql> children;
+};
+
+Truth Compare(const Sql &sql, const std::string &left, const std::string &right) {
+	const auto kind = sql.column->kind;
+	int order = left.compare(right);
+	if (kind == FieldKind::NUMBER || kind == FieldKind::DATE || kind == FieldKind::TIMESTAMP) {
+		const double a = Ordinal(kind, left), b = Ordinal(kind, right);
+		order = a < b ? -1 : a > b ? 1 : 0;
+	}
+	bool yes = order == 0;
+	switch (sql.op) {
+	case Sql::NE:
+		yes = order != 0;
+		break;
+	case Sql::LT:
+		yes = order < 0;
+		break;
+	case Sql::LE:
+		yes = order <= 0;
+		break;
+	case Sql::GT:
+		yes = order > 0;
+		break;
+	case Sql::GE:
+		yes = order >= 0;
+		break;
+	default:
+		break;
+	}
+	return yes ? Truth::YES : Truth::NO;
+}
+
+Truth Evaluate(const Sql &sql, const Issue &issue) {
+	if (sql.op == Sql::NOT) {
+		return Not(Evaluate(sql.children[0], issue));
+	}
+	if (sql.op == Sql::AND || sql.op == Sql::OR) {
+		auto result = sql.op == Sql::AND ? Truth::YES : Truth::NO;
+		for (auto &child : sql.children) {
+			const auto truth = Evaluate(child, issue);
+			result = sql.op == Sql::AND ? std::min(result, truth) : std::max(result, truth);
+		}
+		return result;
+	}
+	if (sql.op == Sql::STRANGE) { // any function of the row
+		return static_cast<Truth>((std::stoi(Cell(issue, "id")[0]) + std::stoi(sql.constants[0])) % 3);
+	}
+	const auto cell = Cell(issue, sql.column->cell);
+	if (sql.op == Sql::IS_NULL || sql.op == Sql::IS_NOT_NULL) {
+		return cell.empty() == (sql.op == Sql::IS_NULL) ? Truth::YES : Truth::NO;
+	}
+	if (sql.op == Sql::CONTAINS) {
+		return std::find(cell.begin(), cell.end(), sql.constants[0]) != cell.end() ? Truth::YES : Truth::NO;
+	}
+	if (cell.empty()) {
+		return Truth::UNKNOWN;
+	}
+	if (sql.op != Sql::IN && sql.op != Sql::NOT_IN) {
+		return Compare(sql, cell[0], sql.constants[0]);
+	}
+	auto found = sql.null_in_list ? Truth::UNKNOWN : Truth::NO;
+	for (auto &constant : sql.constants) {
+		found = std::max(found, Compare(sql, cell[0], constant));
+	}
+	return sql.op == Sql::IN ? found : Not(found);
+}
+
+Sql RandomSql(Rng &rng, int depth) {
+	Sql sql;
+	const int shape = rng.Int(0, depth > 0 ? 9 : 5);
+	if (shape >= 6) {
+		sql.op = shape == 6 ? Sql::NOT : shape == 7 ? Sql::AND : Sql::OR;
+		for (int n = sql.op == Sql::NOT ? 1 : rng.Int(2, 3); n > 0; n--) {
+			sql.children.push_back(RandomSql(rng, depth - 1));
+		}
+		return sql;
+	}
+	if (rng.Int(0, 14) == 0) {
+		sql.op = Sql::STRANGE;
+		sql.constants = {std::to_string(rng.Int(0, 2))};
+		return sql;
+	}
+	sql.column = &rng.Pick(Columns());
+	auto &constants = sql.column->constants;
+	if (IsListKind(sql.column->kind)) { // a NULL test on a list is error 9
+		sql.op = Sql::CONTAINS;
+		sql.constants = {rng.Pick(constants)};
+		return sql;
+	}
+	sql.op = constants.empty() ? rng.Pick(std::vector<Sql::Op> {Sql::IS_NULL, Sql::IS_NOT_NULL})
+	                           : static_cast<Sql::Op>(rng.Int(Sql::EQ, Sql::IS_NOT_NULL));
+	const bool several = sql.op == Sql::IN || sql.op == Sql::NOT_IN;
+	if (sql.op != Sql::IS_NULL && sql.op != Sql::IS_NOT_NULL) {
+		for (int n = several ? rng.Int(1, 3) : 1; n > 0; n--) {
+			sql.constants.push_back(rng.Pick(constants));
+		}
+	}
+	sql.null_in_list = several && rng.Int(0, 5) == 0;
+	return sql;
+}
+
+//! What package 2B makes of it: NOT moves down to the comparisons, as DuckDB does it.
+Pred ToPred(const Sql &sql, bool negated = false) {
+	if (sql.op == Sql::NOT) {
+		return ToPred(sql.children[0], !negated);
+	}
+	if (sql.op == Sql::AND || sql.op == Sql::OR) {
+		std::vector<Pred> children;
+		for (auto &child : sql.children) {
+			children.push_back(ToPred(child, negated));
+		}
+		return Group((sql.op == Sql::AND) != negated ? PredOp::AND : PredOp::OR, std::move(children));
+	}
+	static const std::map<Sql::Op, std::pair<PredOp, PredOp>> ops {
+	    {Sql::EQ, {PredOp::EQ, PredOp::NOT_IN}},
+	    {Sql::NE, {PredOp::NOT_IN, PredOp::EQ}},
+	    {Sql::LT, {PredOp::LT, PredOp::GE}},
+	    {Sql::LE, {PredOp::LE, PredOp::GT}},
+	    {Sql::GT, {PredOp::GT, PredOp::LE}},
+	    {Sql::GE, {PredOp::GE, PredOp::LT}},
+	    {Sql::IN, {PredOp::IN, PredOp::NOT_IN}},
+	    {Sql::NOT_IN, {PredOp::NOT_IN, PredOp::IN}},
+	    {Sql::IS_NULL, {PredOp::IS_NULL, PredOp::IS_NOT_NULL}},
+	    {Sql::IS_NOT_NULL, {PredOp::IS_NOT_NULL, PredOp::IS_NULL}},
+	    {Sql::CONTAINS, {PredOp::HAS_ELEMENT, PredOp::OTHER}},
+	    {Sql::STRANGE, {PredOp::OTHER, PredOp::OTHER}}};
+	const auto op = negated ? ops.at(sql.op).second : ops.at(sql.op).first;
+	if (op == PredOp::OTHER) {
+		return Pred();
+	}
+	return P(sql.column->field, sql.column->kind, sql.column->part, op, sql.constants); // a NULL is left out
+}
+
+//! How a site behaves where the assumptions leave it open.
+struct Habits {
+	int date_shift;      //!< days by which its dates are off
+	bool cut_to_minutes; //!< the stored time loses its seconds before it is compared
+	bool later_reading;  //!< of a time that a clock change makes ambiguous
+};
+
+//! The part of JQL that Translate writes.
+class Jql {
+public:
+	Jql(const std::string &text, const Issue &issue, const Habits &habits) : text(text), issue(issue), habits(habits) {
+	}
+
+	bool Finds() {
+		const bool found = Or();
+		REQUIRE(pos == text.size());
+		return found && !malformed;
+	}
+	//! What /jql/parse would say, after Finds.
+	bool complaint = false;
+
+private:
+	struct Literal {
+		std::string value;
+		bool quoted;
+	};
+
+	bool Take(const std::string &token) {
+		if (text.compare(pos, token.size(), token) != 0) {
+			return false;
+		}
+		pos += token.size();
+		return true;
+	}
+	bool Or() {
+		bool found = And();
+		while (Take(" OR ")) {
+			found = And() || found;
+		}
+		return found;
+	}
+	bool And() {
+		bool found = Term();
+		while (Take(" AND ")) {
+			found = Term() && found;
+		}
+		return found;
+	}
+	bool Term() {
+		if (Take("(")) {
+			const bool found = Or();
+			REQUIRE(Take(")"));
+			return found;
+		}
+		const auto end = text.find(' ', pos);
+		REQUIRE(end != std::string::npos);
+		const auto clause = text.substr(pos, end - pos);
+		pos = end;
+		if (Take(" IS NOT EMPTY")) {
+			return !Cell(issue, CellOf(clause)).empty();
+		}
+		if (Take(" IS EMPTY")) {
+			return Cell(issue, CellOf(clause)).empty();
+		}
+		if (Take(" IN openSprints()")) {
+			REQUIRE(clause == "sprint");
+			const auto states = Cell(issue, "customfield_20.state");
+			return std::find(states.begin(), states.end(), "active") != states.end();
+		}
+		if (Take(" IN (")) {
+			std::vector<Literal> values;
+			do {
+				values.push_back(Value());
+			} while (Take(", "));
+			REQUIRE(Take(")"));
+			return AnyOf(clause, values);
+		}
+		for (std::string op : {">=", "<=", "="}) {
+			if (Take(" " + op + " ")) {
+				const auto value = Value();
+				return op == "=" && !IsTime(clause) ? AnyOf(clause, {value}) : Ordered(clause, op, value);
+			}
+		}
+		FAIL("not the JQL of Translate: " << text);
+		return false;
+	}
+	Literal Value() {
+		Literal literal {"", Take("\"")};
+		if (!literal.quoted) {
+			while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) {
+				literal.value += text[pos++];
+			}
+			REQUIRE_FALSE(literal.value.empty());
+			return literal;
+		}
+		while (!Take("\"")) {
+			REQUIRE(pos < text.size());
+			pos += text[pos] == '\\';
+			literal.value += text[pos++];
+		}
+		return literal;
+	}
+
+	static std::string CellOf(const std::string &clause) {
+		static const std::map<std::string, std::string> cells {{"issuekey", "id"},
+		                                                       {"component", "components.name"},
+		                                                       {"cf[30]", "customfield_30.name"},
+		                                                       {"cf[31]", "customfield_31.name"},
+		                                                       {"cf[16]", "customfield_16"},
+		                                                       {"sprint", "customfield_20"}};
+		auto cell = cells.find(clause);
+		return cell == cells.end() ? clause : cell->second;
+	}
+	static bool IsTime(const std::string &clause) {
+		return clause == "created" || clause == "resolutiondate" || clause == "duedate";
+	}
+	static std::string Low(std::string s) { // of a text, without the blanks at its ends
+		const auto from = s.find_first_not_of(' ');
+		s = from == std::string::npos ? "" : s.substr(from, s.find_last_not_of(' ') - from + 1);
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+		return s;
+	}
+
+	//! One value that Jira does not know is a complaint and finds nothing (J-6), except an issue beside a known one.
+	bool AnyOf(const std::string &clause, const std::vector<Literal> &values) {
+		bool found = false, known_issue = false, unknown_issue = false;
+		for (auto &literal : values) {
+			const auto low = Low(literal.value);
+			if (low == "empty" || low == "null" || (clause == "resolution" && low == "unresolved")) {
+				found = found || Cell(issue, CellOf(clause)).empty();
+				continue;
+			}
+			if (clause == "issuekey" || clause == "parent") {
+				const bool known =
+				    low == "101" || low == "102" || low == "103" || low == "sup-1" || low == "sup-2" || low == "sup-3";
+				(known ? known_issue : unknown_issue) = true;
+				found =
+				    found ||
+				    (known && (Holds(CellOf(clause), low) || Holds(clause == "parent" ? "parent.key" : "key", low)));
+				continue;
+			}
+			found = OneOf(clause, literal, low) || found;
+		}
+		complaint = complaint || (unknown_issue && !known_issue);
+		return found;
+	}
+	bool Holds(const std::string &cell, const std::string &low) const {
+		const auto values = Cell(issue, cell);
+		return std::any_of(values.begin(), values.end(), [&](const std::string &v) { return Low(v) == low; });
+	}
+	bool OneOf(const std::string &clause, const Literal &literal, const std::string &low) {
+		if (auto list = ListOf(clause)) { // a name wins over an id
+			Values ids;
+			for (auto &entry : *list) {
+				if (Low(entry.name) == low) {
+					ids.push_back(entry.id);
+				}
+			}
+			if (ids.empty() &&
+			    std::any_of(list->begin(), list->end(), [&](const ListEntry &e) { return e.id == low && e.listed; })) {
+				ids.push_back(low);
+			}
+			complaint = complaint || ids.empty();
+			return std::any_of(ids.begin(), ids.end(), [&](const std::string &id) { return Holds(clause, id); });
+		}
+		if (clause == "statusCategory") {
+			static const std::map<std::string, std::string> keys {
+			    {"1", "undefined"}, {"2", "new"}, {"3", "done"}, {"4", "indeterminate"}};
+			return Holds("status.category", keys.at(low));
+		}
+		if (clause == "project") {
+			complaint = complaint || low == "10009";
+			return Holds("project", low);
+		}
+		if (clause == "sprint") {
+			complaint = complaint || SPRINT_STATES.count(low) == 0;
+			return Holds("customfield_20", low);
+		}
+		if (clause == "cf[16]") {
+			return Ordered(clause, "=", literal);
+		}
+		if (clause == "component" || clause == "cf[30]" || clause == "cf[31]") {
+			if (low.find_first_not_of("0123456789") == std::string::npos) {
+				return false; // read as the id of another entry, which no issue here has
+			}
+			const Values all = clause == "component" ? Values {"API", "Pump"} : OPTIONS;
+			const bool known = std::any_of(all.begin(), all.end(), [&](const std::string &v) { return Low(v) == low; });
+			complaint = complaint || !known;
+			return known && Holds(CellOf(clause), low);
+		}
+		REQUIRE((clause == "labels" || clause == "assignee")); // never a complaint
+		if (clause == "labels") {                              // the stored label keeps its blanks
+			const auto labels = Cell(issue, "labels");
+			return std::any_of(labels.begin(), labels.end(), [&](std::string label) {
+				std::transform(label.begin(), label.end(), label.begin(),
+				               [](unsigned char c) { return std::tolower(c); });
+				return label == low;
+			});
+		}
+		return Holds(clause, low);
+	}
+
+	bool Ordered(const std::string &clause, const std::string &op, const Literal &literal) {
+		REQUIRE(literal.quoted);
+		const auto cell = Cell(issue, CellOf(clause));
+		double bound, value = 0;
+		if (clause == "duedate") {
+			bound = Ordinal(FieldKind::DATE, literal.value);
+			value = cell.empty() ? 0 : Ordinal(FieldKind::DATE, cell[0]) + habits.date_shift;
+		} else if (IsTime(clause)) {
+			bound = Instant(literal.value);
+			value = cell.empty() ? 0 : std::floor(Ordinal(FieldKind::TIMESTAMP, cell[0]) / 1000000);
+			value = habits.cut_to_minutes ? std::floor(value / 60) * 60 : value;
+		} else {
+			malformed = malformed || literal.value.find_first_not_of("-0123456789") != std::string::npos;
+			bound = malformed ? 0 : std::stod(literal.value);
+			value = cell.empty() ? 0 : std::stod(cell[0]);
+		}
+		return !cell.empty() && (op == ">=" ? value >= bound : op == "<=" ? value <= bound : value == bound);
+	}
+	//! A wall clock time in Berlin as seconds since 1970. One that a clock change skips runs on by the old offset.
+	double Instant(std::string wall) const {
+		REQUIRE(wall.size() == 16);
+		wall[10] = 'T';
+		int64_t micros;
+		REQUIRE(ParseTimestamp(wall + ":00Z", micros));
+		std::vector<int64_t> readings;
+		for (int offset : {120, 60}) {
+			const int64_t instant = micros / 1000000 - offset * 60;
+			int real;
+			Berlin(instant, real);
+			if (real == offset) {
+				readings.push_back(instant);
+			}
+		}
+		if (readings.empty()) {
+			return static_cast<double>(micros / 1000000 - 60 * 60);
+		}
+		return static_cast<double>(habits.later_reading ? readings.back() : readings.front());
+	}
+
+	std::string text;
+	const Issue &issue;
+	const Habits &habits;
+	size_t pos = 0;
+	bool malformed = false;
+};
+
+//! What is known about this site; now and then a part of it is not.
+SiteFacts RandomFacts(Rng &rng) {
+	const auto known = [&] {
+		return rng.Int(0, 5) > 0;
+	};
+	SiteFacts facts;
+	if (known()) {
+		facts.offset_at = Berlin;
+	}
+	if (known()) {
+		facts.ids_of = [](const std::string &field, const std::string &name, std::vector<std::string> &ids) {
+			ids.clear();
+			for (auto &entry : *ListOf(field)) {
+				if (entry.listed && entry.name == name) {
+					ids.push_back(entry.id);
+				}
+			}
+			return !ids.empty();
+		};
+	}
+	if (known()) {
+		facts.project_id = [](const std::string &key, std::string &id) {
+			auto found = PROJECT_IDS.find(key);
+			id = found == PROJECT_IDS.end() ? "" : found->second;
+			return !id.empty();
+		};
+	}
+	facts.empty_resolution = known();
+	facts.open_sprints = known();
+	facts.past_sprints = known();
+	return facts;
+}
+
+} // namespace
+
+TEST_CASE("the JQL of a filter finds every issue that SQL keeps", "[filter][property]") {
+	Rng rng;
+	INFO("seed " << FuzzSeed());
+	int sent = 0, kept = 0, narrowed = 0;
+	std::set<std::string> used; // columns that were sent alone
+	for (int round = 0; round < FuzzRounds(20000); round++) {
+		const auto sql = RandomSql(rng, 2);
+		const auto translated = Translate(ToPred(sql), RandomFacts(rng));
+		if (translated.pushed == Pushed::REFUSED) {
+			continue;
+		}
+		const Habits habits {rng.Int(-1, 1), rng.Int(0, 1) == 1, rng.Int(0, 1) == 1};
+		INFO("round " << round << ": " << (translated.nothing ? "nothing" : translated.jql));
+		bool refused_by_jira = false;
+		for (int number = 1; number <= 12; number++) {
+			const auto issue = RandomIssue(rng, number);
+			bool found = false;
+			if (!translated.nothing) {
+				Jql jql(translated.jql, issue, habits);
+				found = jql.Finds();
+				if (translated.check && jql.complaint) {
+					refused_by_jira = true; // /jql/parse complains, so it is not sent
+					break;
+				}
+			}
+			narrowed += !found;
+			if (Evaluate(sql, issue) == Truth::YES) {
+				INFO("issue " << number);
+				kept++;
+				REQUIRE(found);
+			}
+		}
+		if (!refused_by_jira) {
+			sent++;
+			if (sql.column) {
+				used.insert(sql.column->cell);
+			}
+		}
+	}
+	// the test has compared something: every column but assignee.name and summary
+	CHECK(sent > 3000);
+	CHECK(kept > 3000);
+	CHECK(narrowed > 3000);
+	CHECK(used.size() >= Columns().size() - 2);
 }

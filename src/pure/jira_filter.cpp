@@ -213,18 +213,19 @@ Translation Equality(const Pred &p, const std::string &clause) {
 //! Whether JQL could take the id for the name of another entry, as in a list of priorities named 1 to 5.
 bool IsNameOfAnother(const Pred &p, const std::string &id, const SiteFacts &facts) {
 	std::vector<std::string> named;
-	return facts.ids_of && facts.ids_of(p.field_id, id, named) && named != std::vector<std::string> {id};
+	return facts.ids_of(p.field_id, id, named) && named != std::vector<std::string> {id};
 }
 
-//! Statuses, types, priorities, resolutions: a name as all ids that show it.
+//! Statuses, types, priorities, resolutions: a name as all ids that show it. An id needs the list too: see above.
 Translation ByIds(const Pred &p, const std::string &clause, const SiteFacts &facts) {
-	if (IsCustom(p.field_id) || (p.part != FieldPart::ID && p.part != FieldPart::NAME)) {
+	const bool by_name = p.part == FieldPart::NAME;
+	if (IsCustom(p.field_id) || !facts.ids_of || (!by_name && p.part != FieldPart::ID)) {
 		return NOT_SENT;
 	}
 	std::vector<std::string> ids;
 	for (auto &v : p.values) {
 		std::vector<std::string> found {v};
-		if (p.part == FieldPart::NAME && (!facts.ids_of || !facts.ids_of(p.field_id, v, found) || found.empty())) {
+		if (by_name && (!facts.ids_of(p.field_id, v, found) || found.empty())) {
 			return NOT_SENT;
 		}
 		for (auto &id : found) {
@@ -236,7 +237,7 @@ Translation ByIds(const Pred &p, const std::string &clause, const SiteFacts &fac
 			}
 		}
 	}
-	return InList(clause, ids, p.part == FieldPart::ID);
+	return InList(clause, ids, !by_name);
 }
 
 Translation Project(const Pred &p, const SiteFacts &facts) {
