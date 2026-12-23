@@ -364,6 +364,7 @@ TEST_CASE("issues that the WHERE clause names are read without a search", "[scan
 	// others go through the listing
 	CHECK(keys("key = 'DEV-1' OR summary = 'no such'") == "DEV-1");
 	CHECK(keys("lower(key) = 'dev-1'") == "DEV-1");
+	CHECK(keys("key = 'dev-1' COLLATE NOCASE") == "DEV-1");
 	CHECK(keys("id::BIGINT = 10001") == "DEV-1");
 	CHECK(keys("key NOT IN ('DEV-1') AND key < 'DEV-11'") == "DEV-10");
 	CHECK(db.One("SELECT count(*) FROM scan_issues('j', jql := 'project = SUP') WHERE key = 'DEV-1'") == "0");
@@ -611,7 +612,7 @@ TEST_CASE("a value that does not fit is noted once, under the name of its column
 	CHECK(
 	    db.One("SELECT story_points IS NULL AND customfield_10016 IS NULL FROM scan_issues('j') WHERE key = 'DEV-1'") ==
 	    "true");
-	CHECK(db.One(
+	CHECK(db.Column(
 	          "SELECT table_name || ' ' || column_name || ' ' || id || ' ' || value FROM jira_conversion_failures()") ==
 	      "issues story_points 10001 \"many\"");
 }
