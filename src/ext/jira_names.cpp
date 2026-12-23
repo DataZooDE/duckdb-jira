@@ -48,7 +48,7 @@ struct Flight {
 	bool done = false;
 	uint64_t number = 0; // of all flights of its Cache, in the order they began
 	std::shared_ptr<const T> value;
-	std::exception_ptr error;
+	std::shared_ptr<const ErrorData> error;
 };
 
 //! One thing that is remembered. Guarded by the lock of its Cache.
@@ -110,24 +110,34 @@ std::shared_ptr<Flight<T>> Store(Slot<T> &slot, std::chrono::steady_clock::time_
 
 //! Tells those who wait.
 template <class T>
-void Publish(Flight<T> &flight, std::shared_ptr<const T> value, std::exception_ptr error) {
+void Publish(Flight<T> &flight, std::shared_ptr<const T> value, std::shared_ptr<const ErrorData> error) {
 	std::lock_guard<std::mutex> guard(flight.lock);
 	flight.done = true;
 	flight.value = std::move(value);
-	flight.error = error;
+	flight.error = std::move(error);
 	flight.landed.notify_all();
 }
 
 //! The end of a flight of one's own.
 template <class T>
 void Land(Cache &cache, Slot<T> &slot, std::chrono::steady_clock::time_point asked_at, std::shared_ptr<const T> value,
-          std::exception_ptr error = nullptr) {
+          std::shared_ptr<const ErrorData> error = nullptr) {
 	std::shared_ptr<Flight<T>> flight;
 	{
 		std::lock_guard<std::mutex> guard(cache.lock);
 		flight = Store(slot, asked_at, value);
 	}
-	Publish(*flight, std::move(value), error);
+	Publish(*flight, std::move(value), std::move(error));
+}
+
+//! What those who wait get of a failure: a copy, so that no two threads hold one exception. Nothing if the query was
+//! interrupted, which is its own affair.
+std::shared_ptr<const ErrorData> Shareable(const std::exception &e) {
+	auto error = std::make_shared<ErrorData>(e);
+	if (error->Type() == ExceptionType::INTERRUPT) {
+		return nullptr;
+	}
+	return error;
 }
 
 //! Another query's answer or error; nullptr if that query was interrupted, so that one has to ask again.
@@ -140,7 +150,7 @@ std::shared_ptr<const T> Await(ClientContext &context, Flight<T> &flight) {
 		flight.landed.wait_for(guard, std::chrono::milliseconds(50));
 	}
 	if (flight.error) {
-		std::rethrow_exception(flight.error);
+		flight.error->Throw(); // an exception of one's own
 	}
 	return flight.value;
 }
@@ -170,11 +180,11 @@ std::shared_ptr<const T> Remembered(ClientContext &context, Cache &cache, Slot<T
 			std::shared_ptr<const T> value = std::make_shared<T>(load());
 			Land(cache, slot, asked_at, value);
 			return value;
-		} catch (const InterruptException &) { // this query's alone
-			Land<T>(cache, slot, asked_at, nullptr);
+		} catch (const std::exception &e) {
+			Land<T>(cache, slot, asked_at, nullptr, Shareable(e));
 			throw;
 		} catch (...) {
-			Land<T>(cache, slot, asked_at, nullptr, std::current_exception());
+			Land<T>(cache, slot, asked_at, nullptr);
 			throw;
 		}
 	}
@@ -315,7 +325,8 @@ std::vector<bool> Parse(ClientContext &context, Site &site, const std::vector<st
 //! Stores the verdicts of one request, and drops those that are too old: a long session must not keep them all. Terms
 //! with a flight stay. `good`: null if the request failed.
 void LandVerdicts(Cache &cache, const std::vector<std::string> &terms, const std::vector<bool> *good,
-                  std::exception_ptr error, std::chrono::steady_clock::time_point asked_at, int64_t kept_seconds) {
+                  std::shared_ptr<const ErrorData> error, std::chrono::steady_clock::time_point asked_at,
+                  int64_t kept_seconds) {
 	std::vector<std::shared_ptr<const bool>> values(terms.size());
 	std::vector<std::shared_ptr<Flight<bool>>> flights;
 	{
@@ -448,17 +459,17 @@ vector<bool> SiteNames::Check(ClientContext &context, Site &site, const vector<s
 		bool unknown_field = false;
 		if (!mine.empty()) {
 			const auto asked_at = Now();
-			const auto land_all = [&](const std::vector<bool> *good, std::exception_ptr error) {
+			const auto land_all = [&](const std::vector<bool> *good, std::shared_ptr<const ErrorData> error) {
 				LandVerdicts(*cache, mine, good, error, asked_at, kept);
 			};
 			try {
 				const auto good = Parse(context, site, mine, unknown_field);
 				land_all(&good, nullptr);
-			} catch (const InterruptException &) {
-				land_all(nullptr, nullptr);
+			} catch (const std::exception &e) {
+				land_all(nullptr, Shareable(e));
 				throw;
 			} catch (...) {
-				land_all(nullptr, std::current_exception());
+				land_all(nullptr, nullptr);
 				throw;
 			}
 		}
