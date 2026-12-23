@@ -35,7 +35,7 @@ SCAN_EVERY = 12
 # How many filters of each family must send a term, for SEED and CASES. Raise them when more of §4 is built: run this file
 # with --run and no other argument, and copy the column "sent". Families that are not listed need none.
 FLOORS: dict[str, int] = {"category": 16, "key_id": 13, "time": 18, "date": 6, "not_null": 5, "join": 5, "and_or": 2,
-                          "tree": 16, "other_de": 17, "other_dev": 10}
+                          "tree": 16, "other_de": 17, "other_dev": 10, "negated": 1}
 
 # ------------------------------------------------------------------ the data: the mock's seed, and these changes to it
 # Edge values that the seed lacks: names that two statuses share, a status without a category, fractions, negative numbers,
@@ -529,6 +529,12 @@ def directed(r: random.Random) -> list[Case]:
         "not_null": ["resolution IS NULL", "resolution IS NOT NULL", "assignee IS NOT NULL", "parent IS NOT NULL",
                      "priority IS NOT NULL", "due_date IS NOT NULL", "story_points IS NOT NULL", "customer_tier IS NOT NULL",
                      "promised_at IS NOT NULL", "kuehlmittel_typ IS NOT NULL", "description IS NOT NULL"],
+        # what Jira leaves out if it is sent as written: issues that have no value
+        "negated": ["status.name <> 'Done'", "priority.name NOT IN ('High', 'Low')", "resolution.name <> 'Done'",
+                    "assignee.id <> '712020:a0000002'", "reviewer.id NOT IN ('712020:a0000005')", "customer_tier.name <> 'Gold'",
+                    "severity_10035.name NOT IN ('S1')", "parent.key <> 'DEV-1'", "project.key <> 'SUP'", "story_points <> 1",
+                    "due_date <> DATE '2026-03-28'", "promised_at <> TIMESTAMPTZ '2026-03-28 22:59:59.999+00'",
+                    "NOT ('leak' IN labels)", "NOT ('API' IN components.name)", "status.category NOT IN ('undefined')"],
     }
     cases = [Case(family, where) for family, wheres in rows.items() for where in wheres]
     # labels and custom fields by the name of the field, which SELECT * does not show
@@ -777,7 +783,8 @@ def run(seed: int, n: int, build: Path) -> int:
     """In the build's CLI, going on after an error, so that one run shows every failure."""
     mock = os.environ["JIRA_MOCK_URL"]
     steps, total = statements(seed, n, mock)
-    script = [".mode list", "LOAD json;", "LOAD icu;"]
+    extension = build / "extension/jira/jira.duckdb_extension"  # DuckDB 2.0 links no extension into its CLI
+    script = [".mode list"] + ([f"LOAD {q(str(extension))};"] if extension.exists() else []) + ["LOAD json;", "LOAD icu;"]
     for kind, sql, *_ in steps:
         if kind != "comment":
             script += [f".print @@ {len(script)}", sql + ";"]
