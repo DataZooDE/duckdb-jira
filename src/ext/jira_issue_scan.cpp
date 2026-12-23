@@ -186,9 +186,8 @@ public:
 			throw IOException(error);
 		}
 		scan->Weigh(page.issues.size() + page.outside, bytes);
-		if (page.gone > 0) {
-			proof.Look(answer);
-		}
+		// always: whoever is not logged in may see an issue without some of its fields
+		proof.Look(answer);
 		if (!plan->Again(page.again)) {
 			throw IOException(Undelivered());
 		}

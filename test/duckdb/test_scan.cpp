@@ -29,6 +29,7 @@ namespace {
 constexpr const char *SEARCH = "/rest/api/3/search/jql";
 constexpr const char *FETCH = "/rest/api/3/issue/bulkfetch";
 constexpr const char *MYSELF = "/rest/api/3/myself";
+constexpr const char *FIELDS = "/rest/api/3/field";
 constexpr const char *REJECTED =
     "The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can "
     "be expired or revoked";
@@ -617,10 +618,9 @@ TEST_CASE("a value that does not fit is noted once, under the name of its column
 	      "issues story_points 10001 \"many\"");
 }
 
-TEST_CASE("an answer in which issues can be missing names the user, or /myself is asked", "[scan][login]") {
+TEST_CASE("every answer names the user, or /myself is asked", "[scan][login]") {
 	Db db;
 	const string sql = "SELECT id FROM scan_issues('j')";
-	const string by_key = sql + " WHERE key IN ('DEV-1', 'NOSUCH-1')";
 	db.Do(sql); // from now on /myself is known
 	const auto asked = [&] {
 		const auto n = db.Asked(MYSELF);
@@ -644,17 +644,65 @@ TEST_CASE("an answer in which issues can be missing names the user, or /myself i
 	asked();
 	// a proxy removed the name
 	CHECK(db.IdsOf(sql).size() == 81);
-	CHECK(asked() == (path == SEARCH ? 1 : 0)); // all issues of the blocks came: nothing to prove
+	CHECK(asked() == 1); // also for a block that brought all issues: fields can be missing in them
 	// the token was revoked, and nothing on the answer says so
-	if (path == SEARCH) {
-		db.Faults(Fault(MYSELF, 0, R"("revoke": true)"));
-		CHECK_THAT(db.ErrorOf(sql), ContainsSubstring("Jira 401 on GET /rest/api/3/myself"));
-		db.Reset();
-		user = "712020:a0000002";
-		CHECK_THAT(db.ErrorOf(sql),
-		           Is("Jira answered as another user than the one of secret 'j'. Run the statement again, "
-		              "and check that no proxy keeps answers for others"));
-	}
+	db.Faults(Fault(MYSELF, 0, R"("revoke": true)"));
+	CHECK_THAT(db.ErrorOf(sql), ContainsSubstring("Jira 401 on GET /rest/api/3/myself"));
+	db.Reset();
+	user = "712020:a0000002";
+	CHECK_THAT(db.ErrorOf(sql), Is("Jira answered as another user than the one of secret 'j'. Run the statement again, "
+	                               "and check that no proxy keeps answers for others"));
+}
+
+TEST_CASE("the list of fields names the user, or /myself is asked", "[metadata][login]") {
+	Db db;
+	bool nameless = false;
+	string user;
+	db.between.change = [&](const string &path, int, Between::Response &response) {
+		if (path == FIELDS && nameless) {
+			response.headers.erase("X-AACCOUNTID");
+			if (!user.empty()) {
+				response.set_header("X-AACCOUNTID", user);
+			}
+		}
+	};
+	const auto read = [&]() -> string {
+		try {
+			db.con.context->RunFunctionInTransaction([&] {
+				auto &context = *db.con.context;
+				MetadataOf(context, *SiteOf(context, "j"), RichText::TEXT, true);
+			});
+		} catch (std::exception &e) {
+			return ErrorData(e).RawMessage();
+		}
+		return "";
+	};
+	db.con.context->RunFunctionInTransaction([&] { SiteOf(*db.con.context, "j")->Me(*db.con.context); }); // as ATTACH
+	CHECK(read().empty());
+	CHECK(db.Asked(MYSELF) == 1); // the answer names the user
+	nameless = true;
+	CHECK(read().empty());
+	CHECK(db.Asked(MYSELF) == 2);
+	db.Faults(Fault(MYSELF, 0, R"("revoke": true)"));
+	CHECK_THAT(read(), ContainsSubstring("Jira 401 on GET /rest/api/3/myself"));
+	db.Reset();
+	user = "712020:a0000002";
+	CHECK_THAT(read(), ContainsSubstring("Jira answered as another user"));
+}
+
+TEST_CASE("half a character in the name of a field", "[metadata]") {
+	Db db;
+	db.between.change = [&](const string &path, int, Between::Response &response) {
+		if (path == FIELDS) {
+			response.set_content(R"([{"id": "summary", "name": "Text \ud83d", "schema": {"type": "string"}}])",
+			                     "application/json");
+		}
+	};
+	db.con.context->RunFunctionInTransaction([&] {
+		auto &context = *db.con.context;
+		const auto metadata = MetadataOf(context, *SiteOf(context, "j"), RichText::TEXT, true);
+		CHECK(metadata->columns.size() == 3);
+	});
 }
 
 TEST_CASE("issues that a block does not bring are gone only if the login holds", "[scan][login]") {
