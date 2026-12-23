@@ -19,8 +19,15 @@
 class Between {
 public:
 	using Response = jira_test_httplib::Response;
-	//! The n-th answer (from 0) of this path. Set before the first request.
-	std::function<void(const std::string &path, int n, Response &response)> change;
+	//! For the n-th answer (from 0) of a path.
+	using Changer = std::function<void(const std::string &path, int n, Response &response)>;
+
+	//! From now on. It keeps copies of what it needs: an answer that nobody waits for any more, as after an error, can
+	//! still be on its way when a test sets the next one or ends.
+	void Change(Changer changer) {
+		std::lock_guard<std::mutex> guard(lock);
+		change = std::move(changer);
+	}
 
 	explicit Between(const std::string &mock_p) : mock(mock_p) {
 		server.new_task_queue = [] {
@@ -64,11 +71,8 @@ private:
 			}
 		}
 		response.set_content(answer->body, answer->get_header_value("Content-Type"));
-		int n;
-		{
-			std::lock_guard<std::mutex> guard(lock);
-			n = seen[request.path]++;
-		}
+		std::lock_guard<std::mutex> guard(lock);
+		const auto n = seen[request.path]++;
 		if (change) {
 			change(request.path, n, response);
 		}
@@ -80,4 +84,5 @@ private:
 	std::thread runner;
 	std::mutex lock;
 	std::map<std::string, int> seen;
+	Changer change;
 };
