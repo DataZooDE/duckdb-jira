@@ -1,0 +1,172 @@
+# name: test/sql/mock/ping.test
+# description: jira_ping(secret): who the login is, or that the site refuses it
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM jira_ping('j'));
+----
+site	VARCHAR
+deployment	VARCHAR
+http_status	INTEGER
+ok	BOOLEAN
+user_id	VARCHAR
+user_name	VARCHAR
+time_zone	VARCHAR
+latency_ms	DOUBLE
+
+query IIIIIII
+SELECT site = '${JIRA_MOCK_URL}', deployment, http_status, ok, user_id, user_name <> '', time_zone FROM jira_ping('j');
+----
+true	Cloud	200	true	712020:a0000001	true	Europe/Berlin
+
+query I
+SELECT latency_ms > 0 AND latency_ms < 60000 FROM jira_ping('j');
+----
+true
+
+# each call asks the site, once, and says who is asking
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+FROM jira_ping('j');
+
+statement ok
+FROM jira_ping('j');
+
+statement ok
+CREATE MACRO asked() AS TABLE SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r;
+
+query IIII
+SELECT r->>'method', r->>'path', r->>'user', (r->>'user_agent') SIMILAR TO 'duckdb-jira/[0-9.]+' FROM asked();
+----
+GET	/rest/api/3/myself	admin@example.com	true
+GET	/rest/api/3/myself	admin@example.com	true
+
+# a wrong token is an answer, not an error
+statement ok
+CREATE SECRET wrong (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'wrong');
+
+query IIIIII
+SELECT deployment, http_status, ok, user_id, user_name, time_zone FROM jira_ping('wrong');
+----
+Cloud	401	false	NULL	NULL	NULL
+
+query II
+SELECT ok, http_status FROM jira_ping('wrong');
+----
+false	401
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "status": 403, "message": "No"}]');
+
+query II
+SELECT ok, http_status FROM jira_ping('j');
+----
+false	403
+
+# a secret that changes: the login of now, also in a statement that was prepared before
+statement ok
+PREPARE me AS SELECT user_id, http_status FROM jira_ping('j');
+
+query II
+EXECUTE me;
+----
+712020:a0000001	200
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+query II
+EXECUTE me;
+----
+712020:a0000002	200
+
+query II
+SELECT user_id, time_zone FROM jira_ping('j');
+----
+712020:a0000002	America/New_York
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'expired');
+
+query II
+EXECUTE me;
+----
+NULL	401
+
+statement ok
+CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+# a token that is revoked while DuckDB runs
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "revoke": true}]');
+
+query II
+SELECT ok, http_status FROM jira_ping('j');
+----
+false	401
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# what is no answer of Jira is an error that says what to look at
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "html": "<html><title>Log in</title></html>"}]');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 200 on GET /rest/api/3/myself: expected JSON, got HTML (a wrong site address, a login page or a proxy?). Check SITE of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "status": 404, "html": "<html>Your site is unavailable</html>"}]');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 404 on GET /rest/api/3/myself: expected JSON, got HTML (a wrong site address, a login page or a proxy?). Check SITE of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "set": {"accountId": null}}]');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira answered GET /rest/api/3/myself without an accountId. Check SITE of secret 'j', and that no proxy changes the answers
+
+statement ok
+CREATE SECRET nobody (TYPE jira, SITE 'http://127.0.0.1:1', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+SET jira_max_retries = 1;
+
+statement error
+FROM jira_ping('nobody');
+----
+IO Error: Jira did not answer GET /rest/api/3/myself after 2 attempts: cannot connect to 127.0.0.1:1. Check SITE of secret 'nobody' and the way to it; jira_max_retries is how often a request is repeated
+
+statement error
+FROM jira_ping(NULL);
+----
+jira_ping needs the name of a secret
+
+statement error
+FROM jira_ping('no such secret');
+----
+jira: no secret named 'no such secret' of TYPE jira

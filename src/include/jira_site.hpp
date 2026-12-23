@@ -1,4 +1,9 @@
 // One login on one site, shared by all catalogs of the DuckDB instance that use it.
+//
+// A Site is a handle under the name of one secret. What is remembered (the user, names, columns) belongs to the login,
+// so two secrets with the same site, address and token share it; it stays until the DuckDB instance is closed. Pauses
+// and the number of requests at a time belong to the address of the site and to the process. A changed secret is
+// another login: a catalog asks PresentSite for each statement, and a Site whose secret has changed sends nothing more.
 #pragma once
 
 #include <memory>
@@ -26,6 +31,7 @@ struct Myself {
 	std::string account_id, name, time_zone, locale;
 };
 
+//! Any thread may call any member; those with a context only while its query runs.
 class Site {
 public:
 	//! Defined in jira_site.cpp, like everything a Site keeps.
@@ -38,13 +44,31 @@ public:
 	//! One request until it is answered, for metadata: cancellable, checks external access. An answer that is not 2xx
 	//! throws jira_error's text with the advice for its kind.
 	Response Send(ClientContext &context, const Request &request);
+	//! Send without the last sentence: any answer of the site comes back, whatever its status.
+	Response Ask(ClientContext &context, const Request &request);
 	//! Kept for jira_metadata_ttl.
 	Myself Me(ClientContext &context, bool fresh = false);
-	//! Asks /myself now; error 5.
-	void ProveLogin(ClientContext &context);
-	//! X-Seraph-LoginReason; any thread.
+	//! The answer to Api().Myself(), for Me from now on. Throws like CheckAnswer.
+	Myself ReadMyself(const Response &answer);
+
+	//! An answer that brought nothing is only believed if it names the user of /myself (X-AACCOUNTID). False: the
+	//! header is missing, or names somebody else, or /myself was not asked yet. Then call ProveLogin once, after the
+	//! last such answer and before the last rows are reported. Sends nothing.
+	bool Proven(const Response &answer) const;
+	//! Asks /myself now; error 5. `answered_as`: X-AACCOUNTID of the answer that was not proven, if it had one: an
+	//! error if /myself still names another user.
+	void ProveLogin(ClientContext &context, const std::string &answered_as = std::string());
+
+	//! X-Seraph-LoginReason.
 	void CheckAnswer(const Response &answer) const;
-	//! Parts, policy, login, redactor, owner, streams.
+	//! What Send checks, for the pages of a scan: an answer that is not 2xx, not JSON or for nobody throws.
+	void CheckAnswer(const Request &request, const Response &answer) const;
+	//! For PageSource::Failed: throws why there is no answer.
+	[[noreturn]] void NoAnswer(const Request &request, const datazoo::http::Outcome &outcome) const;
+
+	//! Parts, policy, login, redactor, owner, streams. Whoever adds to policy.give_up or policy.observe calls what is
+	//! there; whoever needs more kept alive puts this owner into the own one. Throws if the site asked for a pause that
+	//! is longer than jira_max_retry_wait.
 	PagedScanOptions ScanOptions(ClientContext &context);
 	//! The lists of names of this site; lives as long as the Site.
 	SiteNames &Names();
@@ -55,7 +79,12 @@ private:
 	std::unique_ptr<State> state;
 };
 
+//! The secret as it is now.
+Credentials ReadSecret(ClientContext &context, const string &secret_name);
 shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name);
+//! For each statement on an attached catalog, when it is bound and again when it starts (it may have been prepared long
+//! ago): the login that its secret holds now. An error if that is for another site, user or provider than `attached`.
+shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached);
 //! By host; none or several: an error.
 string FindSecret(ClientContext &context, const string &attach_path);
 
