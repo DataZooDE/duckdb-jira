@@ -65,3 +65,32 @@ def test_at_most_10_fields_of_a_changelog(client):
     body = {"issueIdsOrKeys": ["DEV-1"], "fieldIds": [f"customfield_{n}" for n in range(11)]}
     r = client.post(f"{API}/changelog/bulkfetch", json=body)
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["Mock: at most 10 field ids can be given."])
+
+
+@pytest.mark.assumption("J-22")  # measured: the issues within one page come in no fixed order
+def test_the_issues_of_a_changelog_page_are_not_in_the_order_of_the_pages(client, mock):
+    """Pages go by issue id; within one, the mock gives the highest first, so that no reader can count on a place."""
+    mock.post("/change", json=[{"edit": key, "fields": {"summary": f"{key} {n}"}}
+                               for key in ("DEV-1", "DEV-2", "DEV-3") for n in range(3)]).raise_for_status()
+    ids = [client.get(f"{API}/issue/DEV-{n}").json()["id"] for n in (1, 2, 3)]
+    mock.post("/config", json={"max_list_page": 4}).raise_for_status()
+    body = {"issueIdsOrKeys": ids, "fieldIds": ["summary"], "maxResults": 1000}
+    pages, token = [], None
+    while True:
+        r = client.post(f"{API}/changelog/bulkfetch", json=body | ({"nextPageToken": token} if token else {})).json()
+        pages.append([(c["issueId"], len(c["changeHistories"])) for c in r["issueChangeLogs"]])
+        token = r.get("nextPageToken")
+        if not token:
+            break
+    one, two, three = ids
+    assert pages == [[(two, 1), (one, 3)], [(three, 2), (two, 2)], [(three, 1)]]
+
+
+@pytest.mark.assumption("J-52")  # the OpenAPI document (Comment, Visibility); not checked on a site
+def test_a_restricted_comment_that_somebody_else_edited(client):
+    comments = client.get(f"{API}/issue/DEV-5/comment").json()["comments"]
+    assert [c.get("visibility", {}).get("value") for c in comments] == [None, "Developers", None]
+    c = comments[1]
+    assert c["visibility"] == {"type": "role", "value": "Developers", "identifier": "Developers"}
+    assert c["updateAuthor"]["accountId"] != c["author"]["accountId"] and c["updated"] > c["created"]
+    assert read(client, "DEV-5", "comment")["comment"]["comments"] == comments

@@ -151,9 +151,10 @@ class Renderer:
 
     def comment(self, row: dict[str, Any]) -> dict[str, Any]:
         author = self.person(row["author"])
-        return {"self": f"{self.base}/issue/{row['issue_id']}/comment/{row['id']}", "id": str(row["id"]), "author": author,
-                "body": json.loads(row["body"]), "updateAuthor": author, "created": self.time(row["created"]),
-                "updated": self.time(row["updated"]), "jsdPublic": True}
+        out = {"self": f"{self.base}/issue/{row['issue_id']}/comment/{row['id']}", "id": str(row["id"]), "author": author,
+               "body": json.loads(row["body"]), "updateAuthor": self.person(row["update_author"]) or author,
+               "created": self.time(row["created"]), "updated": self.time(row["updated"]), "jsdPublic": True}
+        return out | ({"visibility": json.loads(row["visibility"])} if row["visibility"] else {})
 
     def worklog(self, row: dict[str, Any]) -> dict[str, Any]:
         author = self.person(row["author"])

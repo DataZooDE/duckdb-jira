@@ -31,7 +31,8 @@ TABLES = {
     "board_sprint": "id BIGINT, board_id BIGINT, sprint_id BIGINT",  # sprints that a board shows but another one made
     "issue": "id BIGINT, key VARCHAR, num BIGINT, restricted BOOLEAN, "
              + ", ".join(f'"{f.id}" {SQL_TYPES[f.kind]}' for f in STORED),
-    "comment": "id BIGINT, issue_id BIGINT, author VARCHAR, body VARCHAR, created TIMESTAMP, updated TIMESTAMP",
+    "comment": "id BIGINT, issue_id BIGINT, author VARCHAR, body VARCHAR, created TIMESTAMP, updated TIMESTAMP, "
+               "update_author VARCHAR, visibility VARCHAR",  # both NULL unless the seed edited and restricted it
     "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",

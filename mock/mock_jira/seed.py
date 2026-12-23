@@ -149,6 +149,11 @@ def load(store) -> None:
             when = found["created"] + (k + 2) * hour
             store.insert("worklog", issue_id=found["id"], author=PEOPLE[(n + k) % 4][0], comment=None, started=when - hour,
                          seconds=1800 * (k + 1), created=when, updated=when)
+    # One comment that a role alone may read, edited by somebody else a day later.
+    store.con.execute("UPDATE comment SET update_author = ?, updated = updated + INTERVAL 1 DAY, visibility = ? WHERE id = "
+                      "(SELECT c.id FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'DEV-5' ORDER BY c.id "
+                      "LIMIT 1 OFFSET 1)",
+                      [PEOPLE[0][0], json.dumps({"type": "role", "value": "Developers", "identifier": "Developers"})])
     for i, summary in enumerate(("Gehaltsrunde 2026", "Neue Kollegin in Halle 3")):
         issue(HR, TASK, summary, BASE + i * hour)
     # Issues created at the same time can get ids and keys in opposite order, as observed.
