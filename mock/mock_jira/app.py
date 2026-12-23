@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
@@ -36,7 +37,7 @@ def create_app() -> Flask:
             return None
         g.strict = request.headers.get("X-Mock-Strict", "true").lower() != "false"
         g.login_failed = False
-        g.fault = site.control.faults.take(request.method, request.path, asked_issues())
+        g.fault = site.control.faults.take(request.method, request.path, asked_issues(), by_id)
         try:
             g.user, g.login_failed = site.logins.user(request.headers.get("Authorization"))
             if g.fault and g.fault.spec.get("revoke"):
@@ -67,6 +68,11 @@ def create_app() -> Flask:
         written = [str(i) for i in sent.get("issueIdsOrKeys", [])] if isinstance(sent, dict) else []
         rows = site.store.issues(ADMIN, written)  # who asks is not known yet
         return {w.upper() for w in written} | {str(r["id"]) for r in rows} | {r["key"] for r in rows}
+
+    def by_id(path: str) -> str:
+        found = re.match(rf"({metadata.API}/issue/)([^/]+)(.*)", path)
+        row = found and site.store.issue(ADMIN, found[2])
+        return f"{found[1]}{row['id']}{found[3]}" if row else path
 
     def needs_login() -> None:
         if not g.user.name:

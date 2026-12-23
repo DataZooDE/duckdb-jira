@@ -118,3 +118,32 @@ def test_delay_and_unknown_faults(client, mock):
     mock.post("/faults", json=[{"path": "/", "status": 500, "times": 99}])
     mock.post("/reset")
     assert client.get(f"{API}/myself").status_code == 200
+
+
+def test_a_fault_on_one_issue_however_it_is_named(client, mock):
+    """A test writes the key, the extension asks by id, or the other way round."""
+    ids = {key: client.get(f"{API}/issue/{key}").json()["id"] for key in ("DEV-1", "DEV-2")}
+    mock.post("/faults", json=[{"path": f"{API}/issue/DEV-1/comment", "status": 503}])
+    assert client.get(f"{API}/issue/{ids['DEV-2']}/comment").status_code == 200
+    assert client.get(f"{API}/issue/{ids['DEV-1']}/worklog").status_code == 200
+    assert client.get(f"{API}/issue/{ids['DEV-1']}/comment").status_code == 503
+    mock.post("/faults", json=[{"path": f"{API}/issue/{ids['DEV-1']}/comment", "status": 503}])
+    assert client.get(f"{API}/issue/DEV-1/comment").status_code == 503
+
+
+def test_a_fault_on_exactly_one_path(client, mock):
+    mock.post("/faults", json=[{"path": "/rest/agile/1.0/board", "exact": True, "status": 503},
+                               {"path": f"{API}/issue/DEV-1", "exact": True, "status": 503}])
+    assert client.get("/rest/agile/1.0/board/1/sprint").status_code == 200
+    assert client.get("/rest/agile/1.0/board").status_code == 503
+    assert client.get(f"{API}/issue/DEV-10").status_code == 200
+    assert client.get(f"{API}/issue/DEV-1/comment").status_code == 200
+    assert client.get(f"{API}/issue/DEV-1").status_code == 503
+
+
+def test_a_board_that_is_refused_for_another_reason(client, mock):
+    """Beside the kanban board's 400, which only says that it has no sprints."""
+    mock.post("/faults", json=[{"path": "/rest/agile/1.0/board/1/sprint", "status": 400, "message": "Something else"}])
+    answers = [client.get(f"/rest/agile/1.0/board/{board}/sprint") for board in (1, 2)]
+    assert [(r.status_code, r.json()["errorMessages"][0]) for r in answers] == [
+        (400, "Something else"), (400, "The board does not support sprints")]

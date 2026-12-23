@@ -1,9 +1,11 @@
-"""Faults that a test orders: {"path": prefix, "method", "times": 1, "skip": 0} and one of
+"""Faults that a test orders: {"path": prefix, "method", "times": 1, "skip": 0, "exact": false} and one of
 
 do (changes made before the request is carried out, see changes.py), revoke (the asker's login stops working, from this
 request on), issue_errors (ids or keys that an issue/bulkfetch cannot deliver; only a request that asks for one of them counts; with
 message), status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
 arrive), set (members of the JSON answer to replace; null removes one), delay_ms.
+
+An issue in a path can be named by key or id, whatever the request uses. "exact": the path alone, not all that begin with it.
 """
 
 from __future__ import annotations
@@ -12,14 +14,14 @@ import datetime as dt
 import json
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from flask import Response
 
 from .changes import check
 from .errors import ApiError, error
 
-MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke"}
+MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke", "exact"}
 
 
 class Fault:
@@ -63,11 +65,14 @@ class Faults:
         for spec in self.waiting:
             check(spec.get("do", []))
 
-    def take(self, method: str, path: str, asked: set[str] = frozenset()) -> Fault | None:
-        """The first fault that fits; it is used up after `times` requests. asked: the issues of a bulkfetch, by id and key."""
+    def take(self, method: str, path: str, asked: set[str] = frozenset(), by_id: Callable[[str], str] = str) -> Fault | None:
+        """The first fault that fits; it is used up after `times` requests. asked: the issues of a bulkfetch, by id and key.
+        by_id: the path with its issue named by id."""
         with self.lock:
             for f in self.waiting:
-                if f["times"] <= 0 or not path.startswith(f["path"]) or f.get("method", method) != method:
+                fits = str.__eq__ if f.get("exact") else str.startswith
+                named = fits(path, f["path"]) or fits(by_id(path), by_id(f["path"]))
+                if f["times"] <= 0 or not named or f.get("method", method) != method:
                     continue
                 if "issue_errors" in f and not asked & {str(i).upper() for i in f["issue_errors"]}:
                     continue
