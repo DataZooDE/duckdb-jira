@@ -49,22 +49,13 @@ Attached CheckAccess(ClientContext &context, const RequestBind &bind) {
 	if (MaySend(access, bind.method, bind.path)) {
 		return attached;
 	}
-	const auto &name = attached.name;
-	if (access == Access::READ_ONLY && MaySend(Access::WRITABLE, bind.method, bind.path)) {
-		throw BinderException("'" + name +
-		                      "' is attached read-only. To change issues, attach the site once more for "
-		                      "writing: " +
-		                      SuggestAttach(attached, name + "_write", Access::WRITABLE));
-	}
-	const auto attach = SuggestAttach(attached, name + "_delete", Access::ALLOW_DELETE);
-	if (bind.method == "DELETE") {
-		throw BinderException("'" + name +
-		                      "' does not allow deletes. To delete issues, attach the site once more: " + attach);
+	// slice 6: errors 10 to 12 with their ATTACH to copy
+	if (bind.method == "DELETE" || MaySend(Access::WRITABLE, bind.method, bind.path)) {
+		throw BinderException(WritingNotBuilt(attached.name));
 	}
 	RequestError(bind.method + " " + bind.path +
-	             " can delete or replace records, or is not known to be harmless. It needs a catalog with "
-	             "ALLOW_DELETE: " +
-	             attach);
+	             " can delete or replace records, or is not known to be harmless. Writing to Jira is not built yet, so "
+	             "this version cannot send it");
 }
 
 unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &types,
@@ -145,10 +136,6 @@ bool IsJson(const string &body) {
 	return JsonDoc(yyjson_read(body.data(), body.size(), YYJSON_READ_BIGNUM_AS_RAW), yyjson_doc_free) != nullptr;
 }
 
-	if (StringUtil::Contains(response.Header("content-type"), "json")) {
-		throw IOException("Jira answered " + bind.method + " " + bind.path +
-		                  " with JSON that cannot be read: it may have been cut off on the way");
-	}
 //! The body as it came, or as a JSON string if it is not JSON and does not claim to be.
 Value JsonBody(const RequestBind &bind, const Response &response) {
 	const auto &body = response.body;
@@ -157,6 +144,10 @@ Value JsonBody(const RequestBind &bind, const Response &response) {
 	}
 	if (IsJson(body)) {
 		return Value(body).DefaultCastAs(LogicalType::JSON());
+	}
+	if (StringUtil::Contains(response.Header("content-type"), "json")) {
+		throw IOException("Jira answered " + bind.method + " " + bind.path +
+		                  " with JSON that cannot be read: it may have been cut off on the way");
 	}
 	const auto text = Utf8(body);
 	unique_ptr<yyjson_mut_doc, void (*)(yyjson_mut_doc *)> doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);

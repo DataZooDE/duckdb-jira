@@ -58,17 +58,17 @@ customfield_99999
 statement error
 UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-1';
 ----
-Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV'])
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
 statement error
 DELETE FROM j.issues WHERE key = 'DEV-1';
 ----
-'j' is attached read-only. To change issues
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
 statement error
 MERGE INTO j.issues USING (SELECT 'DEV-1' AS key) s ON issues.key = s.key WHEN MATCHED THEN UPDATE SET summary = 'x';
 ----
-'j' is attached read-only. To change issues
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
 # a prepared statement asks the catalog again when it runs
 statement ok

@@ -408,10 +408,7 @@ public:
 
 private:
 	[[noreturn]] void ReadOnly() {
-		const auto present = Options();
-		throw BinderException("'" + present.name +
-		                      "' is attached read-only. To change issues, attach the site once more for writing: " +
-		                      SuggestAttach(present, present.name + "_write", Access::WRITABLE));
+		throw BinderException(WritingNotBuilt(Options().name)); // slice 6: error 10 of duckdb-layer.md §12
 	}
 
 	const Attached attached;
@@ -654,6 +651,11 @@ public:
 
 Attached AttachedAs(ClientContext &context, const string &catalog) {
 	return Present(context, GetJiraCatalog(context, catalog).Options());
+}
+
+string WritingNotBuilt(const string &catalog) {
+	return "'" + catalog +
+	       "' is attached read-only: writing to Jira is not built yet, so this version cannot change issues";
 }
 
 string SuggestAttach(const Attached &present, const string &name, Access access) {
