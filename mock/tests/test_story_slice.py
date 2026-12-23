@@ -1,6 +1,7 @@
 """scripts/story_slice.py leaves out of the stories what belongs to another slice than test/sql/SLICE names."""
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -139,3 +140,7 @@ def test_on_any_site_run_only_stories_without_the_data_of_the_mock(tmp_path):
     args = ["--slice", "1", "--out", str(tmp_path), "--any-site"]
     assert main(args) == 0
     assert [p.stem for p in tmp_path.glob("*.test")] == ["first_five_minutes"]
+
+
+def test_the_repository_names_its_slice():
+    assert re.fullmatch(r"[0-9]\n", (ROOT / "test" / "sql" / "SLICE").read_text())
