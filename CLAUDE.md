@@ -20,7 +20,8 @@
 
 ## Filters: exact, superset, or not sent
 - A filter that Jira may answer with *fewer* rows than DuckDB must not be sent: that loses rows without an error.
-- `EXACT` (DuckDB does not check again) needs a contract test that ran against a real site. Until then: `SUPERSET`.
+- `EXACT` (DuckDB does not check again) needs a contract test that ran against a real site, and a value that never changes: Jira's
+  filters lag behind its values (J-34). Otherwise: `SUPERSET`.
 - The rules and their reasons are in `docs/decisions.md`.
 
 ## Mock

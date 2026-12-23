@@ -15,7 +15,7 @@ namespace jira {
 enum class Pushed {
 	REFUSED,  //!< not sent: DuckDB filters alone
 	SUPERSET, //!< sent; Jira may return more, so DuckDB checks again. May be left out at any time
-	EXACT     //!< sent; DuckDB does not check again. Nothing is exact until a contract test proves it on a real site
+	EXACT     //!< sent; DuckDB does not check again. Nothing is yet: Jira's filters lag behind its values
 };
 
 enum class PredOp { EQ, LT, LE, GT, GE, IN, IS_NOT_NULL, HAS_ELEMENT, AND, OR, OTHER };
