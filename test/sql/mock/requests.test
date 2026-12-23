@@ -1,0 +1,250 @@
+# name: test/sql/mock/requests.test
+# description: one request until it is answered: repeats, pauses, redirects, logs, the sandbox; the token shows nowhere
+# group: [jira]
+# With JIRA_MOCK_URL2: a pause is remembered per site for the whole process, so no other test may share the name.
+# Pauses of 90 seconds are in test/cpp/test_retry.cpp, with a clock that does not wait.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_URL2
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE MACRO asked() AS TABLE SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r;
+
+# what passes by itself is asked again
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/", "status": 503, "headers": {"Retry-After": "0"}}, {"path": "/rest/", "status": 429, "headers": {"Retry-After": "0"}}, {"path": "/rest/", "drop": "before"}]');
+
+query II
+SELECT ok, http_status FROM jira_ping('j');
+----
+true	200
+
+query I
+SELECT count(*) FROM asked();
+----
+4
+
+# but not for ever
+statement ok
+SET jira_max_retries = 2;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/", "status": 503, "message": "Down for maintenance", "headers": {"Retry-After": "0"}, "times": 100}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 503 on GET /rest/api/3/myself: Down for maintenance. The site is not available now. Try again later; jira_max_retries is how often a request is repeated, jira_max_retry_wait how long it may wait
+
+query I
+SELECT count(*) FROM asked();
+----
+3
+
+# what does not pass is not asked again
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/", "status": 500, "message": "Oops", "times": 100}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 500 on GET /rest/api/3/myself: Oops
+
+query I
+SELECT count(*) FROM asked();
+----
+1
+
+# Retry-After within jira_max_retry_wait: the request waits
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/", "status": 429, "headers": {"Retry-After": "1"}}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT ok FROM jira_ping('j');
+----
+true
+
+query II
+SELECT count(*), max((r->>'ts')::DOUBLE) - min((r->>'ts')::DOUBLE) BETWEEN 0.99 AND 3 FROM asked();
+----
+2	true
+
+# longer: it fails at once
+statement ok
+SET jira_max_retry_wait = 1;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/", "status": 429, "message": "Rate limit exceeded.", "headers": {"Retry-After": "3"}}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 429 on GET /rest/api/3/myself: Rate limit exceeded. The site limits the requests of this user and asks for a pause of 3 seconds. Try again later; jira_max_retries is how often a request is repeated, jira_max_retry_wait how long it may wait
+
+# and so does the next statement, without asking the site
+statement error
+FROM jira_ping('j');
+----
+IO Error: jira: the site asked for a pause, and 3 seconds of it are left; jira_max_retry_wait allows 1. Try again later, or SET jira_max_retry_wait = 3
+
+query I
+SELECT count(*) FROM asked();
+----
+1
+
+# another login on the same site shares the pause, another site does not
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement error
+FROM jira_ping('agent');
+----
+jira: the site asked for a pause
+
+statement ok
+CREATE SECRET other (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+query I
+SELECT ok FROM jira_ping('other');
+----
+true
+
+# whoever may wait longer, waits
+statement ok
+SET jira_max_retry_wait = 10;
+
+query I
+SELECT ok FROM jira_ping('j');
+----
+true
+
+# a redirect is not followed: the login goes to this site only
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/", "status": 302, "headers": {"Location": "${JIRA_MOCK_URL}/rest/api/3/myself?stolen=1"}}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 302 on GET /rest/api/3/myself: a redirect to another address. It is not followed, so that the login goes to this site only. Check SITE of secret 'j'
+
+query I
+SELECT count(*) FROM asked();
+----
+1
+
+# what a site repeats of the login is removed: as it is, in base64, percent-encoded; the e-mail address too
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', json_array(json_object('path', '/rest/', 'status', 400, 'message',
+  'a mock-token b ' || to_base64('admin@example.com:mock-token'::BLOB) || ' c admin%40example.com d admin@example.com')));
+
+statement error
+FROM jira_ping('j');
+----
+IO Error: Jira 400 on GET /rest/api/3/myself: a *** b *** c *** d ***
+
+# also where the text is cut
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', json_array(json_object('path', '/rest/', 'status', 400, 'html', repeat('x', 294) || 'mock-token')));
+
+statement error
+FROM jira_ping('j');
+----
+<REGEX>:.*xxx\*\*\*.*
+
+# DuckDB's log names the requests, without a login, as others do
+statement ok
+CALL enable_logging('HTTP');
+
+statement ok
+FROM jira_ping('j');
+
+statement ok
+CREATE SECRET wrong (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'wrong-token');
+
+statement ok
+FROM jira_ping('wrong');
+
+query II
+SELECT request.type, request.url FROM duckdb_logs_parsed('HTTP') WHERE request.url LIKE '%/rest/%' ORDER BY request.url;
+----
+GET	${JIRA_MOCK_URL}/rest/api/3/myself
+GET	${JIRA_MOCK_URL2}/rest/api/3/myself
+
+query I
+SELECT count(*) FROM duckdb_logs() l WHERE l::VARCHAR SIMILAR TO '.*(mock-token|wrong-token|Authorization|admin@example|YWRtaW5A).*' AND l.type = 'HTTP';
+----
+0
+
+# TLS is always checked: no setting turns it off
+query I
+SELECT count(*) FROM duckdb_settings() WHERE name LIKE 'jira%' AND (name LIKE '%verif%' OR name LIKE '%tls%' OR name LIKE '%ssl%');
+----
+0
+
+statement ok
+CREATE SECRET tls (TYPE jira, SITE 'https://127.0.0.1:1', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+SET jira_ca_cert_file = '__TEST_DIR__/no_such_ca.pem';
+
+statement error
+FROM jira_ping('tls');
+----
+<REGEX>:.*Invalid Input Error: jira: cannot read jira_ca_cert_file '.*no_such_ca.pem'.*
+
+statement ok
+COPY (SELECT 'no certificate') TO '__TEST_DIR__/empty_ca.pem' (FORMAT csv, HEADER false);
+
+statement ok
+SET jira_ca_cert_file = '__TEST_DIR__/empty_ca.pem';
+
+statement error
+FROM jira_ping('tls');
+----
+<REGEX>:.*Invalid Input Error: jira: cannot use jira_ca_cert_file '.*empty_ca.pem': the CA file holds no certificate.*
+
+# the sandbox: nothing leaves
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+FROM jira_ping('j');
+----
+Permission Error: Jira cannot be reached: enable_external_access is false in this session
+
+query I
+SELECT count(*) FROM asked();
+----
+0

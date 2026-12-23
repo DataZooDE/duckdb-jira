@@ -1,11 +1,287 @@
 #include "jira_site.hpp"
 
+#include "jira_error.hpp"
+#include "jira_extension.hpp"
+#include "jira_json.hpp"
+#include "jira_metadata.hpp"
+#include "jira_names.hpp"
+#include "jira_retry.hpp"
+
+#include "datazoo/http/httplib_transport.hpp"
+#include "datazoo/http_duckdb/query.hpp"
+
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/storage/object_cache.hpp"
+#include "duckdb_compat.hpp"
+
+#include <openssl/evp.h>
+
+#include <atomic>
+#include <cstdlib>
+#include <map>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
 namespace duckdb {
 namespace jira {
 
-static constexpr const char *NOT_YET = "jira: not implemented yet (package 1C)";
+namespace http = datazoo::http;
 
-struct Site::State {};
+namespace {
+
+constexpr const char *CANNOT = "Jira cannot be reached";
+constexpr const char *LIMITS = "Try again later; jira_max_retries is how often a request is repeated, "
+                               "jira_max_retry_wait how long it may wait";
+constexpr std::chrono::minutes TRANSPORT_AGE {5}; // a changed trust store of the system is noticed then
+constexpr size_t MAX_TRANSPORTS = 16;
+
+//! Of all parts, each with its length: what outlives a secret keeps only this.
+string Hash(const vector<string> &parts) {
+	string text;
+	for (auto &part : parts) {
+		text += std::to_string(part.size()) + ":" + part;
+	}
+	unsigned char digest[EVP_MAX_MD_SIZE];
+	unsigned int size = 0;
+	if (EVP_Digest(text.data(), text.size(), digest, &size, EVP_sha256(), nullptr) != 1) {
+		throw IOException("jira: SHA-256 is not available");
+	}
+	return string(reinterpret_cast<const char *>(digest), size);
+}
+
+//! What all requests of this process share.
+class Wire {
+public:
+	//! Never destroyed: OpenSSL may be gone before static destructors run. A forked child gets its own, because it must
+	//! neither use the parent's connections nor wait for a lock that another thread held at that moment.
+	static Wire &Get() {
+		static std::atomic<Wire *> wire {nullptr};
+		static std::once_flag once;
+		std::call_once(once, [] {
+			wire = new Wire();
+#ifndef _WIN32
+			pthread_atfork(nullptr, nullptr, [] { wire = new Wire(); });
+#endif
+		});
+		return *wire.load();
+	}
+
+	http::ConnectionPool pool;
+
+	//! One per address, kept for good: a pause that a site asked for outlives the query that ran into it.
+	std::shared_ptr<SiteTraffic> TrafficOf(const Origin &origin) {
+		std::lock_guard<std::mutex> guard(lock);
+		auto &traffic = traffics[origin.Base()];
+		if (!traffic) {
+			traffic = std::make_shared<SiteTraffic>();
+		}
+		return traffic;
+	}
+
+	//! Reading the trust store takes long, so one transport serves many requests. Throws std::invalid_argument for a CA
+	//! file without certificates.
+	std::shared_ptr<http::Transport> TransportOf(const string &ca_pem) {
+		const auto key = Hash({ca_pem});
+		const auto now = std::chrono::steady_clock::now();
+		std::lock_guard<std::mutex> guard(lock);
+		for (auto it = transports.begin(); it != transports.end();) {
+			it = now - it->second.made > TRANSPORT_AGE ? transports.erase(it) : std::next(it);
+		}
+		const auto found = transports.find(key);
+		if (found != transports.end()) {
+			return found->second.transport;
+		}
+		http::TransportConfig config; // its defaults: certificates are checked, 30 s to connect, 60 s without a byte
+		config.ca_pem = ca_pem;
+		config.user_agent = "duckdb-jira/" + JiraExtension().Version();
+		auto transport = std::make_shared<http::HttplibTransport>(config);
+		if (transports.size() >= MAX_TRANSPORTS) {
+			transports.clear();
+		}
+		transports[key] = {transport, now};
+		return transport;
+	}
+
+private:
+	struct Made {
+		std::shared_ptr<http::Transport> transport;
+		http::TimePoint made;
+	};
+	std::mutex lock;
+	std::map<string, std::shared_ptr<SiteTraffic>> traffics;
+	std::map<string, Made> transports;
+};
+
+Value Setting(ClientContext &context, const char *name) {
+	Value value;
+	duckdb_compat::TryGetContextSetting(context, name, value);
+	return value;
+}
+
+int64_t Number(ClientContext &context, const char *name) {
+	return Setting(context, name).GetValue<int64_t>(); // the settings refuse NULL
+}
+
+RetryLimits Limits(ClientContext &context) {
+	RetryLimits limits;
+	limits.max_retries = static_cast<int>(Number(context, "jira_max_retries"));
+	limits.max_wait_seconds = Number(context, "jira_max_retry_wait");
+	return limits;
+}
+
+std::shared_ptr<http::Transport> OpenTransport(ClientContext &context, const Origin &origin) {
+	string name, path, pem;
+	if (origin.Secure()) {
+		const auto setting = Setting(context, "jira_ca_cert_file");
+		name = "jira_ca_cert_file";
+		path = setting.IsNull() ? string() : setting.ToString();
+		if (path.empty()) {
+			const auto env = std::getenv("SSL_CERT_FILE");
+			name = "SSL_CERT_FILE";
+			path = env ? env : "";
+		}
+	}
+	if (!path.empty()) {
+		try {
+			auto file = FileSystem::GetFileSystem(context).OpenFile(path, FileFlags::FILE_FLAGS_READ);
+			pem.resize(static_cast<size_t>(file->GetFileSize()));
+			file->Read(&pem[0], pem.size());
+		} catch (std::exception &e) {
+			throw InvalidInputException("jira: cannot read " + name + " '" + path + "': " + ErrorData(e).RawMessage());
+		}
+		if (pem.empty()) { // the library would take the system's trust store
+			throw InvalidInputException("jira: cannot use " + name + " '" + path + "': the file is empty");
+		}
+	}
+	try {
+		return Wire::Get().TransportOf(pem);
+	} catch (std::invalid_argument &e) {
+		throw InvalidInputException("jira: cannot use " + name + " '" + path + "': " + e.what());
+	}
+}
+
+//! Fails at once if the site is known to want a longer pause than a request may wait.
+void CheckPause(const SiteTraffic &traffic, const RetryLimits &limits) {
+	const auto left = traffic.PauseLeft(std::chrono::steady_clock::now());
+	if (left > limits.max_wait_seconds) {
+		const auto seconds = std::to_string(left);
+		throw IOException("jira: the site asked for a pause, and " + seconds +
+		                  " seconds of it are left; jira_max_retry_wait allows " +
+		                  std::to_string(limits.max_wait_seconds) +
+		                  ". Try again later, or SET jira_max_retry_wait = " + seconds);
+	}
+}
+
+string PathOf(const Request &request) {
+	return request.target.substr(0, request.target.find('?'));
+}
+
+//! E-mail address and API token, for one origin.
+class BasicLogin : public http::Authenticator {
+public:
+	BasicLogin(const Credentials &login, string identity_p)
+	    : origin(login.origin), value("Basic " + http::Base64Encode(login.email + ":" + login.token)),
+	      identity(std::move(identity_p)) {
+	}
+	const Origin &For() const override {
+		return origin;
+	}
+	std::string Authorization(const std::string &, const http::Canceller &) override {
+		return value; // there is no better one
+	}
+	std::string Identity() const override {
+		return identity;
+	}
+
+private:
+	const Origin origin;
+	const string value, identity;
+};
+
+string IdentityOf(const Credentials &login) {
+	return Hash({login.provider, login.origin.Base(), login.email, login.token});
+}
+
+//! What is remembered about one login, for all its Sites.
+struct LoginState {
+	LoginState(const Credentials &login, const string &identity)
+	    : api(CloudApi(login.origin)), authenticator(std::make_shared<BasicLogin>(login, identity)),
+	      redactor(std::make_shared<http::Redactor>()) {
+		redactor->Add(login.token);
+		redactor->Add(login.email + ":" + login.token); // in base64: the header
+		redactor->Add(login.email);
+	}
+
+	const std::unique_ptr<SiteApi> api;
+	const std::shared_ptr<BasicLogin> authenticator;
+	const std::shared_ptr<http::Redactor> redactor;
+	SiteNames names;
+	SiteColumns columns;
+
+	std::mutex lock; // for what follows; never held while a request is under way
+	bool known = false;
+	Myself me;
+	http::TimePoint me_at;
+};
+
+//! The logins of one DuckDB instance.
+class Logins : public ObjectCacheEntry {
+public:
+	static string ObjectType() {
+		return "jira_logins";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx(); // never evicted
+	}
+
+	static std::shared_ptr<LoginState> Of(ClientContext &context, const Credentials &login, const string &identity) {
+		auto logins = ObjectCache::GetObjectCache(context).GetOrCreate<Logins>(ObjectType());
+		std::lock_guard<std::mutex> guard(logins->lock);
+		auto &state = logins->states[identity];
+		if (!state) {
+			state = std::make_shared<LoginState>(login, identity);
+		}
+		return state;
+	}
+
+private:
+	std::mutex lock;
+	std::map<string, std::shared_ptr<LoginState>> states;
+};
+
+//! What a scan uses until its last request is over, which can be after its query and after DETACH.
+struct ScanParts {
+	std::shared_ptr<http::Transport> transport;
+	std::shared_ptr<SiteTraffic> traffic;
+	std::shared_ptr<LoginState> login;
+};
+
+} // namespace
+
+struct Site::State {
+	Credentials credentials;
+	string identity;
+	std::shared_ptr<LoginState> login;
+
+	//! The secret was replaced or dropped: its old login is not used any more.
+	void CheckSecret(ClientContext &context) const {
+		if (IdentityOf(ReadSecret(context, credentials.secret_name)) != identity) {
+			throw InvalidInputException("jira: secret '" + credentials.secret_name +
+			                            "' was changed after this statement had read it. Run the statement again");
+		}
+	}
+	string LoginAdvice() const {
+		return "The site rejected the login of secret '" + credentials.secret_name +
+		       "'. Check its EMAIL and API_TOKEN; a token can be expired or revoked";
+	}
+	string Clean(const string &text) const {
+		return login->redactor->Redact(text);
+	}
+};
 
 Site::Site(std::unique_ptr<State> state_p) : state(std::move(state_p)) {
 }
@@ -13,47 +289,224 @@ Site::Site(std::unique_ptr<State> state_p) : state(std::move(state_p)) {
 Site::~Site() = default;
 
 const Credentials &Site::Login() const {
-	throw NotImplementedException(NOT_YET);
+	return state->credentials;
 }
 
 const SiteApi &Site::Api() const {
-	throw NotImplementedException(NOT_YET);
-}
-
-Response Site::Send(ClientContext &, const Request &) {
-	throw NotImplementedException(NOT_YET);
-}
-
-Myself Site::Me(ClientContext &, bool) {
-	throw NotImplementedException(NOT_YET);
-}
-
-void Site::ProveLogin(ClientContext &) {
-	throw NotImplementedException(NOT_YET);
-}
-
-void Site::CheckAnswer(const Response &) const {
-	throw NotImplementedException(NOT_YET);
-}
-
-PagedScanOptions Site::ScanOptions(ClientContext &) {
-	throw NotImplementedException(NOT_YET);
+	return *state->login->api;
 }
 
 SiteNames &Site::Names() {
-	throw NotImplementedException(NOT_YET);
+	return state->login->names;
 }
 
 SiteColumns &Site::Columns() {
-	throw NotImplementedException(NOT_YET);
+	return state->login->columns;
 }
 
-shared_ptr<Site> SiteOf(ClientContext &, const string &) {
-	throw NotImplementedException(NOT_YET);
+Response Site::Ask(ClientContext &context, const Request &request_p) {
+	http::RequireExternalAccess(context, CANNOT);
+	state->CheckSecret(context);
+	auto request = request_p;
+	if (request.origin != state->credentials.origin) {
+		throw InvalidInputException("jira: a request to another address than the site's");
+	}
+	request.brief = true; // it does not wait for the streams of a scan
+	const auto limits = Limits(context);
+	const auto traffic = Wire::Get().TrafficOf(request.origin);
+	CheckPause(*traffic, limits);
+	const auto transport = OpenTransport(context, request.origin);
+	const http::QueryCanceller canceller(context);
+
+	auto policy = RetryPolicy(limits, traffic, http::Clock::System());
+	const auto remember = policy.observe;
+	const auto logger = context.logger;
+	const auto redactor = state->login->redactor;
+	policy.observe = [&](const Request &sent, const http::Attempt &attempt) {
+		http::LogAttempt(*logger, redactor.get(), sent, attempt);
+		remember(sent, attempt);
+	};
+	http::Outcome outcome;
+	try {
+		outcome = http::Exchange({*transport, Wire::Get().pool, traffic->governor, http::Clock::System()}, request,
+		                         canceller.Get(), policy, state->login->authenticator.get())
+		              .Run();
+	} catch (std::invalid_argument &e) {
+		throw InvalidInputException(string("jira: ") + e.what());
+	}
+	if (outcome.attempt.failure == http::Failure::CANCELLED) {
+		canceller.Check(); // knows why
+		throw InterruptException();
+	}
+	if (!outcome.attempt.Answered()) {
+		NoAnswer(request, outcome);
+	}
+	return std::move(outcome.attempt.response);
 }
 
-string FindSecret(ClientContext &, const string &) {
-	throw NotImplementedException(NOT_YET);
+Response Site::Send(ClientContext &context, const Request &request) {
+	auto answer = Ask(context, request);
+	CheckAnswer(request, answer);
+	return answer;
+}
+
+void Site::CheckAnswer(const Response &answer) const {
+	const auto reason = answer.Header("x-seraph-loginreason");
+	if (!reason.empty() && reason != "OK") {
+		throw IOException("Jira answered as if nobody had logged in. " + state->LoginAdvice());
+	}
+}
+
+void Site::CheckAnswer(const Request &request, const Response &answer) const {
+	const auto start = answer.body.find_first_not_of(" \t\r\n");
+	const bool html = start != string::npos && answer.body[start] == '<';
+	if (answer.status >= 200 && answer.status < 300 && !html) {
+		CheckAnswer(answer);
+		return;
+	}
+	const auto method = request.method, path = state->Clean(PathOf(request));
+	if (answer.status >= 300 && answer.status < 400) {
+		throw IOException(
+		    "Jira " + std::to_string(answer.status) + " on " + method + " " + path +
+		    ": a redirect to another address. It is not followed, so that the login goes to this site only. "
+		    "Check SITE of secret '" +
+		    state->credentials.secret_name + "'");
+	}
+	auto error = ParseError(answer.status, state->Clean(answer.body)); // before the text is cut
+	if (error.kind != ErrorKind::NOT_JSON) {                           // else the words are ours
+		for (auto &message : error.messages) {
+			message = state->Clean(message); // JSON has more ways to write a character than the redactor knows
+		}
+		for (auto &field : error.fields) {
+			field.first = state->Clean(field.first);
+			field.second = state->Clean(field.second);
+		}
+	}
+	const auto pause = AskedPause(answer, http::Clock::System().UnixSeconds());
+	const auto asks = pause > 0 ? " and asks for a pause of " + std::to_string(pause) + " seconds" : string();
+	const auto login = answer.Header("x-seraph-loginreason");
+	string advice;
+	if (error.kind == ErrorKind::AUTH || (!login.empty() && login != "OK")) {
+		advice = state->LoginAdvice();
+	} else if (error.kind == ErrorKind::NOT_JSON) {
+		advice = "Check SITE of secret '" + state->credentials.secret_name + "'";
+	} else if (error.kind == ErrorKind::FORBIDDEN) {
+		advice = "The user of secret '" + state->credentials.secret_name + "' may not do this";
+	} else if (error.kind == ErrorKind::RATE_LIMITED) {
+		advice = "The site limits the requests of this user" + asks + ". " + LIMITS;
+	} else if (error.kind == ErrorKind::TRANSIENT) {
+		advice = "The site is not available now" + asks + ". " + LIMITS;
+	}
+	auto text = FormatError(error, method, path);
+	if (!advice.empty()) {
+		text += (text.back() == '.' ? " " : ". ") + advice;
+	}
+	throw IOException(text);
+}
+
+void Site::NoAnswer(const Request &request, const http::Outcome &outcome) const {
+	auto &attempt = outcome.attempt;
+	auto text = "Jira did not answer " + request.method + " " + state->Clean(PathOf(request)) +
+	            (outcome.attempts > 1 ? " after " + std::to_string(outcome.attempts) + " attempts" : string()) + ": " +
+	            state->Clean(attempt.error);
+	if (attempt.failure == http::Failure::TLS) {
+		text += ". If the site or a proxy uses a certificate authority of your own, name its file in jira_ca_cert_file";
+	} else if (attempt.failure != http::Failure::TOO_LARGE) {
+		text += ". Check SITE of secret '" + state->credentials.secret_name +
+		        "' and the way to it; jira_max_retries is how often a request is repeated";
+	}
+	throw IOException(text);
+}
+
+Myself Site::ReadMyself(const Response &answer) {
+	const auto request = Api().Myself();
+	CheckAnswer(request, answer);
+	const auto doc = ReadJson(answer.body);
+	const auto root = JsonRoot(doc);
+	Myself me;
+	me.account_id = JsonText(root, "accountId");
+	me.name = JsonText(root, "displayName");
+	me.time_zone = JsonText(root, "timeZone");
+	me.locale = JsonText(root, "locale");
+	if (me.account_id.empty()) {
+		throw IOException("Jira answered GET " + PathOf(request) + " without an accountId. Check SITE of secret '" +
+		                  state->credentials.secret_name + "', and that no proxy changes the answers");
+	}
+	auto &login = *state->login;
+	std::lock_guard<std::mutex> guard(login.lock);
+	login.known = true;
+	login.me = me;
+	login.me_at = std::chrono::steady_clock::now();
+	return me;
+}
+
+Myself Site::Me(ClientContext &context, bool fresh) {
+	if (!fresh) {
+		const auto ttl = Number(context, "jira_metadata_ttl");
+		auto &login = *state->login;
+		std::lock_guard<std::mutex> guard(login.lock);
+		const auto age = std::chrono::steady_clock::now() - login.me_at;
+		if (login.known && std::chrono::duration_cast<std::chrono::seconds>(age).count() < ttl) {
+			return login.me;
+		}
+	}
+	return ReadMyself(Ask(context, Api().Myself()));
+}
+
+bool Site::Proven(const Response &answer) const {
+	const auto user = answer.Header("x-aaccountid");
+	auto &login = *state->login;
+	std::lock_guard<std::mutex> guard(login.lock);
+	return login.known && user == login.me.account_id;
+}
+
+void Site::ProveLogin(ClientContext &context, const std::string &answered_as) {
+	const auto me = Me(context, true);
+	if (!answered_as.empty() && answered_as != me.account_id) {
+		throw IOException("Jira answered as another user than the one of secret '" + state->credentials.secret_name +
+		                  "'. Run the statement again, and check that no proxy keeps answers for others");
+	}
+}
+
+PagedScanOptions Site::ScanOptions(ClientContext &context) {
+	http::RequireExternalAccess(context, CANNOT); // before a CA file is read
+	state->CheckSecret(context);
+	const auto limits = Limits(context);
+	auto parts = std::make_shared<ScanParts>();
+	parts->traffic = Wire::Get().TrafficOf(state->credentials.origin);
+	CheckPause(*parts->traffic, limits);
+	parts->transport = OpenTransport(context, state->credentials.origin);
+	parts->login = state->login;
+
+	PagedScanOptions options {1,
+	                          static_cast<size_t>(Number(context, "jira_max_streams")),
+	                          nullptr,
+	                          {*parts->transport, Wire::Get().pool, parts->traffic->governor, http::Clock::System()}};
+	options.policy = RetryPolicy(limits, parts->traffic, http::Clock::System());
+	options.login = parts->login->authenticator;
+	options.redactor = parts->login->redactor;
+	options.owner = parts;
+	return options;
+}
+
+shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name) {
+	std::unique_ptr<Site::State> state(new Site::State());
+	state->credentials = ReadSecret(context, secret_name);
+	state->identity = IdentityOf(state->credentials);
+	state->login = Logins::Of(context, state->credentials, state->identity);
+	return make_shared_ptr<Site>(std::move(state));
+}
+
+shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached) {
+	auto &then = attached.Login();
+	auto site = SiteOf(context, then.secret_name);
+	auto &now = site->Login();
+	if (now.origin != then.origin || now.provider != then.provider || now.email != then.email) {
+		throw InvalidInputException(
+		    "jira: secret '" + then.secret_name +
+		    "' is for another site, user or provider than when it was attached. DETACH and ATTACH again");
+	}
+	return site;
 }
 
 } // namespace jira
