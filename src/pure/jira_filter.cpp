@@ -205,7 +205,8 @@ Translation Equality(const Pred &p, const std::string &clause) {
 		literals.push_back(literal);
 		terms.push_back(Term(clause + " = " + literal, true));
 	}
-	// /jql/parse is silent about a hidden issue in a list, not about one alone (J-6). An issue shows its hidden parent.
+	// /jql/parse is silent about a hidden issue in a list, not about one alone (J-6). An issue may show a hidden
+	// parent.
 	const bool alone = p.kind == FieldKind::USER || p.field_id == "parent";
 	return p.op != PredOp::IN || alone ? Join(PredOp::OR, terms) : InList(clause, literals, true);
 }
@@ -398,14 +399,14 @@ Translation NumberFilter(const Pred &p, const std::string &clause) {
 		if (!ReadNumber(v, number)) {
 			return NOT_SENT;
 		}
-		const bool this_whole = std::floor(number) == number;
-		whole = whole && this_whole;
-		literals.push_back("\"" + Whole(number) + "\"");
-		terms.push_back(this_whole ? Term(clause + " = " + literals.back())
-		                           : Range(PredOp::EQ, clause, Whole(std::floor(number)), Whole(std::ceil(number))));
+		const auto below = Whole(std::floor(number)), above = Whole(std::ceil(number));
 		if (p.op != PredOp::EQ && p.op != PredOp::IN) {
-			return Range(p.op, clause, Whole(std::floor(number)), Whole(std::ceil(number)));
+			return Range(p.op, clause, below, above);
 		}
+		literals.push_back("\"" + below + "\"");
+		terms.push_back(below == above ? Term(clause + " = " + literals.back())
+		                               : Range(PredOp::EQ, clause, below, above));
+		whole = whole && below == above;
 	}
 	return p.op == PredOp::IN && whole ? InList(clause, literals) : Join(PredOp::OR, terms);
 }
