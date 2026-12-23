@@ -103,6 +103,19 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - The extension's searches are sorted by `created`, then `key`. `created` never changes; a key does when an issue moves to another
   project, and in the order of keys it could jump to a part that was read already.
 - Page tokens hold the JQL in base64 and are never logged.
+- **Half a character** (package 1E). JSON can hold one half of a character beyond U+FFFF (`"\ud83d"`), for example where a text was
+  cut inside an emoji. The JSON reader then refuses the whole answer, up to 1000 issues. The scan replaces each such half by the
+  replacement character U+FFFD before it reads the answer, as browsers do: the row stays, and the place shows. Naming the issue in an error
+  would make the table unreadable until somebody repairs a text that Jira itself accepted. Nobody has seen Jira send one.
+- **The login is proven for every answer in which issues can be missing**, not only for empty ones: each page of a search, and
+  each block that did not bring all issues. If such an answer does not name the user of `/myself`, the last request of that search or block is
+  `/myself`. A token that is revoked in the middle would otherwise end the list early, without an error.
+- An issue is listed once, whatever Jira repeats. A page with only known issues, or 100 empty pages in a row that promise more, are an
+  error: the search would never end.
+- The blocks of the first page are small (200 issues with rich text), those of later pages up to 1000, each cut again by the weight of the
+  issues seen until then. A block that is too large or takes as long as the time-out is halved and not repeated; so is one
+  that a gateway ends with 504. Blocks that begin later ask for no more than that half.
+- An issue that Jira cannot deliver is asked for three times: in its block, in a tenth of it, alone. Then the statement fails.
 
 ## Writes
 
