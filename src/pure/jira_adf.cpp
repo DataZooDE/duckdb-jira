@@ -158,11 +158,17 @@ private:
 
 	std::string List(yyjson_val *list, bool ordered) {
 		std::vector<std::string> items;
+		if (++depth > MAX_DEPTH) { // here too: a list can stand in a list without Blocks in between
+			too_deep = true;
+		}
 		auto number = ordered ? yyjson_get_sint(JsonMember(JsonMember(list, "attrs"), "order")) : 0;
 		number = number > 0 && number < INT32_MAX ? number : 1;
 		size_t i, n;
 		yyjson_val *item;
 		yyjson_arr_foreach(JsonMember(list, "content"), i, n, item) {
+			if (too_deep) {
+				break;
+			}
 			const auto type = JsonText(item, "type");
 			std::string marker = "- ", text;
 			if (type == "taskItem") {
@@ -178,6 +184,7 @@ private:
 			}
 			items.push_back(marker + ReplaceLineBreaks(text, "\n" + std::string(marker.size(), ' ')));
 		}
+		depth--;
 		return Join(items, "\n");
 	}
 

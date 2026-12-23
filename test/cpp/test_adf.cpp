@@ -114,17 +114,39 @@ TEST_CASE("values that are no document", "[adf]") {
 
 TEST_CASE("absurd nesting is refused, not a crash", "[adf]") {
 	std::string open, close, out;
-	for (int i = 0; i < 200000; i++) {
-		open += R"({"type":"blockquote","content":[)";
-		close += "]}";
+	const auto nest = [&](const std::vector<std::string> &types, int times) {
+		open = close = "";
+		for (int i = 0; i < times; i++) {
+			for (auto &type : types) {
+				open += R"({"type":")" + type + R"(","content":[)";
+				close += "]}";
+			}
+		}
+		return Doc(open + Para("deep") + close);
+	};
+	// every way from a node to the ones inside it
+	const std::vector<std::vector<std::string>> ways {{"blockquote"},
+	                                                  {"panel"},
+	                                                  {"somethingNew"},
+	                                                  {"table"},
+	                                                  {"tableRow"},
+	                                                  {"tableCell"},
+	                                                  {"table", "tableRow", "tableCell"},
+	                                                  {"taskList"},
+	                                                  {"taskList", "taskItem"},
+	                                                  {"taskList", "bulletList"},
+	                                                  {"bulletList"},
+	                                                  {"bulletList", "listItem"},
+	                                                  {"orderedList", "listItem"},
+	                                                  {"decisionList", "decisionItem"},
+	                                                  {"listItem"},
+	                                                  {"expand", "taskList", "taskList"}};
+	for (auto &way : ways) {
+		INFO(way[0] << " " << way.back() << " " << way.size());
+		CHECK_FALSE(AdfToText(nest(way, 100000), out));
+		CHECK_FALSE(AdfToText(nest(way, 1000), out));
+		CHECK((AdfToText(nest(way, 20), out) && out.find("deep") != std::string::npos));
 	}
-	CHECK_FALSE(AdfToText(Doc(open + close), out));
-	open = close = "";
-	for (int i = 0; i < 50; i++) {
-		open += R"({"type":"blockquote","content":[)";
-		close += "]}";
-	}
-	CHECK((AdfToText(Doc(open + Para("deep") + close), out) && out == "deep"));
 }
 
 TEST_CASE("plain text becomes a document", "[adf]") {
