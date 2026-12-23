@@ -3,6 +3,7 @@
 # group: [jira_stories]
 # Holds on any site: answers are compared with the same question asked another way.
 
+#= from slice 4
 require jira
 
 require icu
@@ -145,3 +146,5 @@ query I
 SELECT count(*) FROM jira_conversion_failures();
 ----
 0
+
+#= end

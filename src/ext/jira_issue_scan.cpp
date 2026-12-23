@@ -6,7 +6,6 @@
 #include "jira_json.hpp"
 #include "jira_listing.hpp"
 #include "jira_login_proof.hpp"
-#include "jira_surrogates.hpp"
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -180,16 +179,15 @@ public:
 			return PageStep::SMALLER_PAGE;
 		}
 		scan->site->CheckAnswer(request, answer);
-		ReplaceHalfSurrogates(answer.body);
 		const auto bytes = answer.body.size();
 		std::string error;
-		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, page, error)) {
+		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, !scan->fields.empty(), page,
+		                     error)) {
 			throw IOException(error);
 		}
 		scan->Weigh(page.issues.size() + page.outside, bytes);
-		if (page.gone > 0) {
-			proof.Look(answer);
-		}
+		// always: whoever is not logged in may see an issue without some of its fields
+		proof.Look(answer);
 		if (!plan->Again(page.again)) {
 			throw IOException(Undelivered());
 		}

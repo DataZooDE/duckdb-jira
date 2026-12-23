@@ -87,6 +87,17 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, SECRET j);
 ----
 Binder Error: ATTACH: 'acme.atlassian.net' is not the site of secret 'j': ATTACH '${JIRA_MOCK_HOST}' AS j (TYPE jira, SECRET j)
 
+# a path that is no site can hold a login: it is not repeated (with https:// in front DuckDB 1.5 asks for httpfs before it asks us)
+statement error
+ATTACH 'me@example.com:hunter2@acme.atlassian.net' AS j (TYPE jira, SECRET j);
+----
+<REGEX>:Binder Error: ATTACH needs the address of a Jira site and nothing else, for example ATTACH 'acme\.atlassian\.net' AS j \(TYPE jira\)\s*
+
+statement error
+ATTACH 'me@example.com:hunter2@acme.atlassian.net' AS j (TYPE jira);
+----
+<REGEX>:Binder Error: ATTACH needs the address of a Jira site and nothing else, for example ATTACH 'acme\.atlassian\.net' AS j \(TYPE jira\)\s*
+
 query I
 SELECT count(*) FROM asked();
 ----
@@ -207,6 +218,19 @@ Binder Error: ATTACH: project 'DEV' does not exist, or secret 'j' may not see it
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
 
+# half a character in the name of a project, and in that of the user
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": [{"id": "10000", "key": "DEV", "name": "Pump \ud83d"}]}}, {"path": "/rest/api/3/myself", "set": {"displayName": "\ude00 Mara"}}]');
+
+statement ok
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+DETACH p;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
 # a site that ignores startAt must not keep ATTACH busy for ever
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "times": 3, "set": {"values": [{"id": "10000", "key": "DEV"}]}}]');
@@ -237,7 +261,7 @@ DETACH p;
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
 
-# --- writing to a read-only ATTACH: the statement to copy keeps every limit of this one
+# --- writing: no advice that would end in the next error (slice 6 has test/sql/pending/attach_write.test)
 
 statement ok
 CREATE SECRET "my secret" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
@@ -248,19 +272,7 @@ ATTACH '' AS "my jira" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], 
 statement error
 INSERT INTO "my jira".issues (summary) VALUES ('x');
 ----
-Binder Error: 'my jira' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf')
-
-# that statement is understood; only writing is missing so far
-statement error
-ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
-----
-writing to Jira is not built yet
-
-statement ok
-ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
-
-statement ok
-DETACH "my jira_write";
+Binder Error: 'my jira' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
 statement ok
 DETACH "my jira";
@@ -272,10 +284,10 @@ ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY);
 statement ok
 ATTACH OR REPLACE '' AS j (TYPE jira, SECRET j, READ_ONLY, PROJECTS ['DEV']);
 
-statement error
-INSERT INTO j.issues (summary) VALUES ('x');
+query I
+SELECT DISTINCT project.key FROM j.issues;
 ----
-READ_ONLY false, PROJECTS ['DEV'])
+DEV
 
 # --- CREATE, ALTER and DROP
 
@@ -284,6 +296,32 @@ statement error
 CREATE TABLE j.mine AS SELECT 1 AS a;
 ----
 CREATE TABLE is not supported on an attached Jira site. To keep a result, create it in a local database, for example: CREATE TABLE memory.main.my_copy AS SELECT ...
+
+# DuckDB binds an index before it looks whether the database is read-only, and its own way writes into the scan's memory as
+# if it were one of DuckDB's tables
+loop i 0 20
+
+statement error
+CREATE INDEX idx ON j.issues(key);
+----
+CREATE INDEX is not supported on an attached Jira site; change the data model in Jira
+
+statement error
+CREATE UNIQUE INDEX idx ON j.issues(key, summary);
+----
+CREATE INDEX is not supported on an attached Jira site; change the data model in Jira
+
+query I
+SELECT count(*) FROM j.issues WHERE key = 'DEV-1';
+----
+1
+
+endloop
+
+statement error
+ALTER TABLE j.issues ADD PRIMARY KEY (key);
+----
+<REGEX>:.*(is not supported on an attached Jira site|attached in read-only mode).*
 
 # DuckDB itself refuses all others on a read-only database
 statement error

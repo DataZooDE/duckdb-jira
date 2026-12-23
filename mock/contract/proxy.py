@@ -40,6 +40,7 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 MAX_BODY = 2 * 1024 * 1024
 MAX_ANSWER = 64 * 1024 * 1024
 BATCH = 1000  # ids in one bulkfetch
+NOT_LOGGED_IN = b"Client must be authenticated to access this resource."  # to a wrong token: a sentence, not JSON
 PROJECT_MEMBERS = ("self", "id", "key", "name", "projectTypeKey", "simplified", "style", "archived")
 PASSED_ON = re.compile(r"retry-after|x-ratelimit-.*|ratelimit-.*|x-seraph-loginreason|x-aaccountid")
 BULKFETCHES = (f"{API}/issue/bulkfetch", f"{API}/changelog/bulkfetch")
@@ -365,6 +366,8 @@ class Proxy:
             return message(502, "proxy: the site answered with a redirect, which is not followed")
         if not r.content:
             return Answer(r.status_code, b"", headers)
+        if r.status_code == 401 and r.content.strip() == NOT_LOGGED_IN:
+            return Answer(401, NOT_LOGGED_IN, headers)
         try:
             data = r.json()
         except (ValueError, RecursionError):

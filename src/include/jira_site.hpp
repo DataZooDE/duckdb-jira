@@ -49,7 +49,7 @@ public:
 	//! Kept for jira_metadata_ttl.
 	Myself Me(ClientContext &context, bool fresh = false);
 	//! The answer to Api().Myself(), for Me from now on. Throws like CheckAnswer.
-	Myself ReadMyself(const Response &answer);
+	Myself ReadMyself(Response &answer);
 
 	//! An answer that brought nothing is only believed if it names the user of /myself (X-AACCOUNTID). False: the
 	//! header is missing, or names somebody else, or /myself was not asked yet. Then call ProveLogin once, after the
@@ -61,8 +61,10 @@ public:
 
 	//! X-Seraph-LoginReason.
 	void CheckAnswer(const Response &answer) const;
-	//! What Send checks, for the pages of a scan: an answer that is not 2xx, not JSON or for nobody throws.
-	void CheckAnswer(const Request &request, const Response &answer) const;
+	//! What Send checks, for the pages of a scan: an answer that is not 2xx, not JSON or for nobody throws. Nobody
+	//! reads a body before this: it replaces half characters in JSON (jira_surrogates.hpp), which would make all of it
+	//! unreadable.
+	void CheckAnswer(const Request &request, Response &answer) const;
 	//! For PageSource::Failed: throws why there is no answer.
 	[[noreturn]] void NoAnswer(const Request &request, const datazoo::http::Outcome &outcome) const;
 
@@ -89,6 +91,8 @@ shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name);
 //! For each statement on an attached catalog, when it is bound and again when it starts (it may have been prepared long
 //! ago): the login that its secret holds now. An error if that is for another site, user or provider than `attached`.
 shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached);
+//! ParseSite for the path of an ATTACH. The error does not repeat the path, which can hold a login.
+Origin ParseAttachPath(const string &path);
 //! By host; none or several: an error.
 string FindSecret(ClientContext &context, const string &attach_path);
 

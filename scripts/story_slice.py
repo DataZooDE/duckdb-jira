@@ -3,9 +3,10 @@
 
 Stories hold their final text from the start. What needs a later slice stands between `#= from slice N` (or
 `#= only slice N`, `#= only slice N-M`) and `#= end`, each on a line of its own, between records. In the copy those
-lines and the parts left out are empty, so a line keeps its number (docs/design/duckdb-layer.md, 14).
+lines and the parts left out are empty, so a line keeps its number (docs/design/duckdb-layer.md, 14). A story of which no
+statement is left is not copied. With --any-site neither is one that needs the mock's own data (require-env JIRA_STORY_MOCK).
 
-    scripts/story_slice.py [--slice N] [--src test/sql/stories] [--out build/stories]
+    scripts/story_slice.py [--slice N] [--any-site] [--src test/sql/stories] [--out build/stories]
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MARK = re.compile(r"#= (?:from slice (\d+)|only slice (\d+)(?:-(\d+))?|(end))")
+RECORD = re.compile(r"^(statement|query)\b", re.M)
+NEEDS_MOCK = re.compile(r"^require-env JIRA_STORY_MOCK$", re.M)
 
 
 def cut(text: str, slice_: int, name: str = "story") -> str:
@@ -57,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, default=ROOT / "build" / "stories")
     p.add_argument("--slice-file", type=Path, default=ROOT / "test" / "sql" / "SLICE")
     p.add_argument("--slice", type=int, help="instead of the number in the file")
+    p.add_argument("--any-site", action="store_true", help="only stories that hold on any site")
     args = p.parse_args(argv)
     try:
         if args.out.resolve() == args.src.resolve():
@@ -67,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"no story in {args.src}")
         # all of them are read before the first is written: a mistake leaves no half copy
         copies = {s.name: cut(s.read_text(encoding="utf-8"), slice_, s.name) for s in stories}
+        copies = {name: text for name, text in copies.items() if RECORD.search(text)}
+        if args.any_site:
+            copies = {name: text for name, text in copies.items() if not NEEDS_MOCK.search(text)}
+        if not copies:
+            raise ValueError(f"no story for slice {slice_}")
         args.out.mkdir(parents=True, exist_ok=True)
         for old in args.out.glob("*.test"):
             if old.name not in copies:

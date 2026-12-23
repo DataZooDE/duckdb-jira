@@ -16,19 +16,44 @@ it is documented for users. After its own writes the extension adds the ids it c
 
 | Not sent | Reason |
 |---|---|
-| `!=`, `NOT IN`, `IS NULL` | Jira leaves out empty values (J-8); when a field counts as empty for Jira differs from NULL. |
+| `!=`, `NOT IN`, `IS NULL` | Jira leaves out empty values (J-8); when a field counts as empty for Jira differs from NULL. Exceptions: `status.category`, whose other values are all known, and `resolution IS NULL` (J-50), if `SiteFacts` allows it. |
 | Text comparisons, `LIKE` | `~` searches by word stem and misses parts of words (J-10); `=` on a text finds nothing (J-6). |
-| Names made of digits, `EMPTY`, `NULL`, `Unresolved`, names with spaces at an end | JQL reads them as an id, a keyword or a trimmed text. |
+| Names of options, versions, components and labels made of digits, `EMPTY`, `NULL`, or with white space of any kind at an end | JQL reads them as an id, a keyword or a trimmed text. |
+| Texts with U+FFFD | The scan writes this character for half a one, so Jira may hold another text. |
 | Names of statuses, types, priorities, resolutions | Jira translates them, JQL may know only the original, and two can share a name. The ids of all that show the name are sent instead, from the site's own lists; without an id, nothing. |
+| An id of these that is also the *name* of another entry (priorities named 1 to 5) | Which of the two `priority IN (4)` means is not measured. So a filter on `.id` needs the lists as well. |
 | Project names | A key wins over a name, and one project's name can be another's key. |
 | Sprint names | Not unique. |
 | Ranges of ids or keys | Jira compares the numbers in the keys, DuckDB the ids or the texts (J-4). |
 | `timespent` and similar | The clause reads a bare number as minutes. |
+| `IS NOT NULL` of a text, a list or the parent | A text can be empty for Jira and not NULL here; what `parent IS NOT EMPTY` leaves out is not measured. |
+| Custom fields that hold texts, users, versions or components as lists, and custom fields of statuses, projects or issues | Many come from apps, and how their clauses compare is not measured. |
+| Times and dates before 1900 | Which calendar Jira uses there is not known. |
 
 Widened, because the comparison is coarser or in another zone than DuckDB's: times to whole minutes, with every UTC
-offset that can apply (all that exist if the user's zone is unknown); dates by a day; fractions to whole numbers.
+offset that can apply (all that exist if the user's zone is unknown, or before 1973, when some offsets had seconds); dates by a
+day; fractions to whole numbers, also inside an `IN`, which then becomes an `OR`.
 
-An `AND` may lose a part that cannot be sent; an `OR` may not.
+An `AND` may lose a part that cannot be sent; an `OR` may not. A part that finds nothing (only projects that the user cannot see)
+makes an `AND` find nothing and is left out of an `OR`.
+
+The translation (package 2A) also decides:
+
+- **`parent.key IN (...)` and `parent.id IN (...)` are sent as an `OR`** of single terms. `/jql/parse` is silent about an unknown issue beside a
+  known one in a list, but reports one alone (J-6). If an issue shows a parent that the user cannot see, the list would lose
+  that issue without a word. For users the `OR` is in the design.
+- **What is checked** with `/jql/parse`: every term with a custom field, and every value that no list has confirmed (labels, versions,
+  components, parents, users, keys, ids written by the user). Not checked: ids from the lists, categories, and times and dates of system
+  fields. The extension writes these itself, and `now()` in a filter would cost a request for each query.
+- **`undefined` is a category**, as the column shows it for a status without one. It is no mistake (error 8), though the text of that
+  error does not name it.
+- **Error 8 for a list** names the first wrong value and shows the whole list corrected. If one of its words has no category, the sentence with the
+  right SQL is left out. The words of Jira's screen are understood in any case, in English only.
+- **Open measurements:** M-4 and M-16 are switches in `SiteFacts`, off until somebody turns them on; M-21 is decided by `ids_of`,
+  which answers false for other languages; a user's name (M-22) is refused in `Literal`, where a comment says what to change.
+
+A property test compares random filters over random issues with a small JQL that takes, where the site's behaviour is not
+known, the reading that finds fewer issues.
 
 ## Virtual columns for custom fields (spike S-1, 0D)
 
@@ -51,7 +76,8 @@ and keep `jira_describe`. It does not help a script that *writes* by field id. M
 | `UPDATE`/`DELETE`: in `WHERE` or on the right of `SET` | binds | same |
 | `UPDATE ... SET customfield_...`, `INSERT (customfield_...)` | column not found | same |
 | `UPDATE ... RETURNING customfield_...` | not found | same |
-| `DELETE ... RETURNING customfield_...` (or `rowid` on 1.5.6) | **INTERNAL error** ("inequal types") | not found |
+| `DELETE ... RETURNING customfield_...` | **INTERNAL error** ("inequal types") | not found |
+| `DELETE ... RETURNING rowid` | **INTERNAL error** | **INTERNAL error** |
 
 The error for an unknown name suggests real columns only.
 
@@ -70,8 +96,8 @@ What the code has to do (1D):
 - One query can ask for the label and `customfield_N`: two column ids, one Jira field. Ask once, fill both.
 - Table filters differ between the lines, virtual or not: 2.0 wraps `IN` and `OR` as optional filters; a struct member
   arrives as `struct_extract` on 2.0 and `struct_extract_at` on 1.5.6.
-- `DELETE ... RETURNING` is refused anyway (design §8), but on 2.0.1 a virtual column in it fails while DuckDB plans, before
-  `PlanDelete` is called. A clean refusal needs an earlier check; none was tried.
+- `DELETE ... RETURNING` is refused anyway (design §8), but a virtual column in it, on 1.5.6 only `rowid`, fails while DuckDB plans,
+  before `PlanDelete` is called. A clean refusal needs an earlier check; none was tried.
 - Not tried: `late_materialization` (leave it off), a real Jira scan.
 
 ## A user's own JQL, and an empty answer
@@ -104,18 +130,50 @@ The search answer can also carry `warnings`, among them that the result was cut 
   project, and in the order of keys it could jump to a part that was read already.
 - Page tokens hold the JQL in base64 and are never logged.
 - **Half a character** (package 1E). JSON can hold one half of a character beyond U+FFFF (`"\ud83d"`), for example where a text was
-  cut inside an emoji. The JSON reader then refuses the whole answer, up to 1000 issues. The scan replaces each such half by the
-  replacement character U+FFFD before it reads the answer, as browsers do: the row stays, and the place shows. Naming the issue in an error
+  cut inside an emoji. The JSON reader then refuses the whole answer, up to 1000 issues. Each such half is replaced by the
+  replacement character U+FFFD before anybody reads the answer (`Site::CheckAnswer`, so for scans, lists and `jira_request` alike), as browsers do: the row stays, and the place shows. Naming the issue in an error
   would make the table unreadable until somebody repairs a text that Jira itself accepted. Nobody has seen Jira send one.
-- **The login is proven for every answer in which issues can be missing**, not only for empty ones: each page of a search, and
-  each block that did not bring all issues. If such an answer does not name the user of `/myself`, the last request of that search or block is
-  `/myself`. A token that is revoked in the middle would otherwise end the list early, without an error.
+- **The login is proven for every answer**, not only for empty ones: each page of a search, each block of issues, the lists of fields and
+  projects. If one does not name the user of `/myself`, the last request of that search, block or list is `/myself`. A token that is revoked in
+  the middle would otherwise end the list early, or bring public issues without some of their fields, and no error. Jira names the user on
+  each answer, so this costs no request unless a proxy removes the header.
+- **An issue without the object `fields` is an error**; a single field that is missing is NULL (J-31).
 - An issue is listed once, whatever Jira repeats. A page with only known issues, or 100 empty pages in a row that promise more, are an
   error: the search would never end.
 - The blocks of the first page are small (200 issues with rich text), those of later pages up to 1000, each cut again by the weight of the
   issues seen until then. A block that is too large or takes as long as the time-out is halved and not repeated; so is one
   that a gateway ends with 504. Blocks that begin later ask for no more than that half.
 - An issue that Jira cannot deliver is asked for three times: in its block, in a tenth of it, alone. Then the statement fails.
+
+## Login, catalog and columns (slice 1)
+
+- **What is remembered belongs to the login** (site, address, token), not to the name of a secret or a catalog: two secrets with one login share
+  it, and a changed token starts anew. A statement whose secret changes after it was bound ends with an error; it does not go on with the old
+  login. If the secret now names another site or user, the catalog must be attached again.
+- **Pauses belong to the site and the process.** If one is longer than `jira_max_retry_wait`, the next statement fails at once and says how many
+  seconds are left, instead of waiting for nothing.
+- **ATTACH asks for the user, the fields and the projects** each time, so a wrong token or project fails there. Later, listing tables asks the site nothing: `SHOW
+  TABLES` in one catalog must not depend on another site that is slow or gone. It shows the columns as they were read last.
+- **A changed list of columns makes a new table entry**; the old one stays until DETACH, because a query may still use it.
+- **`ATTACH OR REPLACE` always replaces.** DuckDB would keep the old catalog if it saw no difference, and with it the old `PROJECTS`.
+- **Every ATTACH is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
+  a write say so and give no ATTACH to copy: it would only lead to the next error.
+- **A path that is no site is not repeated in the error**: it can hold a login (`https://user:token@host`). DuckDB 1.5 itself
+  repeats it if it begins with `https://` and httpfs is not loaded: it fails before the extension is asked, and we cannot change that.
+- **What DuckDB does by default for its own tables must be overridden.** `CREATE INDEX` is planned before DuckDB looks whether the
+  database is read-only, and its default wrote into the memory of our scan.
+- **A value that does not fit its column is NULL** and is listed once in `jira_conversion_failures()`, also if the query names the column twice. One odd value
+  must not end a scan of a whole project.
+- Of the filters only `id` and `key` with `=` and `IN` are used so far, to fetch these issues without a search. DuckDB keeps all filters, because
+  Jira finds an issue by an old key and in any case.
+
+## Tests (slice 1)
+
+- **Stories run twice:** in DuckDB's test runner, which has the extension linked in, and in a stock CLI that loads the shipped file. A story that would
+  be skipped is a failure, and one that belongs to a later slice is not copied, so neither looks like a pass.
+- **On a real site they run through the proxy.** It passes on the site's one plain sentence for a wrong token, because a story asserts it; any other answer that is not JSON is replaced.
+- **The sanitizers need DuckDB built with them** (`make asan`, `make tsan`). With a normal DuckDB, AddressSanitizer does not see what DuckDB
+  writes into our memory, and ThreadSanitizer, not seeing DuckDB's own locks and atomics, reports the hand-over of tasks as races.
 
 ## Writes
 

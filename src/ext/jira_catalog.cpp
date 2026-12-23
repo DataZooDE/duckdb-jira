@@ -378,6 +378,16 @@ public:
 		throw NotImplementedException(NoTables("CREATE TABLE"));
 	}
 
+	// DuckDB's own way casts the scan's bind data to that of its tables and writes into it.
+	unique_ptr<LogicalOperator> BindCreateIndex(Binder &, CreateStatement &, TableCatalogEntry &,
+	                                            unique_ptr<LogicalOperator>) override {
+		NotSupported("CREATE INDEX");
+	}
+	unique_ptr<LogicalOperator> BindAlterAddIndex(Binder &, TableCatalogEntry &, unique_ptr<LogicalOperator>,
+	                                              unique_ptr<CreateIndexInfo>, unique_ptr<AlterTableInfo>) override {
+		NotSupported("ALTER TABLE");
+	}
+
 	// Writing is not built yet (slice 6), so every ATTACH is read-only; DuckDB plans before it looks at that.
 	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &,
 	                             optional_ptr<PhysicalOperator>) override {
@@ -398,10 +408,7 @@ public:
 
 private:
 	[[noreturn]] void ReadOnly() {
-		const auto present = Options();
-		throw BinderException("'" + present.name +
-		                      "' is attached read-only. To change issues, attach the site once more for writing: " +
-		                      SuggestAttach(present, present.name + "_write", Access::WRITABLE));
+		throw BinderException(WritingNotBuilt(Options().name)); // slice 6: error 10 of duckdb-layer.md §12
 	}
 
 	const Attached attached;
@@ -485,13 +492,9 @@ AttachRequest ParseOptions(const AttachInfo &info, bool read_only) {
 
 //! The path of an ATTACH that names a secret must be its site, or be left out.
 bool PathNames(const string &path, const Origin &site) {
-	try {
-		const auto named = ParseSite(path);
-		// without a scheme the path names a host; the scheme is the secret's
-		return path.find("://") == string::npos ? HostOf(named) == HostOf(site) : named == site;
-	} catch (std::invalid_argument &) {
-		return false;
-	}
+	const auto named = ParseAttachPath(path);
+	// without a scheme the path names a host; the scheme is the secret's
+	return path.find("://") == string::npos ? HostOf(named) == HostOf(site) : named == site;
 }
 
 //! Key and id of every project that the login sees.
@@ -648,6 +651,11 @@ public:
 
 Attached AttachedAs(ClientContext &context, const string &catalog) {
 	return Present(context, GetJiraCatalog(context, catalog).Options());
+}
+
+string WritingNotBuilt(const string &catalog) {
+	return "'" + catalog +
+	       "' is attached read-only: writing to Jira is not built yet, so this version cannot change issues";
 }
 
 string SuggestAttach(const Attached &present, const string &name, Access access) {

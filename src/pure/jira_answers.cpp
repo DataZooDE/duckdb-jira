@@ -201,7 +201,7 @@ bool ReadListedPage(const std::string &body, ListedPage &out, std::string &error
 }
 
 bool ReadFetchedPage(std::string &&body, const std::vector<std::string> &asked, Asked how, const ProjectScope &scope,
-                     FetchedPage &out, std::string &error) {
+                     bool with_fields, FetchedPage &out, std::string &error) {
 	Reader reader("Jira's issue/bulkfetch", error);
 	FetchedPage page;
 	const bool parsed = reader.Parse(body, page.doc);
@@ -238,6 +238,10 @@ bool ReadFetchedPage(std::string &&body, const std::vector<std::string> &asked, 
 		}
 		if (Reader::OnlyText(entry, "key").empty()) {
 			return reader.Fail("issue " + id + " came without a usable key");
+		}
+		yyjson_val *fields;
+		if (with_fields && (!Reader::Single(entry, "fields", fields) || !yyjson_is_obj(fields))) {
+			return reader.Fail("issue " + id + " came without its fields");
 		}
 		bool inside;
 		if (!CheckProject(reader, entry, id, scope, inside)) {

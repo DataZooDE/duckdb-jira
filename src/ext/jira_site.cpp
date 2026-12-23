@@ -6,6 +6,7 @@
 #include "jira_metadata.hpp"
 #include "jira_names.hpp"
 #include "jira_retry.hpp"
+#include "jira_surrogates.hpp"
 
 #include "datazoo/http/httplib_transport.hpp"
 #include "datazoo/http_duckdb/query.hpp"
@@ -357,7 +358,11 @@ void Site::CheckAnswer(const Response &answer) const {
 	}
 }
 
-void Site::CheckAnswer(const Request &request, const Response &answer) const {
+void Site::CheckAnswer(const Request &request, Response &answer) const {
+	const auto type = answer.Header("content-type");
+	if (type.empty() || type.find("json") != string::npos) { // a file that jira_request reads stays as it is
+		ReplaceHalfSurrogates(answer.body);
+	}
 	const auto start = answer.body.find_first_not_of(" \t\r\n");
 	const bool html = start != string::npos && answer.body[start] == '<';
 	if (answer.status >= 200 && answer.status < 300 && !html) {
@@ -418,7 +423,7 @@ void Site::NoAnswer(const Request &request, const http::Outcome &outcome) const 
 	throw IOException(text);
 }
 
-Myself Site::ReadMyself(const Response &answer) {
+Myself Site::ReadMyself(Response &answer) {
 	const auto request = Api().Myself();
 	CheckAnswer(request, answer);
 	const auto doc = ReadJson(answer.body);
@@ -450,7 +455,8 @@ Myself Site::Me(ClientContext &context, bool fresh) {
 			return login.me;
 		}
 	}
-	return ReadMyself(Ask(context, Api().Myself()));
+	auto answer = Ask(context, Api().Myself());
+	return ReadMyself(answer);
 }
 
 bool Site::Proven(const Response &answer) const {

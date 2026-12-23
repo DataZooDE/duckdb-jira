@@ -5,6 +5,7 @@
 # from In Progress back to To Do; a Task may go anywhere.
 # Touches only issues it creates and deletes them at the end.
 
+#= from slice 6
 require jira
 
 require json
@@ -100,3 +101,5 @@ query I
 DELETE FROM jw.issues WHERE 'story-workflow' IN labels;
 ----
 2
+
+#= end

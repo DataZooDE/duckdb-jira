@@ -67,40 +67,50 @@ SELECT * FROM jira_request('j', 'GET', '/rest/api/3/issue/NOPE-1');
 ----
 Jira 404 on GET /rest/api/3/issue/NOPE-1
 
+# half a character, as a cut emoji leaves it, does not turn the document into a text
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "set": {"displayName": "Mara \ud83d"}}]');
+
+query II
+SELECT json_type(body), body->>'$.displayName' = 'Mara ' || chr(65533) FROM jira_request('j', 'GET', '/rest/api/3/myself');
+----
+OBJECT	true
+
+# an answer that says it is JSON, and is not
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "cut": 40}]');
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself');
+----
+IO Error: Jira answered GET /rest/api/3/myself with JSON that cannot be read: it may have been cut off on the way
+
 # EXPLAIN sends nothing and shows what would be sent
 query II
 EXPLAIN SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself');
 ----
 physical_plan	<REGEX>:.*GET /rest/api/3/myself.*
 
-# --- what a reading catalog does not send
+# --- what a reading catalog does not send: no advice that would end in the next error (slice 6: test/sql/pending)
+
+foreach call 'POST','/rest/api/3/issue' 'PUT','/rest/api/3/issue/DEV-1' 'DELETE','/rest/api/3/issue/DEV-1'
 
 statement error
-SELECT * FROM jira_request('j', 'POST', '/rest/api/3/issue', body := '{}');
+SELECT * FROM jira_request('j', ${call});
 ----
-<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
-statement error
-SELECT * FROM jira_request('j', 'DELETE', '/rest/api/3/issue/DEV-1');
-----
-<REGEX>:.*'j' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS j_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true\).*
-
-# the statement to copy keeps the limit of the catalog, although PROJECTS does not bind this function
-
-statement error
-SELECT * FROM jira_request('jp', 'DELETE', '/rest/api/3/issue/DEV-1');
-----
-<REGEX>:.*'jp' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jp_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+endloop
 
 statement error
 SELECT * FROM jira_request('jp', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
 ----
-<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS jp_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+Binder Error: jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless. Writing to Jira is not built yet, so this version cannot send it
 
 statement error
 SELECT * FROM jira_request('j', 'post', '/rest/api/3/project/DEV/archive');
 ----
-<REGEX>:.*jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records.*
+Binder Error: jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records, or is not known to be harmless. Writing to Jira is not built yet, so this version cannot send it
 
 # the refused requests did not arrive
 query I

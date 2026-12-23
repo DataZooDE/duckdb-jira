@@ -1,7 +1,7 @@
 # Design: the DuckDB layer of `jira`
 
-Status: revised 2026-12-23 after two reviews; the user has decided the open questions. No extension code yet. The stories in
-`test/sql/stories/` are the first red tests.
+Status: revised 2026-12-23 after two reviews; the user has decided the open questions. Slices 0 and 1 are built. The stories in
+`test/sql/stories/` are the first red tests of each slice.
 
 The extension resembles `duckdb-servicenow`: same names, same order of steps, same guard rails. This document says what is the
 same in one line and spends its words on what Jira forces to be different. Facts marked J-x are in
@@ -447,11 +447,11 @@ before slice 6; `nightly_mirror` then joins with the writes.
 - **Hourly quota** (`jira-quota-*`): applies to OAuth apps, not to API tokens *(doc)*; one point per issue read. `Retry-After` can be most of an hour, so this is that error.
 - Never provoked on a real site (J-26).
 
-**Small additions to `datazoo-http`**, made there, each before the slice that needs it:
+**Small additions to `datazoo-http`**, made there, each before the slice that needs it. L-1 is there:
 
 | # | Addition | Why | Slice |
 |---|---|---|---|
-| L-1 | `Policy::spares_the_site(const Attempt &)`: a 429 that concerns one record only is waited for, but neither halves the governor's window nor pauses the site | `RateLimit-Reason: jira-per-issue-on-write`; today every 429 is `THROTTLED` | 6 |
+| L-1 | `Policy::judge` with `throttled = false`: a 429 that concerns one record only is waited for, but neither halves the governor's window nor pauses the site | `RateLimit-Reason: jira-per-issue-on-write`: only writes get it, so nothing uses it before. `RetryPolicy` must then not remember such a pause for the site either | 6 |
 | L-2 | `Request::read_timeout`, default the transport's | a create of 50 takes 16 to 23 s and gets 180 s; today there is one time-out per transport. A second transport would do too, but splits the pool | 6 |
 | L-3 | `PagedScan`: a range that starts with rows at hand | small results in one request (§5) | 8 |
 
@@ -558,7 +558,7 @@ release does not wait for it.
 Each slice: story red, then unit, mock and live tests, both DuckDB lines, loadable in a stock CLI, sanitizers.
 
 **Stories grow.** A story file holds its final text from the start. Parts that need a later slice stand between the comment lines `#= from slice 3` (or
-`#= only slice 1-2`) and `#= end`. `scripts/story_slice.py` copies the stories without them for the slice named in `test/sql/SLICE`. Whoever starts a slice raises the number, and the new parts are its
+`#= only slice 1-2`) and `#= end`. `scripts/story_slice.py` copies the stories without them for the slice named in `test/sql/SLICE`; `make test_stories` runs the copies. Whoever starts a slice raises the number, and the new parts are its
 first red. After slice 7 the marks go.
 
 | # | Slice | Stories | Unit and mock | Live |
@@ -639,31 +639,19 @@ The headers in `src/include` are the interfaces of slices 1 to 4, with their own
 - A `Site` creates its `SiteNames` and `SiteColumns` (`Site::Names()`, `Site::Columns()`), whose constructors do not throw. What is remembered about a site is so bound to its login, not to a catalog.
 - `FixedTables()` calls each `Add*` function once; the catalog (1D) takes the tables besides `issues` from it.
 - A boolean setting can be `NULL`; whoever reads one treats it as the default. Numbers refuse it.
-- `FindMistake` throws until 2A; nothing calls it before. `Translate` uses only `offset_at` of the `SiteFacts` until then.
 - datazoo-http is not built with Emscripten, so there is no WASM build. The community descriptor excludes it (4D).
 
 ### Slice 1
 
-What 1B, 1C and 1F found, for the others:
-- **All SQL tests** reach the mock's log and faults with `jira_mock(method, path[, body])`. It exists only if `JIRA_MOCK_URL` is an address on this computer when the extension loads. Tests that throttle use `JIRA_MOCK_URL2`: a pause is remembered per address and process.
-- **1D and 1E:** `PresentSite` for each statement, at bind and again at start.
-- **1E:** vectors are made with `TypeOf`; if `DecodeField` returns false, call `RecordConversionFailure`. `Me()` before the scan, `Proven(answer)` for each empty answer, `ProveLogin` once before the last rows. `CheckAnswer` in `Accept`, `NoAnswer` in `Failed`. A JSON answer with half a surrogate pair (`"\ud83d"`) makes yyjson refuse all of it: the scan has to name the issue or read it otherwise, with a test; nobody has seen Jira send one.
-- `AttachedAs` throws for an unknown catalog or one that is not Jira's. `IssueScanBind::table` is set by the catalog; `BindIssues` leaves it empty.
-- **4D:** error texts 10 to 12 advise an ATTACH for writing, which is refused until slice 6. A read-only release says instead that this version cannot write yet.
+Built. What it leaves for later packages; the rest is in the code and in `docs/decisions.md`:
+- **All SQL tests** reach the mock's log and faults with `jira_mock(method, path[, body])` (`src/ext/jira_mock.cpp`). Tests that throttle use `JIRA_MOCK_URL2`, since a pause
+  is remembered per address and process.
 - `test/sql/pending` holds finished tests that wait for a later slice.
-- **Slice 6, before any write is allowed:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused.
-
-What the spike found, for **1D** and **1E**: "Virtual columns for custom fields" in `docs/decisions.md` lists what the table entry and the scan have to do. A column id
-is not an index; a query can ask for a field by both names, and then it is asked for once and filled in twice. For **slice 6**: `DELETE ... RETURNING customfield_10035` is an
-internal error of DuckDB 2.0.1 while it plans; it needs a refusal before that, with a test.
-
-What 1A found, for the others:
-- **1E:** for keys, `ReadFetchedPage` drops an issue that comes twice only within one answer. The scan needs one `IdSet` over all its answers: `OLD-1` and `NEW-7` can be in different blocks.
-- **1E:** `TokenPageCursor` compares a page only with the one before. The listing fails if a page that is not empty brings no new id: pages that alternate would never end.
 - **2D:** the rows of a search page are not checked against `PROJECTS`; way B does that itself.
 - **2E:** issues that are asked for again come last. A block is put into the listed order after its last request, not after each.
-- **1B:** numbers beyond 64 bits or a double are raw values of yyjson (`yyjson_is_raw`).
-- `ProjectScope` throws if it has keys but no ids: 1D fills in both, or none.
+- **Slice 6, before any write is allowed:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused.
+- **Slice 6:** `DELETE ... RETURNING customfield_10035` (2.0.1) and `RETURNING rowid` (both lines) are internal errors of DuckDB while it plans; they need a refusal before that, with a test.
+- **Slice 6:** error texts 10 to 12 advise an ATTACH for writing, which is refused until then. So `WritingNotBuilt` says that this version cannot write. The final texts wait in `test/sql/pending` and, marked, in two stories.
 
 | Package | Files owned | Tests first |
 |---|---|---|

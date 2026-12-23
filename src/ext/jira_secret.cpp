@@ -120,14 +120,17 @@ Credentials ReadSecret(ClientContext &context, const string &secret_name) {
 	return credentials;
 }
 
-string FindSecret(ClientContext &context, const string &attach_path) {
-	Origin wanted;
+Origin ParseAttachPath(const string &path) {
 	try {
-		wanted = ParseSite(attach_path);
+		return ParseSite(path);
 	} catch (std::invalid_argument &) {
 		throw BinderException("ATTACH needs the address of a Jira site and nothing else, for example ATTACH "
 		                      "'acme.atlassian.net' AS j (TYPE jira)");
 	}
+}
+
+string FindSecret(ClientContext &context, const string &attach_path) {
+	const auto wanted = ParseAttachPath(attach_path);
 	// without a scheme the path names a host; the scheme is the secret's
 	const bool any_scheme = attach_path.find("://") == string::npos;
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);

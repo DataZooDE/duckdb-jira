@@ -142,6 +142,15 @@ FROM jira_ping('j');
 ----
 IO Error: Jira 404 on GET /rest/api/3/myself: expected JSON, got HTML (a wrong site address, a login page or a proxy?). Check SITE of secret 'j'
 
+# half a character, as a cut emoji leaves it, in the name of the user
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "set": {"displayName": "Mara \ud83d"}}]');
+
+query II
+SELECT ok, user_name = 'Mara ' || chr(65533) FROM jira_ping('j');
+----
+true	true
+
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "set": {"accountId": null}}]');
 
