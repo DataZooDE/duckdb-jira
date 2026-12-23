@@ -450,6 +450,15 @@ def test_without_the_right_to_delete_nothing_but_one_issue_is_created(base_url, 
     assert len(left(search)) == 1
 
 
+def test_the_words_for_a_wrong_token_are_passed_on_and_other_texts_are_not(proxy, story, mock):
+    """A wrong token gets a plain sentence, not JSON. It is the same on every site, and a story expects it."""
+    r = httpx.get(f"{proxy.url}{API}/myself", auth=("story@example.com", "wrong"))
+    assert (r.status_code, r.text) == (401, "Client must be authenticated to access this resource.")
+    mock.post("/faults", json=[{"path": f"{API}/myself", "status": 401, "html": "content of the site"}])
+    r = story.get(f"{API}/myself")
+    assert r.status_code == 401 and "content" not in r.text and "was not JSON" in r.text
+
+
 @pytest.mark.parametrize("url", ["http://jira.example.com", "https://jira.example.com/jira", "ftp://127.0.0.1",
                                  "https://user@jira.example.com"])
 def test_the_login_is_sent_over_https_to_a_bare_site_only(url):

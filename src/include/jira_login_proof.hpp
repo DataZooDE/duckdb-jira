@@ -24,7 +24,7 @@ public:
 		return open;
 	}
 	//! The answer to it. Throws if it is refused, or if an answer named somebody else.
-	void Settle(const Response &myself);
+	void Settle(Response &myself);
 
 private:
 	shared_ptr<Site> site;

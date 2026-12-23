@@ -167,11 +167,20 @@ SELECT count(*) FROM j.issues WHERE status = 'Done';
 STRUCT
 
 # tries to change something: the ATTACH was read-only, and the one to copy keeps the limit to this project
+#= only slice 1-5
+statement error
+UPDATE j.issues SET summary = 'x' WHERE key = getvariable('one');
+----
+'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+
+#= end
+#= from slice 6
 statement error
 UPDATE j.issues SET summary = 'x' WHERE key = getvariable('one');
 ----
 <REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false, PROJECTS \['[A-Z][A-Z0-9_]*'\]\).*
 
+#= end
 statement error
 CREATE TABLE j.my_issues AS SELECT key FROM j.issues;
 ----

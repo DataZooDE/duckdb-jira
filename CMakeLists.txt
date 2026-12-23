@@ -15,9 +15,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include_directories(src/include)
 # DuckDB's bundled yyjson (namespace duckdb_yyjson): no extra dependency.
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party/yyjson/include)
-# for datazoo-http's older sources; its HTTP transport picks its own
-include_directories(./duckdb/third_party/httplib)
-
 if(NOT EMSCRIPTEN)
     set(DATAZOO_BANNER_TELEMETRY ON CACHE BOOL "" FORCE)
     set(DATAZOO_BANNER_TELEMETRY_INCLUDE_DIR
@@ -39,6 +36,7 @@ include_directories(duckdb-compat/include)
 # and datazoo_http_duckdb (cancellation, sandbox, PagedScan).
 if(NOT EMSCRIPTEN)
     set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+    set(DATAZOO_OAUTH2_OLD_CLIENT OFF CACHE BOOL "" FORCE)
     add_subdirectory(datazoo-http)
 endif()
 

@@ -1,0 +1,44 @@
+# name: test/sql/pending/attach_write.test
+# description: waits for slice 6: writing to a read-only ATTACH; the statement to copy keeps every limit of this one
+# group: [jira]
+
+require jira
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET "my secret" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS "my jira" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+
+statement error
+INSERT INTO "my jira".issues (summary) VALUES ('x');
+----
+Binder Error: 'my jira' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf')
+
+statement ok
+ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+
+statement error
+SELECT * FROM jira_request('my jira', 'POST', '/rest/api/3/issue', body := '{}');
+----
+<REGEX>:.*'my jira' is attached read-only\. To change issues, attach the site once more for writing: ATTACH .* AS "my jira_write" .*
+
+statement error
+SELECT * FROM jira_request('my jira', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*'my jira' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS "my jira_delete" \(TYPE jira, SECRET "my secret", READ_ONLY false, ALLOW_DELETE true, PROJECTS \['SUP', 'DEV'\], RICH_TEXT 'adf'\).*
+
+statement error
+SELECT * FROM jira_request('my jira', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS "my jira_delete" .*

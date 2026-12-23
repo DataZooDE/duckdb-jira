@@ -3,7 +3,6 @@
 #include "jira_answers.hpp"
 #include "jira_login_proof.hpp"
 #include "jira_page_cursor.hpp"
-#include "jira_surrogates.hpp"
 
 #include <algorithm>
 
@@ -33,7 +32,7 @@ void LoginProof::Look(const Response &answer) {
 	named = user.empty() ? named : user;
 }
 
-void LoginProof::Settle(const Response &myself) {
+void LoginProof::Settle(Response &myself) {
 	const auto me = site->ReadMyself(myself);
 	if (!named.empty() && named != me.account_id) {
 		throw IOException("Jira answered as another user than the one of secret '" + site->Login().secret_name +
@@ -112,7 +111,6 @@ PageStep IssueListing::Accept(Response &answer, std::vector<std::unique_ptr<Page
 	}
 	s.site->CheckAnswer(s.request, answer);
 	s.proof.Look(answer);
-	ReplaceHalfSurrogates(answer.body);
 	ListedPage page;
 	std::string error;
 	if (!ReadListedPage(answer.body, page, error)) {

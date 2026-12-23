@@ -1,0 +1,150 @@
+# name: test/sql/mock/by_name.test
+# description: filters on key and id read issues without a search; whatever else is in the query, the rows are those of jira_pushdown = false
+# group: [jira]
+
+require jira
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+foreach pushdown true false
+
+statement ok
+SET jira_pushdown = ${pushdown};
+
+query I
+SELECT key FROM j.issues WHERE key = 'dev-1';
+----
+
+query I
+SELECT key FROM j.issues WHERE key = 'dev-1' COLLATE NOCASE;
+----
+DEV-1
+
+query I
+SELECT key FROM j.issues WHERE key COLLATE NOCASE IN ('dev-1', 'dev-2') ORDER BY key;
+----
+DEV-1
+DEV-2
+
+statement ok
+SET default_collation = 'nocase';
+
+query I
+SELECT key FROM j.issues WHERE key = 'dev-1';
+----
+DEV-1
+
+query I
+SELECT key FROM j.issues WHERE key IN ('dev-1', 'dev-2') ORDER BY key;
+----
+DEV-1
+DEV-2
+
+query I
+SELECT key FROM j.issues WHERE id = '10001';
+----
+DEV-1
+
+statement ok
+RESET default_collation;
+
+query I
+SELECT key FROM j.issues WHERE key = 'DEV-1' OR id = '10002' ORDER BY key;
+----
+DEV-1
+DEV-2
+
+query I
+SELECT key FROM j.issues WHERE key = 'DEV-1' OR key = 'DEV-2' ORDER BY key;
+----
+DEV-1
+DEV-2
+
+query I
+SELECT key FROM j.issues WHERE (key = 'DEV-1' OR summary IS NOT NULL) AND id IN ('10001', '10002') ORDER BY key;
+----
+DEV-1
+DEV-2
+
+query I
+SELECT key FROM j.issues WHERE key = 'DEV-1' AND id = '10002';
+----
+
+query I
+SELECT count(*) FROM j.issues WHERE key <> 'DEV-1';
+----
+80
+
+query I
+SELECT count(*) FROM j.issues WHERE (key = 'DEV-1') IS NOT TRUE;
+----
+80
+
+query I
+SELECT count(*) FROM j.issues WHERE NOT (key IN ('DEV-1', 'DEV-2'));
+----
+79
+
+query II
+SELECT count(*), count(b.key) FROM j.issues a LEFT JOIN j.issues b ON a.id = b.id AND b.key = 'DEV-1';
+----
+81	1
+
+query II
+SELECT count(*), count(b.key) FROM j.issues a LEFT JOIN j.issues b ON a.id = b.id AND a.key = 'DEV-1';
+----
+81	1
+
+query II
+SELECT count(*), count(b.key) FROM j.issues a LEFT JOIN j.issues b ON a.id = b.id WHERE b.key = 'DEV-1' OR b.key IS NULL;
+----
+1	1
+
+query II
+SELECT count(*), count(b.key) FROM j.issues a LEFT JOIN (SELECT * FROM j.issues WHERE key = 'DEV-1') b ON a.id = b.id WHERE b.key IS NULL;
+----
+80	0
+
+query II
+SELECT count(*), count(a.key) FROM j.issues a RIGHT JOIN j.issues b ON a.id = b.id AND a.key = 'DEV-1';
+----
+81	1
+
+query I
+SELECT count(*) FROM j.issues a FULL JOIN j.issues b ON a.id = b.id AND a.key = 'DEV-1';
+----
+161
+
+query I
+SELECT count(*) FROM j.issues a FULL JOIN j.issues b ON a.id = b.id WHERE a.key = 'DEV-1';
+----
+1
+
+query I
+SELECT count(*) FROM j.issues WHERE key NOT IN (SELECT key FROM j.issues WHERE key = 'DEV-1');
+----
+80
+
+query I
+SELECT count(*) FROM j.issues a WHERE NOT EXISTS (FROM j.issues b WHERE a.id = b.id AND b.key = 'DEV-1');
+----
+80
+
+query II
+SELECT (SELECT count(*) FROM j.issues WHERE key = 'DEV-1'), count(*) FILTER (key = 'DEV-2') FROM j.issues;
+----
+1	1
+
+endloop

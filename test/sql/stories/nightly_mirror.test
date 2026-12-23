@@ -4,6 +4,7 @@
 # The part that needs no writes to Jira is mirror_a_project.test.
 # Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and deletes them at the end.
 
+#= from slice 7
 require jira
 
 require json
@@ -109,3 +110,5 @@ query I
 SELECT count(*) FROM j.issues WHERE mine(labels);
 ----
 0
+
+#= end

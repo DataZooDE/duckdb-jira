@@ -39,6 +39,9 @@ shared_ptr<const Metadata> Build(const vector<FieldColumn> &columns, const vecto
 Loaded Read(ClientContext &context, Site &site, uint64_t load) {
 	const auto request = site.Api().Fields();
 	const auto answer = site.Send(context, request);
+	if (!site.Proven(answer)) { // nobody sees fewer fields
+		site.ProveLogin(context, answer.Header("x-aaccountid"));
+	}
 	std::vector<FieldMeta> fields;
 	std::string error;
 	if (!ParseFields(answer.body, fields, error)) {

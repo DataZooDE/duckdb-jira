@@ -8,7 +8,6 @@
 #include "jira_listing.hpp"
 #include "jira_login_proof.hpp"
 #include "jira_pushdown.hpp"
-#include "jira_surrogates.hpp"
 
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb_compat.hpp"
@@ -156,16 +155,15 @@ public:
 			return PageStep::SMALLER_PAGE;
 		}
 		scan->site->CheckAnswer(request, answer);
-		ReplaceHalfSurrogates(answer.body);
 		const auto bytes = answer.body.size();
 		std::string error;
-		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, page, error)) {
+		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, !scan->fields.empty(), page,
+		                     error)) {
 			throw IOException(error);
 		}
 		scan->Weigh(page.issues.size() + page.outside, bytes);
-		if (page.gone > 0) {
-			proof.Look(answer);
-		}
+		// always: whoever is not logged in may see an issue without some of its fields
+		proof.Look(answer);
 		if (!plan->Again(page.again)) {
 			throw IOException(Undelivered());
 		}
@@ -427,8 +425,8 @@ void Push(IssueScanBind &bind, const Pred &pred) {
 		}
 		return;
 	}
-	// 2D: SiteNames::Facts, and SiteNames::Check for what has to be checked. Until then only what needs neither is
-	// sent.
+	// 2D: SiteNames::Facts for all of these filters at once (a list that was not asked for says "no such name", which
+	// reads as "no collision"), and SiteNames::Check. Until then only what needs neither is sent.
 	const auto term = Translate(pred, SiteFacts());
 	if (term.nothing) {
 		bind.nothing = true;

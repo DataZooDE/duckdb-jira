@@ -1,6 +1,7 @@
 """scripts/story_slice.py leaves out of the stories what belongs to another slice than test/sql/SLICE names."""
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,7 @@ def tree(tmp_path, **stories):
 
 
 def test_the_stories_are_copied_for_the_slice_in_the_file(tmp_path):
-    args = tree(tmp_path, a=STORY, b="x\n")
+    args = tree(tmp_path, a=STORY, b="statement ok\nx\n")
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "removed_story.test").write_text("old")
     (tmp_path / "out" / "notes.txt").write_text("keep")
@@ -102,5 +103,44 @@ def test_every_story_of_the_repository_can_be_cut(slice_):
         assert not [line for line in out.split("\n") if line.startswith("#=")]
 
 
-def test_the_repository_is_at_slice_0():
-    assert (ROOT / "test" / "sql" / "SLICE").read_text() == "0\n"
+def test_a_story_without_a_statement_in_this_slice_is_not_copied(tmp_path, capsys):
+    later = "# a comment\n\n#= from slice 4\nrequire jira\n\nquery I\nSELECT 1\n----\n1\n\n#= end\n"
+    args = tree(tmp_path, a=STORY, b=later, c="# a comment\n\nrequire jira\n")
+    assert main(args) == 0
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["a.test"]
+    assert "1 stories for slice 3" in capsys.readouterr().out
+    assert main(args + ["--slice", "4"]) == 0
+    assert (tmp_path / "out" / "b.test").exists()
+    assert main(args + ["--slice", "3"]) == 0  # a copy of another slice does not stay
+    assert not (tmp_path / "out" / "b.test").exists()
+
+
+def test_a_slice_without_any_story_is_an_error(tmp_path, capsys):
+    args = tree(tmp_path, a="#= from slice 4\nstatement ok\nx\n\n#= end\n")
+    assert main(args) == 1 and "no story for slice 3" in capsys.readouterr().err
+
+
+def test_the_stories_of_each_slice(tmp_path):
+    first = {
+        1: {"first_five_minutes", "quality_engineer"},
+        2: {"support_lead"},
+        3: {"scrum_master", "limited_user"},
+        4: {"flow_analyst"},
+        6: {"team_writes", "workflow_rules", "bulk_import"},
+        7: {"mirror_a_project", "nightly_mirror"},
+    }
+    expected = set()
+    for slice_ in range(1, 8):
+        expected |= first.get(slice_, set())
+        assert main(["--slice", str(slice_), "--out", str(tmp_path)]) == 0
+        assert {p.stem for p in tmp_path.glob("*.test")} == expected
+
+
+def test_on_any_site_run_only_stories_without_the_data_of_the_mock(tmp_path):
+    args = ["--slice", "1", "--out", str(tmp_path), "--any-site"]
+    assert main(args) == 0
+    assert [p.stem for p in tmp_path.glob("*.test")] == ["first_five_minutes"]
+
+
+def test_the_repository_names_its_slice():
+    assert re.fullmatch(r"[0-9]\n", (ROOT / "test" / "sql" / "SLICE").read_text())
