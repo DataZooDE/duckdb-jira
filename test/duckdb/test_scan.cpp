@@ -714,7 +714,9 @@ TEST_CASE("a consumer that does not fetch stops the requests", "[scan]") {
 	auto rows = result.Fetch();
 	CHECK(rows > 0);
 	std::this_thread::sleep_for(std::chrono::milliseconds(700));
+#if DATAZOO_HTTP_DUCKDB_2 // 1.5 runs a small result to its end first; [.large] shows that a large one waits there too
 	CHECK(asked() < 20);
+#endif
 	while (const auto more = result.Fetch()) {
 		rows += more;
 	}
@@ -737,13 +739,22 @@ TEST_CASE("an interrupt ends a scan that waits for an answer", "[scan]") {
 	CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);
 	CHECK(took > 0.4);
 	CHECK(took < 2);
-	// a result that is thrown away ends its requests too
-	const auto again = std::chrono::steady_clock::now();
+}
+
+TEST_CASE("a scan that is no longer needed does not wait for its requests", "[scan]") {
+	Db db;
+	db.Faults(Fault(SEARCH, 1, R"("delay_ms": 6000, "times": 100)"));
+	auto start = std::chrono::steady_clock::now();
+	CHECK(db.IdsOf("SELECT id FROM scan_issues('j') LIMIT 1").size() == 1);
+	CHECK(SecondsSince(start) < 2);
+#if DATAZOO_HTTP_DUCKDB_2 // 1.5 runs a small result to its end before it hands out the first row
+	start = std::chrono::steady_clock::now();
 	{
 		Connection other(db.db);
-		Stream pending(other, "SELECT id FROM scan_issues('j')");
+		Stream thrown_away(other, "SELECT id FROM scan_issues('j')");
 	}
-	CHECK(SecondsSince(again) < 2);
+	CHECK(SecondsSince(start) < 2);
+#endif
 }
 
 // Against a mock with 100,000 issues more: JIRA_MOCK_ISSUES says how many it has.
