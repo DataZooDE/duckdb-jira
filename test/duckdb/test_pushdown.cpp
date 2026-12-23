@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -329,16 +330,50 @@ struct Db {
 		const auto result = con.Query(sql);
 		return result->HasError() ? result->GetError() : "no error";
 	}
-	//! The filters as they reach the scan, sorted: their order is DuckDB's.
+	//! The filters as they reach the scan, each part of an AND on its own as in the scan, sorted: how DuckDB cuts and
+	//! orders them differs between 1.5 and 2.0.
 	string Of(const string &where) {
 		Seen().clear();
 		Do("SELECT id FROM issues() WHERE " + where);
 		return Shown();
 	}
+	//! Runs the filter and checks that its Preds keep every row that SQL keeps; how many rows, or -1 if DuckDB refuses
+	//! it.
+	int KeepsAll(const string &where) {
+		Seen().clear();
+		const auto result = con.Query("SELECT id FROM issues() WHERE " + where);
+		INFO(where << "\nseed " << FuzzSeed());
+		if (result->HasError()) {
+			// 1.5 cannot compare DATE '-infinity' with a time
+			if (StringUtil::Contains(result->GetError(), "infinite")) {
+				return -1;
+			}
+			FAIL(result->GetError());
+		}
+		const auto preds = Seen();
+		int kept = 0;
+		for (auto &found : *result) {
+			auto &row = Rows()[std::stoul(found.template GetValue<string>(0)) - 1];
+			kept++;
+			for (auto &pred : preds) {
+				INFO(Show(pred) << "\nrow " << found.template GetValue<string>(0));
+				REQUIRE(Keeps(pred, row));
+			}
+		}
+		return kept;
+	}
 	string Shown() {
 		std::set<string> shown;
+		std::function<void(const Pred &)> add = [&](const Pred &pred) {
+			if (pred.op != PredOp::AND) {
+				shown.insert(Show(pred));
+			}
+			for (auto &child : pred.op == PredOp::AND ? pred.children : std::vector<Pred>()) {
+				add(child);
+			}
+		};
 		for (auto &pred : Seen()) {
-			shown.insert(Show(pred));
+			add(pred);
 		}
 		return StringUtil::Join(vector<string>(shown.begin(), shown.end()), "; ");
 	}
@@ -409,7 +444,7 @@ TEST_CASE("ids as numbers", "[pushdown]") {
 	CHECK(db.Of("CAST(id AS DOUBLE) = 42") == "OTHER");
 	CHECK(db.Of("CAST(id AS DECIMAL(18,3)) = 42") == "OTHER");
 	CHECK(db.Of("id::INTEGER > 42") == "OTHER");
-	CHECK(db.Of("id::INTEGER BETWEEN 1 AND 5") == "(OTHER AND OTHER)");
+	CHECK(db.Of("id::INTEGER BETWEEN 1 AND 5") == "OTHER");
 	CHECK(db.Of("TRY_CAST(assignee.id AS INTEGER) = 1") == "OTHER");
 	CHECK(db.Of("TRY_CAST(priority.name AS INTEGER) = 3") == "OTHER");
 	CHECK(db.Of("TRY_CAST(key AS INTEGER) = 3") == "OTHER");
@@ -450,9 +485,9 @@ TEST_CASE("times, dates and numbers", "[pushdown]") {
 	CHECK(db.Of("due_date IN (DATE '2026-01-05', DATE '2026-01-07')") == "duedate IN 2026-01-05 2026-01-07");
 	CHECK(db.Of("due_date > DATE '-infinity'") == "OTHER");
 	CHECK(db.Of("due_date BETWEEN DATE '2026-01-05' AND DATE '2026-01-07'") ==
-	      "(duedate >= 2026-01-05 AND duedate <= 2026-01-07)");
+	      "duedate <= 2026-01-07; duedate >= 2026-01-05");
 	CHECK(db.Of("due_date >= DATE '2026-01-05' AND due_date < DATE '2026-01-07'") ==
-	      "(duedate >= 2026-01-05 AND duedate < 2026-01-07)");
+	      "duedate < 2026-01-07; duedate >= 2026-01-05");
 	CHECK(db.Of("story_points > 2") == "customfield_10016 > 2.0");
 	CHECK(db.Of("customfield_10016 > 2.5") == "customfield_10016 > 2.5");
 	CHECK(db.Of("story_points IN (1, 2.5)") == "customfield_10016 IN 1.0 2.5");
@@ -489,7 +524,8 @@ TEST_CASE("collations", "[pushdown]") {
 	CHECK(db.Of("priority.name COLLATE NOCASE = 'high'") == "OTHER");
 	CHECK(db.Of("priority.name COLLATE NOCASE IN ('high', 'low')") == "OTHER");
 	CHECK(db.Of("(priority.name COLLATE NOCASE) BETWEEN 'high' AND 'low'").find("priority") == string::npos);
-	CHECK(db.Of("'LEAK' COLLATE NOCASE IN labels") == "OTHER");
+	db.KeepsAll("'LEAK' COLLATE NOCASE IN labels"); // what it means differs between 1.5 and 2.0
+	db.KeepsAll("'leak' COLLATE NOCASE IN labels");
 	db.Do("SET default_collation = 'NOCASE'");
 	CHECK(db.Of("priority.name = 'high'") == "OTHER");
 	CHECK(db.Of("priority.name IN ('high', 'low')") == "OTHER");
@@ -622,25 +658,16 @@ TEST_CASE("no Pred is stricter than its SQL", "[pushdown][property]") {
 		if (round == rounds * 9 / 10) {
 			db.Do("SET default_collation = 'NOCASE'");
 		}
-		const auto filter = RandomFilter(rng, 3);
-		Seen().clear();
-		const auto result = db.con.Query("SELECT id FROM issues() WHERE " + filter);
-		INFO(filter << "\nseed " << FuzzSeed());
-		if (result->HasError()) {
-			FAIL(result->GetError());
+		const auto rows = db.KeepsAll(RandomFilter(rng, 3));
+		if (rows < 0) {
+			continue;
 		}
 		read++;
-		const auto preds = Seen();
+		kept += rows;
+		const auto &preds = Seen();
 		understood += std::any_of(preds.begin(), preds.end(), [](const Pred &p) { return p.op != PredOp::OTHER; });
-		for (auto &found : *result) {
-			auto &row = Rows()[std::stoul(found.template GetValue<string>(0)) - 1];
-			kept++;
-			for (auto &pred : preds) {
-				INFO(Show(pred) << "\nrow " << found.template GetValue<string>(0));
-				REQUIRE(Keeps(pred, row));
-			}
-		}
 	}
+	CHECK(read * 10 > rounds * 9);
 	CHECK(understood * 2 > read);
 	CHECK(kept > read);
 }
