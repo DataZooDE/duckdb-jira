@@ -39,8 +39,10 @@ static void StartTelemetry(ExtensionLoader &loader) {
 	telemetry.CaptureExtensionLoad("jira", JIRA_VERSION);
 	loader.GetDatabaseInstance().config.AddExtensionOption(
 	    "jira_telemetry_enabled",
-	    "Pseudonymous usage telemetry of the jira extension. Its events are sent when it loads, before this setting exists, "
-	    "and none later: set the environment variable DATAZOO_DISABLE_TELEMETRY=1 before starting DuckDB to prevent them.",
+	    "Pseudonymous usage telemetry of the jira extension. Its events are sent when it loads, before this setting "
+		"exists, "
+	    "and none later: set the environment variable DATAZOO_DISABLE_TELEMETRY=1 before starting DuckDB to prevent "
+		"them.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(true), [](ClientContext &, SetScope, Value &parameter) {
 		    PostHogTelemetry::Instance().SetEnabled(BooleanValue::Get(parameter));
 	    });
