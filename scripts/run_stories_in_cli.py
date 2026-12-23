@@ -87,11 +87,13 @@ def run(cli: str, extension: str, records: list[Record]) -> list[tuple[str, str]
     for number in range(len(records) + 1):  # the first mark ends the preparation
         if number:
             script.append(records[number - 1].sql.rstrip().rstrip(";") + ";")
-        script += [f".print {MARK}{number}", f".shell echo '{MARK}{number}' >&2"]
+        script += [f".print {MARK}{number}", f".shell sh mark {number}"]
     options = ["-batch", "-unsigned"]
     if "-no-agent" in subprocess.run([cli, "-help"], text=True, capture_output=True).stdout:
         options.append("-no-agent")  # it would print errors in another form
     with tempfile.TemporaryDirectory() as home:  # neither ~/.duckdbrc nor extensions of this machine
+        # a file, as DuckDB 1.5 quotes every word after .shell, also a '>&2'
+        Path(home, "mark").write_text(f"echo '{MARK}'$1 >&2\n")
         done = subprocess.run([cli, *options], input="\n".join(script) + "\n", text=True, capture_output=True, cwd=home,
                               env=os.environ | {"HOME": home}, timeout=600)
     parts = []
