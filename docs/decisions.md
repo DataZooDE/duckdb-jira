@@ -16,19 +16,44 @@ it is documented for users. After its own writes the extension adds the ids it c
 
 | Not sent | Reason |
 |---|---|
-| `!=`, `NOT IN`, `IS NULL` | Jira leaves out empty values (J-8); when a field counts as empty for Jira differs from NULL. |
+| `!=`, `NOT IN`, `IS NULL` | Jira leaves out empty values (J-8); when a field counts as empty for Jira differs from NULL. Exceptions: `status.category`, whose other values are all known, and `resolution IS NULL` (J-50), if `SiteFacts` allows it. |
 | Text comparisons, `LIKE` | `~` searches by word stem and misses parts of words (J-10); `=` on a text finds nothing (J-6). |
-| Names made of digits, `EMPTY`, `NULL`, `Unresolved`, names with spaces at an end | JQL reads them as an id, a keyword or a trimmed text. |
+| Names of options, versions, components and labels made of digits, `EMPTY`, `NULL`, or with white space of any kind at an end | JQL reads them as an id, a keyword or a trimmed text. |
+| Texts with U+FFFD | The scan writes this character for half a one, so Jira may hold another text. |
 | Names of statuses, types, priorities, resolutions | Jira translates them, JQL may know only the original, and two can share a name. The ids of all that show the name are sent instead, from the site's own lists; without an id, nothing. |
+| An id of these that is also the *name* of another entry (priorities named 1 to 5) | Which of the two `priority IN (4)` means is not measured. So a filter on `.id` needs the lists as well. |
 | Project names | A key wins over a name, and one project's name can be another's key. |
 | Sprint names | Not unique. |
 | Ranges of ids or keys | Jira compares the numbers in the keys, DuckDB the ids or the texts (J-4). |
 | `timespent` and similar | The clause reads a bare number as minutes. |
+| `IS NOT NULL` of a text, a list or the parent | A text can be empty for Jira and not NULL here; what `parent IS NOT EMPTY` leaves out is not measured. |
+| Custom fields that hold texts, users, versions or components as lists, and custom fields of statuses, projects or issues | Many come from apps, and how their clauses compare is not measured. |
+| Times and dates before 1900 | Which calendar Jira uses there is not known. |
 
 Widened, because the comparison is coarser or in another zone than DuckDB's: times to whole minutes, with every UTC
-offset that can apply (all that exist if the user's zone is unknown); dates by a day; fractions to whole numbers.
+offset that can apply (all that exist if the user's zone is unknown, or before 1973, when some offsets had seconds); dates by a
+day; fractions to whole numbers, also inside an `IN`, which then becomes an `OR`.
 
-An `AND` may lose a part that cannot be sent; an `OR` may not.
+An `AND` may lose a part that cannot be sent; an `OR` may not. A part that finds nothing (only projects that the user cannot see)
+makes an `AND` find nothing and is left out of an `OR`.
+
+The translation (package 2A) also decides:
+
+- **`parent.key IN (...)` and `parent.id IN (...)` are sent as an `OR`** of single terms. `/jql/parse` is silent about an unknown issue beside a
+  known one in a list, but reports one alone (J-6). If an issue shows a parent that the user cannot see, the list would lose
+  that issue without a word. For users the `OR` is in the design.
+- **What is checked** with `/jql/parse`: every term with a custom field, and every value that no list has confirmed (labels, versions,
+  components, parents, users, keys, ids written by the user). Not checked: ids from the lists, categories, and times and dates of system
+  fields. The extension writes these itself, and `now()` in a filter would cost a request for each query.
+- **`undefined` is a category**, as the column shows it for a status without one. It is no mistake (error 8), though the text of that
+  error does not name it.
+- **Error 8 for a list** names the first wrong value and shows the whole list corrected. If one of its words has no category, the sentence with the
+  right SQL is left out. The words of Jira's screen are understood in any case, in English only.
+- **Open measurements:** M-4 and M-16 are switches in `SiteFacts`, off until somebody turns them on; M-21 is decided by `ids_of`,
+  which answers false for other languages; a user's name (M-22) is refused in `Literal`, where a comment says what to change.
+
+A property test compares random filters over random issues with a small JQL that takes, where the site's behaviour is not
+known, the reading that finds fewer issues.
 
 ## Virtual columns for custom fields (spike S-1, 0D)
 
