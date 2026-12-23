@@ -71,7 +71,7 @@ Output OutputOf(const Metadata &metadata, const ColumnIndex &index) {
 // ------------------------------------------------------------------ requests that are too heavy
 
 bool IsTooSlow(const http::Attempt &attempt) {
-	return attempt.failure == http::Failure::RECEIVE && attempt.took >= READ_TIMEOUT;
+	return attempt.failure == http::Failure::RECEIVE && attempt.took >= READ_TIMEOUT - std::chrono::seconds(1); // a timer can be early
 }
 
 bool IsTooHeavy(const http::Attempt &attempt) {
