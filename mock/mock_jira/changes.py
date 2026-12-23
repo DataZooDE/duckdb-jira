@@ -6,7 +6,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_status": "Fertig", "category": "indeterminate", "issues": ["SUP-2"]}      (the issues are moved into it)
 {"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
 {"add_comment": "DEV-1", "count": 30}       {"add_worklog": "DEV-1"}       (count: 1 if not given)
-{"add_projects": 120} or {"add_projects": ["AAA"]}                          {"add_users": 120}
+{"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
 """
@@ -117,9 +117,10 @@ def add_child(store, what: str, issue_id: int, count: int) -> None:
     bump(store, issue_id)
 
 
-def add_projects(store, wanted: int | list[str]) -> None:
-    for key in [f"P{n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted:
-        store.insert("project", key=key, name=f"Project {key}", lead=ADMIN.account_id)
+def add_projects(store, wanted: int | list[str | dict[str, str]]) -> None:
+    for project in [f"P{n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted:
+        named = project if isinstance(project, dict) else {"key": project, "name": f"Project {project}"}
+        store.insert("project", key=named["key"], name=named["name"], lead=ADMIN.account_id)
 
 
 def add_users(store, count: int) -> None:

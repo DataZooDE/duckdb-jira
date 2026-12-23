@@ -127,3 +127,19 @@ def test_a_name_that_is_one_status_s_translation_and_another_s_original(client, 
 def test_an_unknown_locale_is_refused(mock):
     r = mock.post("/config", json={"locale": "xx"})
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["the mock speaks en_US and de_DE, not 'xx'"])
+
+
+@pytest.mark.assumption("J-56")  # not measured: the mock takes the reading that finds the most projects, and the fewest statuses
+def test_a_name_that_is_the_id_or_key_of_another_entry(client, mock):
+    mock.post("/change", json=[{"add_projects": [{"key": "ZZZ", "name": "DEV"}, {"key": "YYY", "name": "10000"}]},
+                               {"move": "SUP-5", "to": "ZZZ"}, {"move": "SUP-6", "to": "YYY"},
+                               {"add_status": "10012", "issues": ["SUP-3"]}]).raise_for_status()
+
+    def projects(jql):
+        found = client.post(f"{API}/search/jql", json={"jql": jql, "fields": ["project"], "maxResults": 100}).json()["issues"]
+        return {i["fields"]["project"]["key"] for i in found}
+
+    assert projects("project = DEV") == {"DEV", "ZZZ"}
+    assert projects("project IN (10000)") == {"DEV", "YYY"}
+    done = client.post(f"{API}/search/jql", json={"jql": "status = 10012", "fields": ["status"]}).json()["issues"]
+    assert {i["fields"]["status"]["name"] for i in done} == {"10012"}
