@@ -1,0 +1,32 @@
+# name: test/sql/mock/names.test
+# description: the lists of names are read with the first filter that needs them, and jira_refresh_metadata forgets them
+# group: [jira]
+# No filter is translated yet (packages 2A and 2B), so SQL cannot ask for a list: test/duckdb/test_names.cpp does.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+CALL jira_refresh_metadata('j');
+
+# neither ATTACH nor a refresh reads a list of names or checks JQL
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE r->>'path' SIMILAR TO '.*/(status|issuetype|priority/search|resolution/search|project/search|users/search|jql/parse)';
+----
+0
