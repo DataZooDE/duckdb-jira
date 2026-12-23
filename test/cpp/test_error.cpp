@@ -31,6 +31,8 @@ TEST_CASE("other shapes of errors", "[error]") {
 	CHECK(DescribeError(ParseError(401, R"({"code":401,"message":"Unauthorized"})")) == "Unauthorized");
 	CHECK(DescribeError(ParseError(401, R"({"error":"invalid_grant","error_description":"Token expired"})")) ==
 	      "invalid_grant: Token expired");
+	CHECK(DescribeError(ParseError(400, R"(["You are requesting to load too many issues.",5,"Second."])")) ==
+	      "You are requesting to load too many issues. Second."); // issue/bulkfetch
 	CHECK(DescribeError(ParseError(500, "")) == "HTTP 500 with an empty body");
 	CHECK(DescribeError(ParseError(500, "{}")) == "HTTP 500 without a message");
 	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[],"errors":{}})")) == "HTTP 400 without a message");

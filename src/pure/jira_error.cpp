@@ -63,7 +63,8 @@ std::string Snippet(const std::string &body) {
 void ReadErrorCollection(yyjson_val *value, JiraError &error) {
 	size_t i, n;
 	yyjson_val *key, *message;
-	yyjson_arr_foreach(JsonMember(value, "errorMessages"), i, n, message) {
+	auto messages = yyjson_is_arr(value) ? value : JsonMember(value, "errorMessages"); // issue/bulkfetch: a bare list
+	yyjson_arr_foreach(messages, i, n, message) {
 		if (yyjson_get_len(message) > 0 && yyjson_is_str(message)) {
 			error.messages.push_back(JsonText(message));
 		}
