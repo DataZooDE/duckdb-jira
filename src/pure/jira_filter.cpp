@@ -10,6 +10,7 @@
 
 #include "jira_jql.hpp"
 #include "jira_time.hpp"
+#include "jira_utf8.hpp"
 
 namespace duckdb {
 namespace jira {
@@ -19,8 +20,14 @@ namespace {
 const double MAX_WHOLE_NUMBER = 9007199254740992.0; // 2^53: beyond it a double skips whole numbers
 const int MIN_OFFSET = -12 * 60;                    // of all time zones, in minutes
 const int MAX_OFFSET = 14 * 60;
+const int64_t WHOLE_MINUTE_OFFSETS = 63072000; // 1972-01-01: before it, some offsets had seconds
+const std::string FIRST_DAY = "1900-01-01";    // what Jira's calendar does with earlier days is not known
 
 const Translation NOT_SENT;
+
+bool IsCustom(const std::string &field_id) {
+	return field_id.compare(0, 12, "customfield_") == 0;
+}
 
 //! The system fields whose clauses are known to compare the same value that the field shows. timespent is not one: its
 //! clause reads a bare number as minutes.
@@ -50,7 +57,7 @@ bool ClauseOf(const std::string &field_id, std::string &clause) {
 		clause = known->second;
 		return true;
 	}
-	return JqlFieldName(field_id, clause) && clause.compare(0, 3, "cf[") == 0;
+	return IsCustom(field_id) && JqlFieldName(field_id, clause) && clause.compare(0, 3, "cf[") == 0;
 }
 
 bool IsDigits(const std::string &v) {
@@ -62,14 +69,10 @@ bool IsId(const std::string &v) {
 	return IsDigits(v) && v[0] != '0' && v.size() <= 18;
 }
 
-bool IsProjectKey(const std::string &v) {
-	return v.size() >= 2 && v[0] >= 'A' && v[0] <= 'Z' &&
-	       v.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
-}
-
 bool IsIssueKey(const std::string &v) {
-	auto dash = v.find('-');
-	return dash != std::string::npos && IsProjectKey(v.substr(0, dash)) && IsId(v.substr(dash + 1));
+	const auto dash = v.find('-');
+	return dash != std::string::npos && dash >= 2 && v[0] >= 'A' && v[0] <= 'Z' &&
+	       v.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == dash && IsId(v.substr(dash + 1));
 }
 
 bool IsAccountId(const std::string &v) {
@@ -78,37 +81,42 @@ bool IsAccountId(const std::string &v) {
 	});
 }
 
-//! A name that JQL can only read as a name: not as an id, a keyword or a trimmed text.
-bool IsName(const std::string &v, const std::string &field_id) {
-	if (v.empty() || IsDigits(v) || std::isspace(static_cast<unsigned char>(v.front())) ||
-	    std::isspace(static_cast<unsigned char>(v.back()))) {
+//! White space of any kind, which Jira may cut off at the ends of a text.
+bool IsBlank(uint32_t c) {
+	return c <= 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200F) ||
+	       (c >= 0x2028 && c <= 0x202F) || c == 0x205F || c == 0x2060 || c == 0x3000 || c == 0xFEFF;
+}
+
+//! A name that JQL can only read as this name: not as an id, a keyword or a trimmed text.
+bool IsName(const std::string &v) {
+	uint32_t first = 0, last = 0;
+	for (size_t pos = 0; pos < v.size();) {
+		const bool at_start = pos == 0;
+		if (!NextCodePoint(v, pos, last) || last == 0xFFFD) {
+			return false; // the scan writes U+FFFD for half a character, so Jira may hold another text
+		}
+		first = at_start ? last : first;
+	}
+	if (v.empty() || IsDigits(v) || IsBlank(first) || IsBlank(last)) {
 		return false;
 	}
 	std::string low = v;
 	std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return std::tolower(c); });
-	return low != "empty" && low != "null" && !(field_id == "resolution" && low == "unresolved");
+	return low != "empty" && low != "null";
 }
 
 //! Whether an equality on this value finds at least the issues that hold it; and how the value is written.
 bool Literal(const Pred &p, const std::string &value, std::string &out) {
 	switch (p.kind) {
-	case FieldKind::NAMED_LIST:
-		if (p.field_id.compare(0, 12, "customfield_") == 0) {
-			return false; // sprints: their names are not unique, and which one JQL takes is not known
-		}
-		return p.part == FieldPart::NAME && IsName(value, p.field_id) && QuoteJql(value, out);
-	case FieldKind::NAMED:
 	case FieldKind::OPTION:
 	case FieldKind::OPTION_LIST:
-		return p.part == FieldPart::NAME && IsName(value, p.field_id) && QuoteJql(value, out);
+	case FieldKind::NAMED_LIST:
+		return p.part == FieldPart::NAME && IsName(value) && QuoteJql(value, out);
 	case FieldKind::TEXT_LIST:
-		return p.part == FieldPart::VALUE && IsName(value, p.field_id) && QuoteJql(value, out);
+		return p.part == FieldPart::VALUE && IsName(value) && QuoteJql(value, out);
 	case FieldKind::USER:
-	case FieldKind::USER_LIST:
+		// Names wait for M-22: then the ids that show them (SiteFacts::ids_of) are sent as if they had been written.
 		return p.part == FieldPart::ID && IsAccountId(value) && QuoteJql(value, out);
-	case FieldKind::PROJECT:
-		// A key wins over a name: another project's key can be this project's name, so names are not sent.
-		return p.part == FieldPart::KEY && IsProjectKey(value) && QuoteJql(value, out);
 	case FieldKind::ISSUE:
 		if (p.part == FieldPart::ID && IsId(value)) {
 			out = value;
@@ -116,7 +124,6 @@ bool Literal(const Pred &p, const std::string &value, std::string &out) {
 		}
 		return p.part == FieldPart::KEY && IsIssueKey(value) && QuoteJql(value, out);
 	default:
-		// Also STATUS, ISSUE_TYPE and SPRINT_LIST: their names become ids first (package 2A).
 		return false;
 	}
 }
@@ -126,28 +133,166 @@ bool IsList(FieldKind kind) {
 	       kind == FieldKind::USER_LIST || kind == FieldKind::SPRINT_LIST;
 }
 
-Translation Term(const std::string &jql) {
-	return {Pushed::SUPERSET, jql};
+Translation Term(const std::string &jql, bool check = false) {
+	return {Pushed::SUPERSET, jql, check};
 }
 
-Translation InList(const std::string &clause, const std::vector<std::string> &literals) {
+//! No row can match: the scan needs no request.
+Translation Nothing() {
+	return {Pushed::SUPERSET, "", false, true};
+}
+
+Translation InList(const std::string &clause, const std::vector<std::string> &literals, bool check = false) {
 	std::string list;
 	for (auto &l : literals) {
 		list += (list.empty() ? "" : ", ") + l;
 	}
-	return Term(clause + " IN (" + list + ")");
+	return Term(clause + " IN (" + list + ")", check);
 }
 
+//! AND may lose a part that is not sent, OR may not.
+Translation Join(PredOp op, const std::vector<Translation> &parts) {
+	const bool all = op == PredOp::OR;
+	Translation joined;
+	joined.pushed = Pushed::EXACT;
+	size_t terms = 0;
+	bool nothing = false;
+	for (auto &part : parts) {
+		if (part.pushed == Pushed::REFUSED) {
+			if (all) {
+				return NOT_SENT;
+			}
+			joined.pushed = Pushed::SUPERSET;
+		} else if (part.nothing) {
+			if (!all) {
+				return part;
+			}
+			nothing = true;
+		} else {
+			joined.pushed = std::min(joined.pushed, part.pushed);
+			joined.check = joined.check || part.check;
+			joined.jql += (terms++ == 0 ? "" : all ? " OR " : " AND ") + part.jql;
+		}
+	}
+	if (terms == 0) {
+		return nothing ? Nothing() : NOT_SENT;
+	}
+	joined.jql = terms == 1 ? joined.jql : "(" + joined.jql + ")";
+	return joined;
+}
+
+//! Values that no list of the site has confirmed, so /jql/parse is asked.
 Translation Equality(const Pred &p, const std::string &clause) {
+	const bool only_system =
+	    p.kind == FieldKind::TEXT_LIST || p.kind == FieldKind::NAMED_LIST || p.kind == FieldKind::ISSUE;
+	if (only_system && IsCustom(p.field_id)) {
+		return NOT_SENT; // of apps, or pickers that nobody has measured
+	}
 	std::vector<std::string> literals;
+	std::vector<Translation> terms;
 	for (auto &v : p.values) {
 		std::string literal;
 		if (!Literal(p, v, literal)) {
 			return NOT_SENT;
 		}
 		literals.push_back(literal);
+		terms.push_back(Term(clause + " = " + literal, true));
 	}
-	return p.op == PredOp::IN ? InList(clause, literals) : Term(clause + " = " + literals[0]);
+	// /jql/parse is silent about a hidden issue in a list, not about one alone (J-6). An issue shows its hidden parent.
+	const bool alone = p.kind == FieldKind::USER || p.field_id == "parent";
+	return p.op != PredOp::IN || alone ? Join(PredOp::OR, terms) : InList(clause, literals, true);
+}
+
+//! Whether JQL could take the id for the name of another entry, as in a list of priorities named 1 to 5.
+bool IsNameOfAnother(const Pred &p, const std::string &id, const SiteFacts &facts) {
+	std::vector<std::string> named;
+	return facts.ids_of && facts.ids_of(p.field_id, id, named) && named != std::vector<std::string> {id};
+}
+
+//! Statuses, types, priorities, resolutions: a name as all ids that show it.
+Translation ByIds(const Pred &p, const std::string &clause, const SiteFacts &facts) {
+	if (IsCustom(p.field_id) || (p.part != FieldPart::ID && p.part != FieldPart::NAME)) {
+		return NOT_SENT;
+	}
+	std::vector<std::string> ids;
+	for (auto &v : p.values) {
+		std::vector<std::string> found {v};
+		if (p.part == FieldPart::NAME && (!facts.ids_of || !facts.ids_of(p.field_id, v, found) || found.empty())) {
+			return NOT_SENT;
+		}
+		for (auto &id : found) {
+			if (!IsId(id) || IsNameOfAnother(p, id, facts)) {
+				return NOT_SENT;
+			}
+			if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+				ids.push_back(id);
+			}
+		}
+	}
+	return InList(clause, ids, p.part == FieldPart::ID);
+}
+
+Translation Project(const Pred &p, const SiteFacts &facts) {
+	if (IsCustom(p.field_id) || (p.part != FieldPart::ID && (p.part != FieldPart::KEY || !facts.project_id))) {
+		return NOT_SENT; // a key wins over a name: another project's key can be this project's name
+	}
+	std::vector<std::string> ids;
+	for (auto &v : p.values) {
+		std::string id = v;
+		if (p.part == FieldPart::KEY && !facts.project_id(v, id)) {
+			continue; // the user cannot see it, nor its issues
+		}
+		if (!IsId(id)) {
+			return NOT_SENT;
+		}
+		ids.push_back(id);
+	}
+	return ids.empty() ? Nothing() : InList("project", ids, p.part == FieldPart::ID);
+}
+
+struct Category {
+	std::string key;
+	std::string id;
+	std::string on_screen; //!< what Jira shows in English
+};
+
+const std::string NO_CATEGORY = "undefined"; // of a status without one
+
+const std::vector<Category> &Categories() {
+	static const std::vector<Category> categories {
+	    {NO_CATEGORY, "1", ""}, {"new", "2", "to do"}, {"done", "3", "done"}, {"indeterminate", "4", "in progress"}};
+	return categories;
+}
+
+bool IsCategory(const std::string &v) {
+	return std::any_of(Categories().begin(), Categories().end(), [&](const Category &c) { return v == c.key; });
+}
+
+Translation StatusCategory(const Pred &p) {
+	if (!std::all_of(p.values.begin(), p.values.end(), IsCategory)) {
+		return NOT_SENT; // FindMistake has reported it
+	}
+	const bool negated = p.op == PredOp::NOT_IN;
+	std::vector<std::string> ids;
+	for (auto &c : Categories()) {
+		const bool named = std::find(p.values.begin(), p.values.end(), c.key) != p.values.end();
+		if (named != negated || (negated && c.key == NO_CATEGORY)) {
+			ids.push_back(c.id);
+		}
+	}
+	return InList("statusCategory", ids);
+}
+
+//! Both wait for M-16.
+Translation Sprint(const Pred &p, const SiteFacts &facts) {
+	auto &value = p.values[0];
+	if (p.part == FieldPart::ID && facts.past_sprints && IsId(value)) {
+		return Term("sprint = " + value, true);
+	}
+	if (p.part == FieldPart::STATE && facts.open_sprints && value == "active") {
+		return Term("sprint IN openSprints()", true);
+	}
+	return NOT_SENT;
 }
 
 //! The bounds of a comparison, given the widened literals below and above its value.
@@ -172,9 +317,10 @@ Translation Range(PredOp op, const std::string &clause, const std::string &below
 void OffsetsNear(int64_t utc_seconds, const UtcOffsetAt &offset_at, int &lowest, int &highest) {
 	lowest = MAX_OFFSET;
 	highest = MIN_OFFSET;
+	const bool usable = offset_at && utc_seconds >= WHOLE_MINUTE_OFFSETS;
 	for (int hours : {-3, 0, 3}) {
 		int minutes;
-		if (!offset_at || !offset_at(utc_seconds + hours * 3600, minutes)) {
+		if (!usable || !offset_at(utc_seconds + hours * 3600, minutes)) {
 			lowest = MIN_OFFSET;
 			highest = MAX_OFFSET;
 			return;
@@ -186,7 +332,7 @@ void OffsetsNear(int64_t utc_seconds, const UtcOffsetAt &offset_at, int &lowest,
 
 Translation TimeRange(const Pred &p, const std::string &clause, const UtcOffsetAt &offset_at) {
 	int64_t micros;
-	if (!ParseTimestamp(p.values[0], micros)) {
+	if (p.values[0] < FIRST_DAY || !ParseTimestamp(p.values[0], micros)) {
 		return NOT_SENT;
 	}
 	int lowest, highest;
@@ -203,7 +349,7 @@ Translation TimeRange(const Pred &p, const std::string &clause, const UtcOffsetA
 Translation DateRange(const Pred &p, const std::string &clause) {
 	int32_t days;
 	std::string below, above;
-	if (!ParseDate(p.values[0], days) || !FormatDate(int64_t(days) - 1, below) ||
+	if (p.values[0] < FIRST_DAY || !ParseDate(p.values[0], days) || !FormatDate(int64_t(days) - 1, below) ||
 	    !FormatDate(int64_t(days) + 1, above)) {
 		return NOT_SENT;
 	}
@@ -225,82 +371,96 @@ std::string Whole(double v) {
 }
 
 Translation NumberFilter(const Pred &p, const std::string &clause) {
-	std::vector<double> numbers;
 	std::vector<std::string> literals;
+	std::vector<Translation> terms;
 	bool whole = true;
 	for (auto &v : p.values) {
 		double number;
 		if (!ReadNumber(v, number)) {
 			return NOT_SENT;
 		}
-		whole = whole && std::floor(number) == number;
-		numbers.push_back(number);
+		const bool this_whole = std::floor(number) == number;
+		whole = whole && this_whole;
 		literals.push_back("\"" + Whole(number) + "\"");
+		terms.push_back(this_whole ? Term(clause + " = " + literals.back())
+		                           : Range(PredOp::EQ, clause, Whole(std::floor(number)), Whole(std::ceil(number))));
+		if (p.op != PredOp::EQ && p.op != PredOp::IN) {
+			return Range(p.op, clause, Whole(std::floor(number)), Whole(std::ceil(number)));
+		}
 	}
-	if (p.op == PredOp::IN) {
-		return whole ? InList(clause, literals) : NOT_SENT;
-	}
-	if (p.op == PredOp::EQ && whole) {
-		return Term(clause + " = " + literals[0]);
-	}
-	return Range(p.op, clause, Whole(std::floor(numbers[0])), Whole(std::ceil(numbers[0])));
+	return p.op == PredOp::IN && whole ? InList(clause, literals) : Join(PredOp::OR, terms);
 }
 
-Translation Simple(const Pred &p, const UtcOffsetAt &offset_at) {
-	std::string clause;
-	if (!ClauseOf(p.field_id, clause)) {
-		return NOT_SENT;
-	}
+//! A text or a list can be empty for Jira while its column is not NULL. Status, type and project are never NULL. What
+//! Jira does with an empty parent is not measured.
+bool IsNullWhereEmpty(FieldKind kind) {
+	return kind == FieldKind::NUMBER || kind == FieldKind::DATE || kind == FieldKind::TIMESTAMP ||
+	       kind == FieldKind::USER || kind == FieldKind::NAMED || kind == FieldKind::OPTION;
+}
+
+Translation Simple(const Pred &p, const std::string &clause, const SiteFacts &facts) {
 	if (p.op == PredOp::IS_NOT_NULL) {
-		// A text or a list can be empty for Jira while its column is not NULL. Status and type are never NULL.
-		const bool empty_is_null = p.kind == FieldKind::NUMBER || p.kind == FieldKind::DATE ||
-		                           p.kind == FieldKind::TIMESTAMP || p.kind == FieldKind::USER ||
-		                           p.kind == FieldKind::NAMED || p.kind == FieldKind::OPTION;
-		return empty_is_null ? Term(clause + " IS NOT EMPTY") : NOT_SENT;
+		return IsNullWhereEmpty(p.kind) ? Term(clause + " IS NOT EMPTY") : NOT_SENT;
 	}
-	if (p.values.empty() || (p.op != PredOp::IN && p.values.size() != 1)) {
+	if (p.op == PredOp::IS_NULL) {
+		const bool sent = facts.empty_resolution && p.field_id == "resolution" && p.part == FieldPart::VALUE;
+		return sent ? Term(clause + " IS EMPTY") : NOT_SENT; // Jira's empty is not always our NULL
+	}
+	const bool several = p.op == PredOp::IN || p.op == PredOp::NOT_IN;
+	if (p.values.empty() || (!several && p.values.size() != 1)) {
 		return NOT_SENT;
 	}
 	switch (p.kind) {
 	case FieldKind::TIMESTAMP:
-		return TimeRange(p, clause, offset_at);
+		return TimeRange(p, clause, facts.offset_at);
 	case FieldKind::DATE:
 		return DateRange(p, clause);
 	case FieldKind::NUMBER:
-		return NumberFilter(p, clause);
+		return p.op == PredOp::NOT_IN ? NOT_SENT : NumberFilter(p, clause);
 	default:
 		break;
 	}
-	const bool equality = IsList(p.kind) ? p.op == PredOp::HAS_ELEMENT : p.op == PredOp::EQ || p.op == PredOp::IN;
-	return equality ? Equality(p, clause) : NOT_SENT;
+	const bool category = p.kind == FieldKind::STATUS && p.part == FieldPart::CATEGORY;
+	const bool equality = IsList(p.kind)
+	                          ? p.op == PredOp::HAS_ELEMENT
+	                          : p.op == PredOp::EQ || p.op == PredOp::IN || (category && p.op == PredOp::NOT_IN);
+	if (!equality) {
+		return NOT_SENT; // <> leaves out empty values in Jira, and ranges compare something else
+	}
+	if (category) {
+		return StatusCategory(p);
+	}
+	switch (p.kind) {
+	case FieldKind::STATUS:
+	case FieldKind::ISSUE_TYPE:
+	case FieldKind::NAMED:
+		return ByIds(p, clause, facts);
+	case FieldKind::PROJECT:
+		return Project(p, facts);
+	case FieldKind::SPRINT_LIST:
+		return Sprint(p, facts);
+	default:
+		return Equality(p, clause);
+	}
 }
 
 } // namespace
 
 Translation Translate(const Pred &p, const SiteFacts &facts) {
-	if (p.op != PredOp::AND && p.op != PredOp::OR) {
-		return Simple(p, facts.offset_at);
-	}
-	const bool all = p.op == PredOp::OR;
-	Pushed pushed = Pushed::EXACT;
-	std::string jql;
-	size_t terms = 0;
-	for (auto &child : p.children) {
-		auto t = Translate(child, facts);
-		if (t.pushed == Pushed::REFUSED) {
-			if (all) {
-				return NOT_SENT;
-			}
-			pushed = Pushed::SUPERSET;
-			continue;
+	if (p.op == PredOp::AND || p.op == PredOp::OR) {
+		std::vector<Translation> parts;
+		for (auto &child : p.children) {
+			parts.push_back(Translate(child, facts));
 		}
-		pushed = std::min(pushed, t.pushed);
-		jql += (terms++ == 0 ? "" : all ? " OR " : " AND ") + t.jql;
+		return Join(p.op, parts);
 	}
-	if (terms == 0) {
+	std::string clause;
+	if (!ClauseOf(p.field_id, clause)) {
 		return NOT_SENT;
 	}
-	return {pushed, terms == 1 ? jql : "(" + jql + ")"};
+	auto t = Simple(p, clause, facts);
+	t.check = t.pushed != Pushed::REFUSED && (t.check || IsCustom(p.field_id));
+	return t;
 }
 
 std::string FindMistake(const Pred &, const std::string &) {
