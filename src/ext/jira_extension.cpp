@@ -1,6 +1,7 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "jira_extension.hpp"
+#include "jira_register.hpp"
 
 #include "datazoo_banner_duckdb.hpp"
 
@@ -40,14 +41,31 @@ static void StartTelemetry(ExtensionLoader &loader) {
 	loader.GetDatabaseInstance().config.AddExtensionOption(
 	    "jira_telemetry_enabled",
 	    "Pseudonymous usage telemetry of the jira extension. Its events are sent when it loads, before this setting "
-		"exists, "
+	    "exists, "
 	    "and none later: set the environment variable DATAZOO_DISABLE_TELEMETRY=1 before starting DuckDB to prevent "
-		"them.",
+	    "them.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(true), [](ClientContext &, SetScope, Value &parameter) {
 		    PostHogTelemetry::Instance().SetEnabled(BooleanValue::Get(parameter));
 	    });
 }
 #endif
+
+namespace jira {
+
+const vector<TableSpec> &FixedTables() {
+	static const vector<TableSpec> tables = [] {
+		vector<TableSpec> out;
+		AddProjectTables(out);
+		AddReleaseTables(out);
+		AddBoardTables(out);
+		AddCommentTables(out);
+		AddChangelogTable(out);
+		return out;
+	}();
+	return tables;
+}
+
+} // namespace jira
 
 static void LoadInternal(ExtensionLoader &loader) {
 #ifndef EMSCRIPTEN
@@ -61,6 +79,18 @@ static void LoadInternal(ExtensionLoader &loader) {
 	description.categories = {"jira", "meta"};
 	info.descriptions.push_back(std::move(description));
 	loader.RegisterFunction(std::move(info));
+
+	jira::RegisterSettings(loader); // first: the others may read them
+	jira::RegisterSecrets(loader);
+	jira::FixedTables();
+	jira::RegisterCatalog(loader);
+	jira::RegisterPing(loader);
+	jira::RegisterDescribe(loader);
+	jira::RegisterConversionFailures(loader);
+	jira::RegisterRequest(loader);
+	jira::RegisterTextFunctions(loader);
+	jira::RegisterQuery(loader);
+	jira::RegisterOptimizer(loader);
 
 	datazoo::RegisterBannerOption(loader);
 	// Last, so a load that fails earlier never advertises itself.

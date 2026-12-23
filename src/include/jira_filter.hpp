@@ -18,10 +18,10 @@ enum class Pushed {
 	EXACT     //!< sent; DuckDB does not check again. Nothing is yet: Jira's filters lag behind its values
 };
 
-enum class PredOp { EQ, LT, LE, GT, GE, IN, IS_NOT_NULL, HAS_ELEMENT, AND, OR, OTHER };
+enum class PredOp { EQ, LT, LE, GT, GE, IN, NOT_IN, IS_NOT_NULL, IS_NULL, HAS_ELEMENT, AND, OR, OTHER };
 
 //! What of a field's value the filter compares.
-enum class FieldPart { VALUE, ID, KEY, NAME };
+enum class FieldPart { VALUE, ID, KEY, NAME, CATEGORY, STATE };
 
 struct Pred {
 	PredOp op = PredOp::OTHER;
@@ -36,13 +36,25 @@ struct Pred {
 //! if unknown. JQL times are wall clock times in that zone.
 using UtcOffsetAt = std::function<bool(int64_t utc_seconds, int &offset_minutes)>;
 
-struct Translation {
-	Pushed pushed = Pushed::REFUSED;
-	std::string jql; //!< a complete term: can be joined with AND as it is
+//! What is known about the site. Whatever is empty is unknown, and what needs it is refused.
+struct SiteFacts {
+	UtcOffsetAt offset_at; //!< without it, time bounds are widened by all offsets that exist
+	//! All ids that show `name`; false if there is none or the list is not certain (language, rights).
+	std::function<bool(const std::string &field_id, const std::string &name, std::vector<std::string> &ids)> ids_of;
+	std::function<bool(const std::string &key, std::string &id)> project_id;
+	bool empty_resolution = false, open_sprints = false, past_sprints = false; // M-4, M-16
 };
 
-//! Without offset_at, time bounds are widened by all offsets that exist.
-Translation Translate(const Pred &pred, const UtcOffsetAt &offset_at = nullptr);
+struct Translation {
+	Pushed pushed = Pushed::REFUSED;
+	std::string jql;      //!< a complete term: can be joined with AND as it is
+	bool check = false;   //!< ask /jql/parse before it is sent
+	bool nothing = false; //!< no row can match
+};
+
+Translation Translate(const Pred &pred, const SiteFacts &facts);
+//! Error 8 for a category that is none; empty if all is well. Looks into AND and OR.
+std::string FindMistake(const Pred &pred, const std::string &column);
 
 } // namespace jira
 } // namespace duckdb

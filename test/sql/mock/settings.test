@@ -1,0 +1,320 @@
+# name: test/sql/mock/settings.test
+# description: every setting of the design (duckdb-layer.md §2) with its type, default and limits
+# group: [jira]
+
+require jira
+
+# name, type and default of each; jira_telemetry_enabled is registered with the telemetry, at load
+query TTT
+SELECT name, input_type, value FROM duckdb_settings() WHERE name LIKE 'jira\_%' ESCAPE '\' AND name <> 'jira_telemetry_enabled' ORDER BY name
+----
+jira_allow_insecure_loopback	BOOLEAN	false
+jira_ca_cert_file	VARCHAR	(empty)
+jira_login_browser_command	VARCHAR	(empty)
+jira_login_timeout	BIGINT	300
+jira_max_delete_rows	BIGINT	100
+jira_max_retries	INTEGER	5
+jira_max_retry_wait	BIGINT	120
+jira_max_streams	INTEGER	4
+jira_max_write_rows	BIGINT	1000
+jira_metadata_ttl	BIGINT	3600
+jira_notify_users	BOOLEAN	false
+jira_overwrite_formatting	BOOLEAN	false
+jira_pushdown	BOOLEAN	true
+jira_strict_writes	BOOLEAN	false
+
+query I
+SELECT count(*) FROM duckdb_settings() WHERE name LIKE 'jira\_%' ESCAPE '\' AND (description IS NULL OR length(description) < 20)
+----
+0
+
+# the limits
+statement ok
+SET jira_max_streams = 1
+
+statement ok
+SET jira_max_streams = 16
+
+statement error
+SET jira_max_streams = 0
+----
+Invalid Input Error: jira_max_streams must be between 1 and 16; RESET jira_max_streams restores the default (4)
+
+statement error
+SET jira_max_streams = 17
+----
+Invalid Input Error: jira_max_streams must be between 1 and 16; RESET jira_max_streams restores the default (4)
+
+statement error
+SET jira_max_streams = NULL
+----
+Invalid Input Error: jira_max_streams must be between 1 and 16; RESET jira_max_streams restores the default (4)
+
+statement ok
+RESET jira_max_streams
+
+query T
+SELECT current_setting('jira_max_streams')::VARCHAR
+----
+4
+
+statement ok
+SET jira_max_retries = 0
+
+query T
+SELECT current_setting('jira_max_retries')::VARCHAR
+----
+0
+
+statement error
+SET jira_max_retries = -1
+----
+Invalid Input Error: jira_max_retries must be at least 0; RESET jira_max_retries restores the default (5)
+
+statement error
+SET jira_max_retries = NULL
+----
+Invalid Input Error: jira_max_retries must be at least 0; RESET jira_max_retries restores the default (5)
+
+statement ok
+RESET jira_max_retries
+
+query T
+SELECT current_setting('jira_max_retries')::VARCHAR
+----
+5
+
+statement ok
+SET jira_max_retry_wait = 0
+
+query T
+SELECT current_setting('jira_max_retry_wait')::VARCHAR
+----
+0
+
+statement error
+SET jira_max_retry_wait = -1
+----
+Invalid Input Error: jira_max_retry_wait must be at least 0 seconds; RESET jira_max_retry_wait restores the default (120)
+
+statement error
+SET jira_max_retry_wait = NULL
+----
+Invalid Input Error: jira_max_retry_wait must be at least 0 seconds; RESET jira_max_retry_wait restores the default (120)
+
+statement ok
+RESET jira_max_retry_wait
+
+query T
+SELECT current_setting('jira_max_retry_wait')::VARCHAR
+----
+120
+
+statement ok
+SET jira_metadata_ttl = 0
+
+query T
+SELECT current_setting('jira_metadata_ttl')::VARCHAR
+----
+0
+
+statement error
+SET jira_metadata_ttl = -1
+----
+Invalid Input Error: jira_metadata_ttl must be at least 0 seconds; RESET jira_metadata_ttl restores the default (3600)
+
+statement error
+SET jira_metadata_ttl = NULL
+----
+Invalid Input Error: jira_metadata_ttl must be at least 0 seconds; RESET jira_metadata_ttl restores the default (3600)
+
+statement ok
+RESET jira_metadata_ttl
+
+query T
+SELECT current_setting('jira_metadata_ttl')::VARCHAR
+----
+3600
+
+statement ok
+SET jira_max_write_rows = 1
+
+query T
+SELECT current_setting('jira_max_write_rows')::VARCHAR
+----
+1
+
+statement error
+SET jira_max_write_rows = 0
+----
+Invalid Input Error: jira_max_write_rows must be at least 1; RESET jira_max_write_rows restores the default (1000)
+
+statement error
+SET jira_max_write_rows = NULL
+----
+Invalid Input Error: jira_max_write_rows must be at least 1; RESET jira_max_write_rows restores the default (1000)
+
+statement ok
+RESET jira_max_write_rows
+
+query T
+SELECT current_setting('jira_max_write_rows')::VARCHAR
+----
+1000
+
+statement ok
+SET jira_max_delete_rows = 1
+
+query T
+SELECT current_setting('jira_max_delete_rows')::VARCHAR
+----
+1
+
+statement error
+SET jira_max_delete_rows = 0
+----
+Invalid Input Error: jira_max_delete_rows must be at least 1; RESET jira_max_delete_rows restores the default (100)
+
+statement error
+SET jira_max_delete_rows = NULL
+----
+Invalid Input Error: jira_max_delete_rows must be at least 1; RESET jira_max_delete_rows restores the default (100)
+
+statement ok
+RESET jira_max_delete_rows
+
+query T
+SELECT current_setting('jira_max_delete_rows')::VARCHAR
+----
+100
+
+statement ok
+SET jira_login_timeout = 1
+
+query T
+SELECT current_setting('jira_login_timeout')::VARCHAR
+----
+1
+
+statement error
+SET jira_login_timeout = 0
+----
+Invalid Input Error: jira_login_timeout must be at least 1 seconds; RESET jira_login_timeout restores the default (300)
+
+statement error
+SET jira_login_timeout = NULL
+----
+Invalid Input Error: jira_login_timeout must be at least 1 seconds; RESET jira_login_timeout restores the default (300)
+
+statement ok
+RESET jira_login_timeout
+
+query T
+SELECT current_setting('jira_login_timeout')::VARCHAR
+----
+300
+
+# it starts a program, so nobody sets it for one session, and only with an absolute path
+statement error
+SET jira_login_browser_command = '/usr/bin/true'
+----
+Invalid Input Error: jira_login_browser_command starts a program, so it is set for the whole database only: SET GLOBAL jira_login_browser_command = '/absolute/path'
+
+statement error
+SET GLOBAL jira_login_browser_command = 'firefox'
+----
+Invalid Input Error: jira_login_browser_command must be an absolute path (got 'firefox')
+
+statement ok
+SET GLOBAL jira_login_browser_command = '/usr/bin/true'
+
+statement ok
+SET GLOBAL jira_login_browser_command = ''
+
+statement ok
+SET jira_pushdown = false
+
+query T
+SELECT current_setting('jira_pushdown')::VARCHAR
+----
+false
+
+statement ok
+RESET jira_pushdown
+
+query T
+SELECT current_setting('jira_pushdown')::VARCHAR
+----
+true
+
+statement ok
+SET jira_notify_users = true
+
+query T
+SELECT current_setting('jira_notify_users')::VARCHAR
+----
+true
+
+statement ok
+RESET jira_notify_users
+
+query T
+SELECT current_setting('jira_notify_users')::VARCHAR
+----
+false
+
+statement ok
+SET jira_overwrite_formatting = true
+
+query T
+SELECT current_setting('jira_overwrite_formatting')::VARCHAR
+----
+true
+
+statement ok
+RESET jira_overwrite_formatting
+
+query T
+SELECT current_setting('jira_overwrite_formatting')::VARCHAR
+----
+false
+
+statement ok
+SET jira_strict_writes = true
+
+query T
+SELECT current_setting('jira_strict_writes')::VARCHAR
+----
+true
+
+statement ok
+RESET jira_strict_writes
+
+query T
+SELECT current_setting('jira_strict_writes')::VARCHAR
+----
+false
+
+statement ok
+SET jira_allow_insecure_loopback = true
+
+query T
+SELECT current_setting('jira_allow_insecure_loopback')::VARCHAR
+----
+true
+
+statement ok
+RESET jira_allow_insecure_loopback
+
+query T
+SELECT current_setting('jira_allow_insecure_loopback')::VARCHAR
+----
+false
+
+statement ok
+SET jira_ca_cert_file = '/etc/ssl/certs/ca-certificates.crt'
+
+query T
+SELECT current_setting('jira_ca_cert_file')::VARCHAR
+----
+/etc/ssl/certs/ca-certificates.crt

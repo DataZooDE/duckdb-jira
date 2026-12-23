@@ -29,8 +29,12 @@ add_library(jira_yyjson STATIC ${JIRA_YYJSON_DIR}/yyjson.cpp)
 target_include_directories(jira_yyjson SYSTEM PUBLIC ${JIRA_YYJSON_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 
 file(GLOB PURE_SOURCES CONFIGURE_DEPENDS ${JIRA_ROOT}/src/pure/*.cpp)
+# datazoo-http's requests (Request, Origin): no DuckDB, no sockets.
+set(JIRA_DATAZOO_HTTP ${JIRA_ROOT}/datazoo-http/src)
+list(APPEND PURE_SOURCES ${JIRA_DATAZOO_HTTP}/http/request.cpp)
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS test_*.cpp)
 add_executable(jira_unit_tests ${PURE_SOURCES} ${TEST_SOURCES})
 target_include_directories(jira_unit_tests PRIVATE ${JIRA_ROOT}/src/include ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(jira_unit_tests SYSTEM PRIVATE ${JIRA_DATAZOO_HTTP}/include)
 target_compile_options(jira_unit_tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(jira_unit_tests PRIVATE jira_yyjson Catch2::Catch2WithMain)
