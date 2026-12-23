@@ -1,0 +1,21 @@
+# name: test/sql/mock/load_loadable.test
+# description: the built .duckdb_extension file loads with LOAD (a stock CLI: scripts/smoke_loadable.sh)
+# group: [jira]
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+# __BUILD_DIRECTORY__, not {BUILD_DIRECTORY}: DuckDB 1.5 knows only the former
+statement ok
+LOAD '__BUILD_DIRECTORY__/extension/jira/jira.duckdb_extension';
+
+query I
+SELECT jira_version() SIMILAR TO '[0-9]{4}\.[0-9]{2}\.[0-9]{2}'
+----
+true
+
+query II
+SELECT loaded, install_mode FROM duckdb_extensions() WHERE extension_name = 'jira'
+----
+true	NOT_INSTALLED

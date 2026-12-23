@@ -1,0 +1,15 @@
+{
+    "dependencies": [
+        "openssl",
+        "zlib",
+        {
+            "$comment": "Not on Windows: the unit tests are not built under MSVC (CRT mismatch with vcpkg Catch2).",
+            "name": "catch2",
+            "platform": "!windows"
+        }
+    ],
+    "vcpkg-configuration": {
+        "overlay-ports": ["./extension-ci-tools/vcpkg_ports"],
+        "overlay-triplets": ["./extension-ci-tools/toolchains"]
+    }
+}

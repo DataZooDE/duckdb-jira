@@ -1,25 +1,61 @@
+PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+
+EXT_NAME=jira
+EXT_CONFIG=${PROJ_DIR}extension_config.cmake
+
+# DuckDB 2.0 stamps a commit hash unless DUCKDB_VERSION names the release, and no stock DuckDB then loads the artifact
+# (pitfall inherited from duckdb-sharepoint). Take it from the submodule's exact tag.
+ifeq ($(strip $(DUCKDB_VERSION)),)
+DUCKDB_VERSION := $(shell git -C $(PROJ_DIR)duckdb describe --tags --exact-match HEAD 2>/dev/null)
+export DUCKDB_VERSION
+endif
+
+# One compilation per 3 GB of memory: GitHub's small runners were killed half-way with one per core and two more.
+ifeq ($(shell uname -s),Linux)
+export CMAKE_BUILD_PARALLEL_LEVEL ?= $(shell python3 $(PROJ_DIR)scripts/build_jobs.py 2>/dev/null || echo 2)
+endif
+
+# The test runs of this repository send no telemetry.
+ifneq ($(filter test%,$(MAKECMDGOALS))$(filter %_test smoke_loadable,$(MAKECMDGOALS)),)
+export DATAZOO_DISABLE_TELEMETRY := 1
+endif
+
+include extension-ci-tools/makefiles/duckdb_extension.Makefile
+
+# `make test` must run every offline layer, not just the SQL suite. It builds first (on 1.5 the ci-tools put their SQL
+# suite before our prerequisites). `make test_release` alone must not build: the distribution pipeline runs it outside
+# the build container. The stories (test/sql/stories) are the red tests of later slices and are not part of it.
+ifneq ($(filter test,$(MAKECMDGOALS)),)
+test_release test_release_internal: release
+endif
+# The ci-tools' default is every file under test/.
+T = "test/sql/mock/*"
+
+.PHONY: test
+test: check_scripts unit_test test_release mock_test mock_contract test_mock smoke_loadable
+
+# Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
 JOBS ?= 6
 # Where find_package looks for Catch2 3, e.g. a vcpkg_installed/<triplet> directory.
-CMAKE_PREFIX_PATH ?= $(firstword $(wildcard ../vcpkg/packages/catch2_x64-linux vcpkg_installed/x64-linux))
-CONFIGURE = cmake -S . -G Ninja -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
+CMAKE_PREFIX_PATH ?= $(firstword $(wildcard ../vcpkg/packages/catch2_x64-linux vcpkg_installed/x64-linux \
+	build/release/vcpkg_installed/x64-linux))
+UNIT_CONFIGURE = cmake -S test/cpp -G Ninja -DCMAKE_PREFIX_PATH=$(abspath $(CMAKE_PREFIX_PATH))
 
-.PHONY: test unit_test sanitize fuzz mock_test check_scripts format
-test: check_scripts unit_test mock_test mock_contract
-
+.PHONY: unit_test sanitize fuzz mock_test check_scripts
 unit_test:
-	$(CONFIGURE) -B build/unit
+	$(UNIT_CONFIGURE) -B build/unit
 	cmake --build build/unit -j $(JOBS)
 	build/unit/jira_unit_tests
 
 sanitize:
-	$(CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON
+	$(UNIT_CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON
 	cmake --build build/sanitize -j $(JOBS)
 	ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1 UBSAN_OPTIONS=print_stacktrace=1 build/sanitize/jira_unit_tests
 
 # Random inputs with a new seed and more rounds; the seed of a failure is printed.
 fuzz:
-	$(CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON
+	$(UNIT_CONFIGURE) -B build/sanitize -DJIRA_SANITIZE=ON
 	cmake --build build/sanitize -j $(JOBS)
 	JIRA_FUZZ_SEED=random JIRA_FUZZ_ROUNDS=20 build/sanitize/jira_unit_tests "[property]"
 
@@ -30,8 +66,15 @@ check_scripts:
 	scripts/test_no_credentials.sh
 	scripts/check_no_credentials.sh
 
-format:
-	clang-format -i src/include/*.hpp src/pure/*.cpp test/cpp/*.[ch]pp
+# SQL tests against a mock instance started on a free loopback port; a skipped test is a failure.
+.PHONY: test_mock
+test_mock: release
+	scripts/run_mock_sql_tests.sh
+
+# The shipped artifact in a stock DuckDB CLI of the same version.
+.PHONY: smoke_loadable
+smoke_loadable: release
+	scripts/smoke_loadable.sh
 
 # The API assumptions (docs/assumptions.md) as executable tests: against the mock, and against the real site of .env.
 .PHONY: mock_contract cloud_contract
