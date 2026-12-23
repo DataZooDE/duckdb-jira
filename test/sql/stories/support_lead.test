@@ -27,6 +27,17 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
 statement ok
 SET TimeZone = 'Europe/Berlin';
 
+# as on the screen: it would return the closed issues too, so it is refused
+statement error
+SELECT key FROM j.issues WHERE status.category <> 'Done';
+----
+issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'
+
+statement error
+SELECT key FROM j.issues WHERE status.category = 'In Progress';
+----
+issues.status.category is 'new', 'indeterminate' or 'done', not 'In Progress'. Write status.category = 'indeterminate'
+
 # the open backlog, whatever the workflow calls its statuses
 statement ok
 CREATE TABLE backlog AS
@@ -59,6 +70,22 @@ SELECT (SELECT list(key ORDER BY key) FROM j.issues WHERE priority.name IN ('Hig
 ----
 true
 
+# issues that nobody has sorted yet: a list is empty, never NULL
+statement error
+SELECT key FROM j.issues WHERE labels IS NULL;
+----
+issues.labels is never NULL; write len(labels) = 0
+
+statement error
+SELECT key FROM j.issues WHERE components IS NULL;
+----
+issues.components is never NULL; write len(components.id) = 0
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE len(components.id) = 0) + (SELECT count(*) FROM j.issues WHERE len(components.id) > 0) = (SELECT count(*) FROM j.issues);
+----
+true
+
 # the week before the newest issue, in local time
 statement ok
 SET VARIABLE newest = (SELECT max(created) FROM j.issues);
@@ -74,11 +101,17 @@ SELECT (SELECT count(*) FROM j.issues WHERE 'leak' IN labels) = (SELECT count(*)
 ----
 true
 
-# EXPLAIN shows what Jira is asked
+# EXPLAIN shows what Jira is asked: ids, because names are translated
 query II
 EXPLAIN SELECT key FROM j.issues WHERE priority.name = 'High';
 ----
-physical_plan	<REGEX>:.*priority = "High".*
+physical_plan	<REGEX>:.*priority IN \([0-9]+.*
+
+# and says so when Jira is asked for everything
+query II
+EXPLAIN SELECT key FROM j.issues WHERE summary LIKE '%seal%';
+----
+physical_plan	<REGEX>:.*none \(reads every.*
 
 # a filter copied from Jira's search page
 query I
@@ -90,7 +123,7 @@ true
 # the five newest, in the order of the JQL, narrowed in SQL
 query I
 SELECT list(created) = list_reverse_sort(list(created)) AND count(*) = 5
-FROM (SELECT created FROM jira_query('j', 'labels is not EMPTY OR labels is EMPTY ORDER BY created DESC') LIMIT 5);
+FROM (SELECT created FROM jira_query('j', 'ORDER BY created DESC') LIMIT 5);
 ----
 true
 

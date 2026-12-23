@@ -46,6 +46,46 @@ JOIN j.issues i ON i.id = m.issue_id WHERE i.status.name <> m.now_in;
 ----
 0
 
+# how long each issue stood in each status. Creating is no change, so the first stay begins with the issue and ends with
+# the first change; the last stay has no end yet
+statement ok
+CREATE TABLE stays AS
+WITH steps AS (
+  SELECT issue_id, created AS since, from_text, to_text, row_number() OVER (PARTITION BY issue_id ORDER BY created, id::BIGINT) AS step
+  FROM j.changelog WHERE field_id = 'status'),
+all_steps AS (
+  SELECT i.id AS issue_id, 0 AS step, i.created AS since, coalesce(s.from_text, i.status.name) AS status
+  FROM j.issues i LEFT JOIN steps s ON s.issue_id = i.id AND s.step = 1
+  UNION ALL SELECT issue_id, step, since, to_text FROM steps)
+SELECT issue_id, status, since, lead(since) OVER (PARTITION BY issue_id ORDER BY step) AS until FROM all_steps;
+
+# one stay per issue and one more per change; exactly one is open, in the status of today
+query III
+SELECT count(*) = (SELECT count(*) FROM j.issues) + (SELECT count(*) FROM moves),
+       count(*) FILTER (until IS NULL) = (SELECT count(*) FROM j.issues),
+       bool_and(coalesce(until, now()) >= since)
+FROM stays;
+----
+true	true	true
+
+query I
+SELECT count(*) FROM stays s JOIN j.issues i ON i.id = s.issue_id WHERE s.until IS NULL AND s.status <> i.status.name;
+----
+0
+
+# the stays of an issue fill its life without a gap
+query I
+SELECT count(*) FROM (SELECT issue_id, sum(epoch_ms(coalesce(until, TIMESTAMPTZ '2100-01-01 00:00:00+00')) - epoch_ms(since)) AS total FROM stays GROUP BY ALL) t
+JOIN j.issues i ON i.id = t.issue_id WHERE t.total <> epoch_ms(TIMESTAMPTZ '2100-01-01 00:00:00+00') - epoch_ms(i.created);
+----
+0
+
+query I
+SELECT count(*) > 1 AND bool_and(hours >= 0)
+FROM (SELECT status, round(sum(epoch(coalesce(until, now()) - since)) / 3600, 1) AS hours FROM stays GROUP BY ALL);
+----
+true
+
 # days from creation to done, per type
 statement ok
 CREATE TABLE lead_time AS
@@ -68,13 +108,13 @@ SELECT (SELECT count(*) FROM j.comments WHERE issue_id IN getvariable('ids'))
 true
 
 query I
-SELECT count(*) = count(DISTINCT id) AND bool_and(issue_key LIKE '${JIRA_STORY_PROJECT}-%') IS NOT FALSE FROM j.comments;
+SELECT count(*) > 0 AND count(*) = count(DISTINCT id) AND bool_and(issue_key LIKE '${JIRA_STORY_PROJECT}-%') FROM j.comments;
 ----
 true
 
 # hours per person
 query I
-SELECT coalesce(sum(seconds), 0) = (SELECT coalesce(sum(time_spent_seconds), 0) FROM j.worklogs)
+SELECT sum(seconds) > 0 AND sum(seconds) = (SELECT sum(time_spent_seconds) FROM j.worklogs)
 FROM (SELECT author.name AS person, sum(time_spent_seconds) AS seconds FROM j.worklogs GROUP BY ALL);
 ----
 true

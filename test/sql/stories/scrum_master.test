@@ -2,7 +2,8 @@
 # description: STORY: a scrum master reports a sprint: what was planned, what is done, what moved over from the sprint before
 # group: [jira_stories]
 # Holds on any site: answers are compared with the same question asked another way.
-# Needs a board with sprints. customfield_10016 is the field of the points: its label differs from site to site.
+# Needs a board with sprints. JIRA_STORY_POINTS_FIELD is the number field of the points, such as customfield_10016: its label differs
+# from site to site. If spike S-1 fails, it is the column that jira_describe names for that field.
 
 require jira
 
@@ -16,6 +17,8 @@ require-env JIRA_STORY_API_TOKEN
 
 require-env JIRA_STORY_PROJECT
 
+require-env JIRA_STORY_POINTS_FIELD
+
 statement ok
 SET jira_allow_insecure_loopback = true;
 
@@ -27,7 +30,7 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
 
 # the board and its sprints
 statement ok
-SET VARIABLE board = (SELECT min(id) FROM j.boards WHERE type IN ('scrum', 'simple') AND project_key = '${JIRA_STORY_PROJECT}');
+SET VARIABLE board = (SELECT min(id::BIGINT)::VARCHAR FROM j.boards WHERE type IN ('scrum', 'simple') AND project_key = '${JIRA_STORY_PROJECT}');
 
 query I
 SELECT count(*) > 0 AND count(*) = count(DISTINCT id) AND bool_and(state IN ('closed', 'active', 'future'))
@@ -45,7 +48,7 @@ statement ok
 CREATE TABLE sprint_report AS
 SELECT s.name AS sprint, s.state, count(i.id) AS issues, count(i.id) FILTER (i.status.category = 'done') AS done, sum(i.points) AS points
 FROM j.sprints s
-LEFT JOIN (SELECT id, status, customfield_10016 AS points, unnest(sprint.id) AS sprint_id FROM j.issues) i ON i.sprint_id = s.id
+LEFT JOIN (SELECT id, status, ${JIRA_STORY_POINTS_FIELD} AS points, unnest(sprint.id) AS sprint_id FROM j.issues) i ON i.sprint_id = s.id
 WHERE s.board_id = getvariable('board') GROUP BY ALL;
 
 query I
@@ -61,7 +64,7 @@ SELECT (SELECT list(key ORDER BY key) FROM j.issues WHERE 'active' IN sprint.sta
 true
 
 statement ok
-SET VARIABLE sprint = (SELECT min(id) FROM j.sprints WHERE state = 'active');
+SET VARIABLE sprint = (SELECT min(id::BIGINT)::VARCHAR FROM j.sprints WHERE state = 'active');
 
 query I
 SELECT (SELECT count(*) FROM j.issues WHERE getvariable('sprint') IN sprint.id) = (SELECT count(*) FILTER (list_contains(sprint.id, getvariable('sprint'))) FROM j.issues);
@@ -75,10 +78,10 @@ SELECT (SELECT count(*) FROM j.issues WHERE len(sprint.id) > 1)
 ----
 true
 
-# progress of the epics through their children
+# progress of the epics through their children; the level of a type is the same in every language
 query I
-SELECT count(*) > 0 AND bool_and(e.issue_type.name = 'Epic')
-FROM j.issues e JOIN j.issues c ON c.parent.id = e.id WHERE c.issue_type.name = 'Story';
+SELECT count(*) > 0 AND bool_and(e.issue_type.level = 1)
+FROM j.issues e JOIN j.issues c ON c.parent.id = e.id WHERE c.issue_type.level = 0;
 ----
 true
 

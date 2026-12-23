@@ -1,6 +1,7 @@
 # name: test/sql/stories/nightly_mirror.test
 # description: STORY: a nightly job mirrors the issues of a project into a local database: all of them once, then changes, new and deleted ones
 # group: [jira_stories]
+# The part that needs no writes to Jira is mirror_a_project.test.
 # Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and deletes them at the end.
 
 require jira
@@ -55,15 +56,9 @@ SELECT mode, inserted, deleted FROM jira_sync('j', 'issues', target := 'lake.mai
 ----
 full	3	0
 
-# during the day one issue changes (without mails to its watchers), one is new, one is deleted
-statement ok
-SET jira_notify_users = false;
-
+# during the day one issue changes, one is new, one is deleted
 statement ok
 UPDATE jw.issues SET due_date = DATE '2027-01-29' WHERE mine(labels) AND summary = 'Order new seals';
-
-statement ok
-RESET jira_notify_users;
 
 statement ok
 INSERT INTO jw.issues (project, issue_type, summary, labels)
@@ -101,24 +96,6 @@ SELECT inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.
   fields := ['summary', 'status', 'labels', 'due_date']);
 ----
 0	0	0
-
-# another list of fields would be another mirror
-statement error
-SELECT * FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'), fields := ['summary']);
-----
-lake.main.issues mirrors the fields summary, status, labels, due_date, not summary; use another target, or full := true to load it anew
-
-# a run commits on its own
-statement ok
-BEGIN;
-
-statement error
-SELECT * FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := getvariable('filter'));
-----
-jira_sync commits on its own; run it outside BEGIN ... COMMIT
-
-statement ok
-ROLLBACK;
 
 query II
 SELECT count(*), bool_and(committed) FROM lake._jira.sync_runs;

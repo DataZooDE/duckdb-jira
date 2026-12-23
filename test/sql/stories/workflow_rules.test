@@ -1,0 +1,102 @@
+# name: test/sql/stories/workflow_rules.test
+# description: STORY: a support engineer closes defects in a project whose workflow has rules: no jumps, two ways to Done, a colleague who is faster
+# group: [jira_stories]
+# Literal data of the mock: in SUP a Bug goes To Do -> In Progress -> Done, the last step by 'Close' (31) or 'Reject' (41), and
+# from In Progress back to To Do; a Task may go anywhere.
+# Touches only issues it creates and deletes them at the end.
+
+require jira
+
+require json
+
+require-env JIRA_STORY_MOCK
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['SUP']);
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels) VALUES
+  ({'key': 'SUP'}, {'name': 'Bug'}, 'Display stays dark', ['story-workflow']),
+  ({'key': 'SUP'}, {'name': 'Task'}, 'Send a new gasket', ['story-workflow']);
+
+statement ok
+SET VARIABLE bug = (SELECT key FROM jira_last_commit() WHERE seq = 1);
+
+statement ok
+SET VARIABLE task = (SELECT key FROM jira_last_commit() WHERE seq = 2);
+
+# closes the task with a resolution of his own; both go in one step
+query I
+UPDATE jw.issues SET status = {'name': 'Done'}, resolution = {'name': 'Won''t Do'} WHERE key = getvariable('task');
+----
+1
+
+query II
+SELECT status.name, resolution.name FROM jw.issues WHERE key = getvariable('task');
+----
+Done	Won't Do
+
+# the defect cannot jump
+statement error
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE key = getvariable('bug');
+----
+<REGEX>:.*SUP-[0-9]+ cannot go from 'To Do' to 'Done' in one step\. Its workflow allows now: 'In Progress'\. Nothing was sent.*
+
+query I
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE key = getvariable('bug');
+----
+1
+
+# two ways lead to Done, and the extension does not guess
+statement error
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE key = getvariable('bug');
+----
+<REGEX>:.*2 transitions lead SUP-[0-9]+ to 'Done': 'Close' \(31\), 'Reject' \(41\)\. Choose one: SELECT \* FROM jira_request\('jw', 'POST', '/rest/api/3/issue/SUP-[0-9]+/transitions', body := '\{"transition": \{"id": "31"\}\}'\).*
+
+# a colleague is faster: he closes it between this UPDATE and its COMMIT
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE key = getvariable('bug');
+
+statement ok con2
+SET VARIABLE path = (SELECT '/rest/api/3/issue/' || key || '/transitions' FROM jw.issues WHERE summary = 'Display stays dark' AND 'story-workflow' IN labels);
+
+query I con2
+SELECT http_status FROM jira_request('jw', 'POST', getvariable('path'), body := '{"transition": {"id": "31"}}');
+----
+204
+
+statement error
+COMMIT;
+----
+<REGEX>:.*Jira rejected 1 of 1 changes; none was applied\. First rejected: transition of SUP-[0-9]+: not sent: since this statement read SUP-[0-9]+, its status changed from 'In Progress' to 'Done'\. See jira_last_commit\(\).*
+
+query III
+SELECT status, may_have_mailed, http_status FROM jira_last_commit();
+----
+rejected	false	NULL
+
+# what was sent through jira_request is seen at once too
+query I
+SELECT count(*) FROM jw.issues WHERE status.name = 'Done' AND 'story-workflow' IN labels;
+----
+2
+
+query I
+DELETE FROM jw.issues WHERE 'story-workflow' IN labels;
+----
+2

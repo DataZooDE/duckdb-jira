@@ -91,27 +91,26 @@ FROM j.issues WHERE parent.key = getvariable('epic');
 ----
 3	true	true
 
-# work begins, without mails to the watchers for the new date
-statement ok
-SET jira_notify_users = false;
-
+# work begins. Jira is asked not to mail about the new date; for a new status it cannot be asked
 query I
 UPDATE jw.issues SET due_date = DATE '2027-04-15' WHERE mine(labels) AND summary = 'Publish the flow rate';
 ----
 1
 
-statement ok
-RESET jira_notify_users;
+query IIII
+SELECT op, status, verification, may_have_mailed FROM jira_last_commit();
+----
+update	applied	matched	false
 
 query I
 UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE mine(labels) AND summary = 'Publish the flow rate';
 ----
 1
 
-query III
-SELECT op, status, verification FROM jira_last_commit();
+query IIII
+SELECT op, status, verification, may_have_mailed FROM jira_last_commit();
 ----
-transition	applied	matched
+transition	applied	matched	true
 
 query II
 SELECT status.name, due_date FROM j.issues WHERE mine(labels) AND summary = 'Publish the flow rate';
@@ -140,6 +139,38 @@ SELECT from_text <> to_text, to_text FROM j.changelog WHERE field_id = 'status'
 ----
 true	In Progress
 
+# done: Jira sets the resolution, and the epic is closed when its last story is
+query I
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE mine(labels) AND issue_type.level = 0;
+----
+3
+
+query II
+SELECT count(*) FILTER (status.category = 'done'), count(*) FILTER (resolution IS NOT NULL AND resolved IS NOT NULL)
+FROM j.issues WHERE parent.key = getvariable('epic');
+----
+3	3
+
+# a description with a list, written as a document; plain text must not flatten it by accident
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, RICH_TEXT 'adf', PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+UPDATE jd.issues SET description = '{"type": "doc", "version": 1, "content": [{"type": "bulletList", "content": [
+  {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Broker address"}]}]},
+  {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Topic names"}]}]}]}]}'
+WHERE key = getvariable('epic');
+
+query I
+SELECT description LIKE '%Broker address%Topic names%' FROM j.issues WHERE key = getvariable('epic');
+----
+true
+
+statement error
+UPDATE jw.issues SET description = 'Broker address, topic names' WHERE key = getvariable('epic');
+----
+<REGEX>:.*UPDATE issues\.description: the text of [A-Z0-9]+-[0-9]+ has formatting \(lists, links, mentions, \.\.\.\) that plain text would delete\. Nothing was staged\. Attach with RICH_TEXT 'adf' to write the document, or SET jira_overwrite_formatting = true.*
+
 # changes his mind
 statement ok
 BEGIN;
@@ -161,11 +192,17 @@ INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': '${JIRA_STO
 ----
 RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
 
+# archiving through the REST API can be as final as a delete, so this catalog does not send it
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['[A-Z][A-Z0-9_]*'\]\).*
+
 # cleaning up: deleting needs ALLOW_DELETE, and a WHERE clause
 statement error
 DELETE FROM jw.issues WHERE mine(labels);
 ----
-<REGEX>:.*'jw' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true\).*
+<REGEX>:.*'jw' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['[A-Z][A-Z0-9_]*'\]\).*
 
 statement ok
 ATTACH '' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}']);

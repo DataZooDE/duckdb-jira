@@ -2,11 +2,14 @@
 # description: STORY: someone connects to Jira for the first time, makes the usual mistakes, looks around and gets a result
 # group: [jira_stories]
 # Holds on any site: answers are compared with the same question asked another way.
+# Blocks between #= and #= end belong to later slices (docs/design/duckdb-layer.md, 14).
 # DuckDB's own messages are asserted in part, the extension's in full; <REGEX> only where the text names the site.
 
 require jira
 
 require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_HOST
 
 require-env JIRA_STORY_EMAIL
 
@@ -17,11 +20,16 @@ require-env JIRA_STORY_PROJECT
 statement ok
 SET jira_allow_insecure_loopback = true;
 
-# forgets the token, then the site
+# forgets the token, the address, then the site
 statement error
 CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL 'bot@example.com');
 ----
 jira: API_TOKEN is required for provider api_token (create one in your Atlassian account under Security, API tokens)
+
+statement error
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', API_TOKEN 'x');
+----
+jira: EMAIL is required for provider api_token: the address of the Atlassian account that made the token
 
 statement error
 CREATE SECRET j (TYPE jira, EMAIL 'bot@example.com', API_TOKEN 'x');
@@ -52,7 +60,7 @@ statement ok
 CREATE OR REPLACE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
 
 query I
-SELECT ok AND user_name <> '' AND time_zone <> '' FROM jira_ping('j');
+SELECT ok AND user_id <> '' AND user_name <> '' AND time_zone <> '' FROM jira_ping('j');
 ----
 true
 
@@ -60,11 +68,33 @@ true
 statement error
 ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['NOSUCHPROJECT']);
 ----
-<REGEX>:.*ATTACH: project 'NOSUCHPROJECT' does not exist, or secret 'j' may not see it\. Projects it can see: [A-Z].*
+<REGEX>:.*ATTACH: project 'NOSUCHPROJECT' does not exist, or secret 'j' may not see it\. (Projects it can see|The closest of the [0-9]+ it can see): [A-Z].*
 
+# by the name of the site: the secret for it is found
 statement ok
-ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+ATTACH '${JIRA_STORY_HOST}' AS j (TYPE jira, PROJECTS ['${JIRA_STORY_PROJECT}']);
 
+#= only slice 1-2
+query I
+SHOW TABLES FROM j;
+----
+issues
+
+#= end
+#= only slice 3
+query I
+SHOW TABLES FROM j;
+----
+boards
+components
+issues
+projects
+sprints
+users
+versions
+
+#= end
+#= from slice 4
 query I
 SHOW TABLES FROM j;
 ----
@@ -79,12 +109,14 @@ users
 versions
 worklogs
 
+#= end
+
 query IIII
 SELECT column_name, field_id, jira_type, duckdb_type FROM jira_describe('j', 'issues')
 WHERE column_name IN ('summary', 'due_date', 'labels', 'issue_type') ORDER BY column_name;
 ----
 due_date	duedate	date	DATE
-issue_type	issuetype	issuetype	STRUCT(id VARCHAR, "name" VARCHAR)
+issue_type	issuetype	issuetype	STRUCT(id VARCHAR, "name" VARCHAR, "level" INTEGER)
 labels	labels	array	VARCHAR[]
 summary	summary	string	VARCHAR
 
@@ -108,6 +140,15 @@ SELECT count(*) = 1 AND bool_and(summary <> '') FROM j.issues WHERE key = getvar
 ----
 true
 
+# my own issues: by account id, because names are not unique
+statement ok
+SET VARIABLE me = (SELECT user_id FROM jira_ping('j'));
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee.id = getvariable('me')) = (SELECT count(*) FILTER (assignee.id = getvariable('me')) FROM j.issues);
+----
+true
+
 # typos: DuckDB suggests the right name
 statement error
 SELECT * FROM j.isues;
@@ -125,11 +166,11 @@ SELECT count(*) FROM j.issues WHERE status = 'Done';
 ----
 STRUCT
 
-# tries to change something: the ATTACH was read-only
+# tries to change something: the ATTACH was read-only, and the one to copy keeps the limit to this project
 statement error
 UPDATE j.issues SET summary = 'x' WHERE key = getvariable('one');
 ----
-<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false, PROJECTS \['[A-Z][A-Z0-9_]*'\]\).*
 
 statement error
 CREATE TABLE j.my_issues AS SELECT key FROM j.issues;

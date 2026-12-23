@@ -1,0 +1,96 @@
+# name: test/sql/stories/quality_engineer.test
+# description: STORY: a quality engineer works with the fields her company added: severity, root cause, coolant
+# group: [jira_stories]
+# Literal fields of the mock, among them two that are both called "Severity".
+
+require jira
+
+require json
+
+require-env JIRA_STORY_MOCK
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+# custom fields are columns, named by their label
+query II
+SELECT column_name, duckdb_type FROM jira_describe('j', 'issues') WHERE field_id IN ('customfield_10030', 'customfield_10037', 'customfield_10038') ORDER BY 1;
+----
+customer_tier	STRUCT(id VARCHAR, "name" VARCHAR)
+kuehlmittel_typ	VARCHAR
+root_cause	VARCHAR
+
+# two fields have the same label: neither gets the name alone
+statement error
+SELECT severity FROM j.issues;
+----
+severity_10035
+
+query III
+SELECT column_name, label, duckdb_type FROM jira_describe('j', 'issues') WHERE label = 'Severity' ORDER BY 1;
+----
+severity_10035	Severity	STRUCT(id VARCHAR, "name" VARCHAR)
+severity_10036	Severity	DOUBLE
+
+query I
+SELECT count(*) > 0 AND count(*) = (SELECT count(*) FILTER (severity_10035.name = 'S1') FROM j.issues) FROM j.issues WHERE severity_10035.name = 'S1';
+----
+true
+
+# a script that must survive a new label uses the number of the field
+query I
+SELECT count(*) FROM j.issues WHERE customfield_10035.id IS DISTINCT FROM severity_10035.id;
+----
+0
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM j.issues) WHERE column_name LIKE 'customfield%';
+----
+0
+
+# the root cause as text, and as the document it is
+query I
+SELECT count(*) > 0 AND bool_and(root_cause = 'O-Ring gealtert') FROM j.issues WHERE root_cause IS NOT NULL;
+----
+true
+
+statement ok
+ATTACH '' AS doc (TYPE jira, SECRET j, RICH_TEXT 'adf');
+
+query I
+SELECT count(*) > 0 AND bool_and(root_cause->>'$.type' = 'doc' AND jira_adf_text(root_cause) = 'O-Ring gealtert') FROM doc.issues WHERE root_cause IS NOT NULL;
+----
+true
+
+# something that has no table
+query II
+SELECT http_status, body->>'$.deploymentType' FROM jira_request('j', 'GET', '/rest/api/3/serverInfo');
+----
+200	Cloud
+
+# but not with a reading catalog what changes Jira
+statement error
+SELECT * FROM jira_request('j', 'POST', '/rest/api/3/version', body := '{"name": "4.0", "project": "DEV"}');
+----
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+
+# an administrator has added a field: read the list of fields again
+statement ok
+CALL jira_refresh_metadata('j');
+
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0

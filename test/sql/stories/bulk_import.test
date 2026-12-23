@@ -44,17 +44,21 @@ CREATE TABLE defects AS SELECT * FROM (VALUES
   (3, 'D-1003', 'Seal leaks above 8 bar', 'Defect'),
   (4, 'D-1004', 'Alarm says "null"', 'Bug')) t(row, defect, title, type);
 
-# too many at once: every watcher would get mails
-statement error
+# a first batch of 60 empty shells: more than Jira takes in one request
+statement ok
 INSERT INTO jw.issues (project, issue_type, summary, labels)
 SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Bug'}, 'Imported defect ' || i, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-bulk-import'] FROM range(60) r(i);
-----
-this COMMIT changes 60 issues, and Jira mails the watchers of each. Nothing was sent. SET jira_notify_users = true to allow it, or raise jira_notify_limit (50)
 
-query II
-SELECT count(*), list(DISTINCT status) FROM jira_last_commit();
+# Jira has no silent way to create an issue, so it may have sent mails
+query IIIII
+SELECT count(*), count(DISTINCT key), list(DISTINCT status), list(DISTINCT verification), bool_and(may_have_mailed) FROM jira_last_commit();
 ----
-60	[skipped]
+60	60	[applied]	[matched]	true
+
+query I
+DELETE FROM jw.issues WHERE mine(labels);
+----
+60
 
 # 'Defect' is no issue type here: that row is rejected, the others stay
 statement error

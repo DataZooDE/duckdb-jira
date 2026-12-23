@@ -1,7 +1,8 @@
 # name: test/sql/stories/limited_user.test
 # description: STORY: a support agent who may not see the personnel project and may not delete tries both
 # group: [jira_stories]
-# Needs a second user without these rights: the mock's agent. On a real site it stays open until there is such a user (J-27).
+# Needs a second user without these rights: the mock's agent. On a real site it stays open until writes are built and there is
+# such a user (J-27). Reading belongs to slice 3, the rest to slice 6.
 # Literal data of the mock: projects DEV, SUP and the hidden HR.
 
 require jira
@@ -49,6 +50,21 @@ SELECT key FROM jira_query('a', 'project = HR');
 ----
 jira_query: Jira cannot read this JQL: The value 'HR' does not exist for the field 'project'. A search would find nothing, without an error
 
+# limited to one project, another one is out of reach, also by key
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET agent, PROJECTS ['DEV']);
+
+query II
+SELECT (SELECT count(*) FROM a.issues WHERE key = 'SUP-2'), (SELECT count(*) FROM dev.issues WHERE key = 'SUP-2');
+----
+1	0
+
+query I
+SELECT count(*) FROM jira_query('dev', 'project = SUP');
+----
+0
+
+#= from slice 6
 # may read SUP-2, may not delete it
 statement ok
 ATTACH '' AS aw (TYPE jira, SECRET agent, READ_ONLY false, ALLOW_DELETE true);
@@ -63,6 +79,15 @@ SELECT key, status, http_status FROM jira_last_commit();
 ----
 SUP-2	rejected	403
 
+# the agent does not administer the project: the edit is made all the same, and Jira may mail about it
+statement ok
+UPDATE aw.issues SET due_date = DATE '2026-03-31' WHERE key = 'SUP-2';
+
+query IIII
+SELECT key, status, verification, may_have_mailed FROM jira_last_commit();
+----
+SUP-2	applied	matched	true
+
 query I
 SELECT summary FROM a.issues WHERE key = 'SUP-2';
 ----
@@ -73,3 +98,5 @@ statement error
 UPDATE aw.issues SET assignee = {'name': 'Priya Ramen'} WHERE key = 'SUP-2';
 ----
 UPDATE issues.assignee: no active user is named 'Priya Ramen'. Write {'id': '<account id>'}; the ids are in the table users
+
+#= end

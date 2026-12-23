@@ -11,13 +11,15 @@ test that ran on a real site. It is also impossible for every value that can cha
 state than the values it returns (J-34).
 
 The same lag means that a pushed filter can miss an issue that was changed seconds ago. Nobody but Jira can see that, so
-it is documented for users; after its own writes the extension passes the ids in `reconcileIssues` (at most 50).
+it is documented for users. After its own writes the extension adds the ids it changed to its listing; only `jira_query` needs
+`reconcileIssues` (at most 50) for that.
 
 | Not sent | Reason |
 |---|---|
 | `!=`, `NOT IN`, `IS NULL` | Jira leaves out empty values (J-8); when a field counts as empty for Jira differs from NULL. |
 | Text comparisons, `LIKE` | `~` searches by word stem and misses parts of words (J-10); `=` on a text finds nothing (J-6). |
 | Names made of digits, `EMPTY`, `NULL`, `Unresolved`, names with spaces at an end | JQL reads them as an id, a keyword or a trimmed text. |
+| Names of statuses, types, priorities, resolutions | Jira translates them, JQL may know only the original, and two can share a name. The ids of all that show the name are sent instead, from the site's own lists; without an id, nothing. |
 | Project names | A key wins over a name, and one project's name can be another's key. |
 | Sprint names | Not unique. |
 | Ranges of ids or keys | Jira compares the numbers in the keys, DuckDB the ids or the texts (J-4). |
@@ -36,22 +38,26 @@ Jira answers a wrong login and a mistyped field with an empty result (J-6, J-13)
 - check a user's JQL with `/jql/parse?validation=strict` before the first page and show its errors.
 
 The same silence would hide a mistake in a pushed filter. So generated terms with names or custom fields are checked the same
-way, where "the value does not exist" is a normal empty answer but an unknown field or operator is not
-([design/duckdb-layer.md](design/duckdb-layer.md) §4).
+way, and a term about which Jira has any complaint is not sent ([design/duckdb-layer.md](design/duckdb-layer.md) §4).
+
+The search answer can also carry `warnings`, among them that the result was cut short. They are an error, for the same reason.
 
 ## Paging and parallel reads
 
-- The cursor stops with an error on a repeated token, on a missing token although `isLast` is false, and on a page with
+- The cursor stops with an error on a repeated token, on a page without a token that does not say `isLast: true`, and on a page with
   the same issues as the one before. It does not compare single issues across pages.
 - Tokens are sequential, so one search cannot be read in parallel. Two ways to read in parallel:
   1. **Ids first, then `issue/bulkfetch`.** A search for ids alone gives large pages (200 in one page seen, 5000 asked
      for); then blocks of up to 1000 ids (100 with `*all`, comments or changelog) are fetched in parallel. No bounds have
-     to be guessed. Issues that `bulkfetch` leaves out were deleted or hidden meanwhile.
+     to be guessed. Issues that `bulkfetch` leaves out were deleted or hidden meanwhile, unless they stand in `issueErrors`:
+     those exist, could not be delivered, and are asked for again. Otherwise a mirror would delete them.
   2. **Windows of `created`**, `>= a AND < b` in whole minutes of the user's time zone (J-5). `created` never changes, so
      an edit during the scan moves no issue to another window; `updated` would. A minute cannot be split by time: bulk
      creates put over 100 issues into one. It can be split by `id >= x`, within one project, where `x` is an issue found
      before (J-4); otherwise it is read page by page.
   The first is the simpler default. How it performs with many thousands of issues is not measured.
+- The extension's searches are sorted by `created`, then `key`. `created` never changes; a key does when an issue moves to another
+  project, and in the order of keys it could jump to a part that was read already.
 - Page tokens hold the JQL in base64 and are never logged.
 
 ## Writes
@@ -59,6 +65,13 @@ way, where "the value does not exist" is a normal empty answer but an unknown fi
 - 50 issues per request. The failures name their row (`failedElementNumber`); the created issues take the other rows in
   order. If that does not give exactly one result per row, the outcome of all rows is unknown.
 - If the connection breaks after a create was sent, it is unknown whether the issues exist. Creates are never repeated.
+- Mails (decided by the user, 2026-12-23): never by default, but no change is refused because of them. Edits and worklogs ask
+  Jira for silence (`notifyUsers=false`); if Jira clearly refuses that for lack of a right, or accepts the edit and does not make it, it is sent without. Creates, comments, transitions and
+  deletes have no silent way and are sent. There is no limit on their number.
+- Marker (decided by the user, 2026-12-23): every created issue has a hidden property with a random commit id and its row number, no personal data,
+  so that a create whose answer was lost can be found again.
+- POST and PUT can delete, merge and archive too. So `jira_request` sends them without `ALLOW_DELETE` only to paths on a list
+  of harmless ones; a list of forbidden words would miss what Jira adds.
 
 ## Mock
 
