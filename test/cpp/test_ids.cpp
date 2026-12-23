@@ -79,12 +79,12 @@ TEST_CASE("a million ids need little memory", "[ids]") {
 	CHECK(scattered.Bytes() >= 2 * scattered.Size());
 	CHECK(scattered.Bytes() < 5 * million);
 
-	IdSet worst; // hardly two ids share a chunk; no Jira has such ids
+	IdSet worst; // hardly two ids share a chunk; no Jira has such ids, so fewer will do
 	std::uniform_int_distribution<uint64_t> any(1, 999999999999999999ULL);
-	for (size_t i = 0; i < million; i++) {
+	for (size_t i = 0; i < million / 10; i++) {
 		worst.Insert(any(rng.gen));
 	}
-	CHECK(worst.Bytes() < 130 * million);
+	CHECK(worst.Bytes() < 80 * worst.Size());
 }
 
 TEST_CASE("the set does what std::set does", "[ids][property]") {

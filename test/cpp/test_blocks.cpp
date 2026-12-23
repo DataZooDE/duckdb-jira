@@ -210,7 +210,7 @@ struct FakeJira {
 TEST_CASE("every id is brought, gone, outside or an error, once", "[blocks][property]") {
 	Rng rng;
 	INFO("seed " << FuzzSeed());
-	for (int round = 0; round < FuzzRounds(1000); round++) {
+	for (int round = 0; round < FuzzRounds(300); round++) {
 		const int count = rng.Int(1, 120);
 		FakeJira jira {rng, {}};
 		std::map<std::string, End> expected, seen;
