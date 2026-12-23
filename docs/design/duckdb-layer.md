@@ -677,6 +677,11 @@ What 1A found, for the others:
 
 ### Slices 3 and 4
 
+What the mock offers and lacks:
+- **3A:** `/project/search` names the `lead` only with `expand=lead` (J-51). Through the proxy it is never there: that keeps a real person's name out of test output, so `projects.lead` is tested on the mock alone. The mock has no archived project and no user of type `app`: 3A adds one of each (a real site had 25 apps among 35 users, M-17).
+- **All lists:** the setting `max_list_page` of the mock makes short pages that are not the last. A fault with `"exact": true` hits one path alone; one on an issue hits it by key and by id.
+- **4A:** one seeded comment has `visibility` and another last editor (J-52, not checked on a site).
+
 | Package | Files owned | Tests first |
 |---|---|---|
 | **3A** Lists, `projects`, `users` | `src/ext/jira_list_scan.cpp`, `jira_project_tables.cpp`, `test/sql/mock/lists.test` | more rows than a page; a row that moves between pages is there once; paging ends at an empty page, not at a short one; 403; `PROJECTS`; `jira_describe` for these tables |
