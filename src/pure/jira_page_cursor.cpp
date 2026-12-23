@@ -18,7 +18,12 @@ TokenPageCursor::State TokenPageCursor::Advance(const TokenPage &page) {
 		return Fail("Jira's search runs in a loop: page " + number + " has the same issues as the page before");
 	}
 	if (page.next_token.empty()) {
-		if (page.has_is_last && !page.is_last) {
+		if (!page.has_is_last) {
+			return Fail("Jira's search ended early: page " + number +
+			            " has no nextPageToken and does not say that it is the last one (isLast is missing); the "
+			            "result would be incomplete");
+		}
+		if (!page.is_last) {
 			return Fail("Jira's search ended early: page " + number +
 			            " says that more follow (isLast is false) but has no nextPageToken; the result would be "
 			            "incomplete");
