@@ -35,8 +35,9 @@ SCAN_EVERY = 12
 # How many filters of each family must send a term, for SEED and CASES. Raise them when more of §4 is built: run this file
 # with --run and no other argument, and copy the column "sent". Families that are not listed need none. A floor must hold on
 # both DuckDB lines, and they do not hand every filter to the scan in the same form.
-FLOORS: dict[str, int] = {"category": 15, "key_id": 15, "time": 18, "date": 6, "not_null": 5, "join": 5, "and_or": 2,
-                          "tree": 20, "other_de": 13, "other_dev": 10, "negated": 1}
+FLOORS: dict[str, int] = {"and_or": 5, "category": 15, "date": 11, "join": 8, "key_id": 15, "labels": 13, "multi": 12,
+                          "names": 20, "negated": 1, "not_null": 10, "number": 20, "option": 6, "other_de": 20,
+                          "other_dev": 17, "parent": 5, "project": 7, "time": 26, "tree": 52, "user_id": 9}
 
 # ------------------------------------------------------------------ the data: the mock's seed, and these changes to it
 # Edge values that the seed lacks: names that two statuses share, a status without a category, fractions, negative numbers,
