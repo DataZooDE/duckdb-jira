@@ -1,0 +1,85 @@
+# name: test/sql/pending_1e/catalog.test
+# description: what of the catalog needs a bound scan of issues: DESCRIBE, virtual columns, UPDATE and DELETE
+# group: [jira]
+# NOT IN make test until package 1E: then git mv it to test/sql/mock/catalog_scan.test. It ran there with a scan that
+# only binds. The values of the columns are for decode.test and scan.test.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+query I
+SELECT count(*) FROM (DESCRIBE j.issues) WHERE column_name IN ('severity_10035', 'story_points', 'sprint');
+----
+3
+
+# SELECT * and DESCRIBE leave the virtual columns out
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM j.issues) WHERE column_name LIKE 'customfield%';
+----
+0
+
+# the id of a custom field works as a name, with the type of its column
+query IIII
+SELECT column_name, column_type, NULL, NULL FROM (DESCRIBE SELECT customfield_10035, customfield_10016, CustomField_10020.state, customfield_10037 FROM j.issues);
+----
+customfield_10035	STRUCT(id VARCHAR, "name" VARCHAR)	NULL	NULL
+customfield_10016	DOUBLE	NULL	NULL
+state	VARCHAR[]	NULL	NULL
+customfield_10037	VARCHAR	NULL	NULL
+
+query I
+SELECT column_type FROM (DESCRIBE SELECT rowid FROM j.issues);
+----
+VARCHAR
+
+statement ok
+SELECT i.customfield_10016 FROM j.main.issues i WHERE i.customfield_10035.name = 'S1' ORDER BY customfield_10016;
+
+statement error
+SELECT customfield_99999 FROM j.issues;
+----
+customfield_99999
+
+statement error
+UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-1';
+----
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV'])
+
+statement error
+DELETE FROM j.issues WHERE key = 'DEV-1';
+----
+'j' is attached read-only. To change issues
+
+statement error
+MERGE INTO j.issues USING (SELECT 'DEV-1' AS key) s ON issues.key = s.key WHEN MATCHED THEN UPDATE SET summary = 'x';
+----
+'j' is attached read-only. To change issues
+
+# a prepared statement asks the catalog again when it runs
+statement ok
+PREPARE all_keys AS SELECT key FROM j.issues;
+
+statement ok
+DETACH j;
+
+statement error
+EXECUTE all_keys;
+----
+j
