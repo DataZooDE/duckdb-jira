@@ -37,6 +37,7 @@ def create_app() -> Flask:
             return None
         g.strict = request.headers.get("X-Mock-Strict", "true").lower() != "false"
         g.login_failed = False
+        g.max_list_page = site.control.max_list_page
         g.fault = site.control.faults.take(request.method, request.path, asked_issues(), by_id)
         try:
             g.user, g.login_failed = site.logins.user(request.headers.get("Authorization"))

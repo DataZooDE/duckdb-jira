@@ -23,6 +23,7 @@ class Control:
     comments_inside: int | None = None  # how many an issue brings: 20 in a list, 100 by itself (J-43)
     worklogs_inside: int = 20  # measured
     max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
+    max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
     log: list[dict[str, Any]] = field(default_factory=list)
     faults: Faults = field(default_factory=Faults)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -60,8 +61,8 @@ def register(app: Flask, site) -> None:
                 site.control.browse_users = bool(value)
             elif name in ("comments_inside", "worklogs_inside"):
                 setattr(site.control, name, int(value))
-            elif name == "max_page":
-                site.control.max_page = int(value)
+            elif name in ("max_page", "max_list_page"):
+                setattr(site.control, name, int(value))
             else:
                 return error(400, f"unknown setting '{name}'")
         return jsonify({"ok": True})

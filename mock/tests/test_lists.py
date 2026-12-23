@@ -73,3 +73,21 @@ def test_odd_pages_of_users(client):
     every = client.get(f"{API}/users/search").json()
     assert client.get(f"{API}/users/search", params={"maxResults": 0}).json() == every
     assert client.get(f"{API}/users/search", params={"startAt": -1}).status_code == 400
+
+
+def test_a_short_page_is_not_the_last(client, mock):
+    mock.post("/config", json={"max_list_page": 2}).raise_for_status()
+    found = list(pages(client, f"{API}/users/search", maxResults=100))
+    assert [len(page) for page in found] == [2, 2, 2]
+    r = client.get(f"{API}/project/search", params={"maxResults": 100}).json()
+    assert (r["maxResults"], len(r["values"]), r["isLast"]) == (2, 2, False)
+
+
+@pytest.mark.assumption("J-51")  # the OpenAPI document; not checked on a site
+def test_the_lead_of_a_project_comes_only_if_asked(client):
+    plain = client.get(f"{API}/project/search").json()["values"]
+    assert not any("lead" in p for p in plain)
+    asked = client.get(f"{API}/project/search", params={"expand": "lead"}).json()["values"]
+    assert [p["lead"]["displayName"] for p in asked] == ["Mara Lindqvist"] * 3
+    r = client.get(f"{API}/project/search", params={"expand": "leed"})
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown expand 'leed'"])

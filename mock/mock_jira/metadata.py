@@ -15,7 +15,7 @@ AGILE = "/rest/agile/1.0"
 def page(values: list[Any], default: int = 50, most: int = 100) -> dict[str, Any]:
     """The startAt/maxResults pages of every endpoint but the search."""
     start = max(0, request.args.get("startAt", 0, int))
-    size = min(max(1, request.args.get("maxResults", default, int)), most)
+    size = min(max(1, request.args.get("maxResults", default, int)), most, g.max_list_page)
     return {"maxResults": size, "startAt": start, "total": len(values), "isLast": start + size >= len(values),
             "values": values[start:start + size]}
 
@@ -60,7 +60,11 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/project/search")
     def project_search() -> Response:
-        return jsonify(page([g.render.project(p["id"]) for p in projects()]))
+        asked = [e for e in request.args.get("expand", "").split(",") if e]
+        if g.strict and set(asked) - {"lead"}:
+            raise ApiError(400, f"mock strict mode: unknown expand '{sorted(set(asked) - {'lead'})[0]}'")
+        return jsonify(page([g.render.project(p["id"]) | ({"lead": g.render.person(p["lead"])} if "lead" in asked else {})
+                             for p in projects()]))
 
     @app.get(f"{API}/project/<key>")
     def project(key: str) -> Response:

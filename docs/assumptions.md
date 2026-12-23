@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-50: what has been checked
+# API assumptions J-1 … J-52: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -90,6 +90,8 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-48 | `PUT /issue/<id>?returnIssue=true` answers 200 with an issue that has only the edited fields (all of them for an empty edit), as they are stored; `returnIssue=false` is 204 (M-7). | Measured | `test_return_issue_answers…` |
 | J-49 | `properties` can be set with a create, an edit, a comment and a worklog. A search and `bulkfetch` return those named in `properties`; comments and worklogs only with `expand=properties`, never inside an issue (M-5). A search shows a new issue with its marker after about a second. | Measured (6 creates, 1.1 to 1.2 s) | `test_a_marker_in_the_properties` |
 | J-50 | `resolution IS EMPTY` is true exactly where `resolution` is null, also after a transition to Done and back (M-4). | Measured (team); depends on the workflow | `test_status_category_by_id…` |
+| J-51 | `/project/search` names a project's `lead` only with `expand=lead`. | **Not checked** (Atlassian's API document) | `test_lists.py` |
+| J-52 | A comment that only a group or role may read has `visibility` (`type`, `value`, `identifier`); `updateAuthor` is who edited it last. | **Not checked** (Atlassian's API document) | `test_children.py` |
 
 ## Measured times (M-2)
 
