@@ -6,7 +6,6 @@
 #include "jira_json.hpp"
 #include "jira_listing.hpp"
 #include "jira_login_proof.hpp"
-#include "jira_surrogates.hpp"
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -180,7 +179,6 @@ public:
 			return PageStep::SMALLER_PAGE;
 		}
 		scan->site->CheckAnswer(request, answer);
-		ReplaceHalfSurrogates(answer.body);
 		const auto bytes = answer.body.size();
 		std::string error;
 		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, page, error)) {

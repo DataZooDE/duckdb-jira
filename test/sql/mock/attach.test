@@ -218,6 +218,19 @@ IO Error: Jira brought the same projects twice for GET /rest/api/3/project/searc
 
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
+# half a character in the name of a project, and in that of the user
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": [{"id": "10000", "key": "DEV", "name": "Pump \ud83d"}]}}, {"path": "/rest/api/3/myself", "set": {"displayName": "\ude00 Mara"}}]');
+
+statement ok
+ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+DETACH p;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
 
 # 300 projects and more: only the closest are named
 statement ok

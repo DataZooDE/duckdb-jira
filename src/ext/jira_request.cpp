@@ -140,12 +140,22 @@ string Utf8(const string &text) {
 	return out;
 }
 
-//! The body as it came, or as a JSON string if it is not JSON.
-Value JsonBody(const string &body) {
+bool IsJson(const string &body) {
+	// as DuckDB's json functions read it: a number of any size is fine
+	return JsonDoc(yyjson_read(body.data(), body.size(), YYJSON_READ_BIGNUM_AS_RAW), yyjson_doc_free) != nullptr;
+}
+
+	if (StringUtil::Contains(response.Header("content-type"), "json")) {
+		throw IOException("Jira answered " + bind.method + " " + bind.path +
+		                  " with JSON that cannot be read: it may have been cut off on the way");
+	}
+//! The body as it came, or as a JSON string if it is not JSON and does not claim to be.
+Value JsonBody(const RequestBind &bind, const Response &response) {
+	const auto &body = response.body;
 	if (body.empty()) {
 		return Value(LogicalType::JSON());
 	}
-	if (ReadJson(body)) {
+	if (IsJson(body)) {
 		return Value(body).DefaultCastAs(LogicalType::JSON());
 	}
 	const auto text = Utf8(body);
@@ -172,7 +182,7 @@ void Scan(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 	}
 	output.SetValue(0, 0, Value::INTEGER(state.response.status));
 	output.SetValue(1, 0, Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(keys), std::move(values)));
-	output.SetValue(2, 0, JsonBody(state.response.body));
+	output.SetValue(2, 0, JsonBody(input.bind_data->Cast<RequestBind>(), state.response));
 	duckdb_compat::SetChildCardinality(output, 1);
 }
 

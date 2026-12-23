@@ -50,7 +50,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	// now and not in Bind: a prepared statement asks with the login that the secret has when it runs
 	const auto site = SiteOf(context, input.bind_data->Cast<PingBind>().secret);
 	const auto start = std::chrono::steady_clock::now();
-	const auto answer = site->Ask(context, site->Api().Myself());
+	auto answer = site->Ask(context, site->Api().Myself());
 	const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
 
 	// a refused login is what this function is asked about; everything else that is wrong is an error with its text
