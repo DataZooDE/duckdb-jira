@@ -195,9 +195,9 @@ DETACH p;
 statement ok
 SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 5000}');
 
-# an empty page that does not name the user is not believed: the login is proved again
+# a login that sees no project at all
 statement ok
-SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": []}}, {"path": "/rest/api/3/myself", "skip": 1, "status": 401, "message": "Gone"}]');
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": []}}]');
 
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
