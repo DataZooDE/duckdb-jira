@@ -1,0 +1,66 @@
+# name: test/sql/mock/adf.test
+# description: jira_adf_text(): the text of a rich text document as a reader sees it
+# group: [jira]
+
+require jira
+
+require json
+
+query I
+SELECT jira_adf_text('{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Seal leaks above 8 bar"}]}]}');
+----
+Seal leaks above 8 bar
+
+# blocks, list items and table cells; newline shown as / and tab as >
+query I
+SELECT replace(replace(jira_adf_text('{"type": "doc", "version": 1, "content": [{"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Steps"}]}, {"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "drain"}]}]}]}, {"type": "table", "content": [{"type": "tableRow", "content": [{"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Batch"}]}]}, {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "4711"}]}]}]}]}]}'), chr(10), '/'), chr(9), '>');
+----
+Steps//- drain//Batch>4711
+
+# a value of type JSON, as the rich text columns are with RICH_TEXT 'adf'
+query I
+SELECT jira_adf_text('{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "gealtert"}]}]}'::JSON);
+----
+gealtert
+
+# a field that holds a plain JSON string, not a document
+query I
+SELECT jira_adf_text('"already text"');
+----
+already text
+
+# row by row: what is no document is NULL, as is NULL; an empty document is an empty text
+query II
+SELECT i, coalesce(jira_adf_text(v), '<NULL>') FROM (VALUES
+  (1, NULL),
+  (2, 'no JSON at all'),
+  (3, ''),
+  (4, '{"type": "paragraph"}'),
+  (5, 'null'),
+  (6, '"seventh"'),
+  (7, '{"type": "doc", "version": 1, "content": []}')) AS t(i, v) ORDER BY i;
+----
+1	<NULL>
+2	<NULL>
+3	<NULL>
+4	<NULL>
+5	<NULL>
+6	seventh
+7	(empty)
+
+# more rows than a vector
+query II
+SELECT count(*), count(*) FILTER (jira_adf_text(CASE WHEN i % 3 = 0 THEN NULL ELSE '"' || i || '"' END) = i::VARCHAR) FROM range(10000) t(i);
+----
+10000	6666
+
+# nested deeper than any editor writes: NULL, no crash
+query I
+SELECT jira_adf_text('{"type": "doc", "content": [' || repeat('{"type": "blockquote", "content": [', 100000) || repeat(']}', 100000) || ']}') IS NULL;
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name = 'jira_adf_text' AND function_type = 'scalar' AND description LIKE '%rich text%' AND len(examples) = 1 AND parameters = ['document'];
+----
+1

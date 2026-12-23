@@ -1,0 +1,196 @@
+# name: test/sql/pending/request.test
+# description: jira_request(): one call of the site's REST API, and which calls each kind of catalog may send
+# group: [jira]
+# Not run yet: it needs secrets and Site (package 1C) and ATTACH (1D). When both are merged:
+#   git mv test/sql/pending/request.test test/sql/mock/request.test
+# and change the two lines above that name the path. `make test` runs it from there.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM jira_request('j', 'GET', '/rest/api/3/serverInfo'));
+----
+http_status	INTEGER
+headers	MAP(VARCHAR, VARCHAR)
+body	JSON
+
+query II
+SELECT http_status, body->>'$.deploymentType' FROM jira_request('j', 'get', '/rest/api/3/serverInfo');
+----
+200	Cloud
+
+# no cookies of the session in a result
+query I
+SELECT count(*) FROM (SELECT unnest(map_keys(headers)) AS k FROM jira_request('j', 'GET', '/rest/api/3/serverInfo')) WHERE lower(k) = 'set-cookie';
+----
+0
+
+# parameters are encoded: what has '&', '=' and spaces arrives as one value
+query I
+SELECT json_array_length(body->'$.issues') FROM jira_request('j', 'GET', '/rest/api/3/search/jql',
+  params := MAP {'jql': 'project = DEV AND summary ~ "a&maxResults=99 b"', 'fields': 'key'});
+----
+0
+
+query I
+SELECT json_array_length(body->'$.issues') FROM jira_request('j', 'GET', '/rest/api/3/search/jql',
+  params := MAP {'jql': 'project = DEV', 'maxResults': '2'});
+----
+2
+
+# a POST that only reads goes with a reading catalog; PROJECTS does not bind this function
+query I
+SELECT json_array_length(body->'$.issues') FROM jira_request('jw', 'POST', '/rest/api/3/search/jql', body := '{"jql": "project = SUP", "maxResults": 1}');
+----
+1
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/issue/NOPE-1');
+----
+Jira 404 on GET /rest/api/3/issue/NOPE-1
+
+# EXPLAIN sends nothing and shows what would be sent
+query II
+EXPLAIN SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself');
+----
+physical_plan	<REGEX>:.*GET /rest/api/3/myself.*
+
+# --- what a reading catalog does not send
+
+statement error
+SELECT * FROM jira_request('j', 'POST', '/rest/api/3/issue', body := '{}');
+----
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+
+statement error
+SELECT * FROM jira_request('j', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*'j' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS j_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true\).*
+
+# --- what a writing catalog without ALLOW_DELETE does not send
+
+statement error
+SELECT * FROM jira_request('jw', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*'jw' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS jw_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['DEV'\]\).*
+
+statement error
+SELECT * FROM jira_request('j', 'post', '/rest/api/3/project/DEV/archive');
+----
+<REGEX>:.*jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records.*
+
+# the refused requests did not arrive
+query I
+SELECT http_status FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1');
+----
+200
+
+# --- writes where the ATTACH allows them
+
+query I
+SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-1/comment',
+  body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "sent by jira_request"}]}]}}');
+----
+201
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(body->'$.comments', '["json"]')) AS c FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1/comment'))
+WHERE jira_adf_text(c->'$.body') = 'sent by jira_request';
+----
+1
+
+# a prepared statement asks the catalog again when it runs
+statement ok
+PREPARE comment_again AS SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"labels": []}}');
+
+statement ok
+DETACH jw;
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j);
+
+statement error
+EXECUTE comment_again;
+----
+'jw' is attached read-only
+
+query I
+SELECT http_status FROM jira_request('jd', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+204
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1');
+----
+Jira 404 on GET /rest/api/3/issue/DEV-1
+
+# --- mistakes, found before anything is sent
+
+statement error
+SELECT * FROM jira_request('j', 'PATCH', '/rest/api/3/issue/DEV-2');
+----
+jira_request: the method must be GET, POST, PUT or DELETE, not PATCH
+
+statement error
+SELECT * FROM jira_request('j', NULL, '/rest/api/3/myself');
+----
+jira_request: the catalog, the method and the path must not be NULL
+
+statement error
+SELECT * FROM jira_request('j', 'GET', 'https://acme.atlassian.net/rest/api/3/myself');
+----
+jira_request: give the path on the site, not a URL: it starts with /rest/
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/user?accountId=1');
+----
+jira_request: put the query string into params := MAP {'name': 'value'}; the values are encoded for you
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/_edge/tenant_info');
+----
+jira_request: the path must start with /rest/, as in /rest/api/3/myself
+
+statement error
+SELECT * FROM jira_request('jd', 'DELETE', '/rest/api/3/issue/DEV-2/../../project/DEV');
+----
+jira_request: the path must not contain /.: a server could read it as another path than the one written
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself', body := '{}');
+----
+jira_request: a GET has no body
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself', params := MAP {'expand': NULL});
+----
+jira_request: the value of expand in params is NULL
+
+statement error
+SELECT * FROM jira_request('nothing', 'GET', '/rest/api/3/myself');
+----
+nothing
