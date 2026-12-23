@@ -385,7 +385,7 @@ TEST_CASE("without the user's time zone every offset is allowed for", "[filter]"
 		return false;
 	};
 	CHECK(Superset(Created(PredOp::GE, "2026-01-05T09:30:45Z"), unknown) == R"(created >= "2026-01-04 21:30")");
-	// until 1972 there were offsets with seconds, which whole minutes cannot say
+	// until January 1972 there were offsets with seconds, which whole minutes cannot say
 	CHECK(Superset(Created(PredOp::GE, "1937-01-05T09:30:45Z"), Berlin) == R"(created >= "1937-01-04 21:30")");
 }
 
@@ -562,4 +562,43 @@ TEST_CASE("time bounds never cut off a matching instant", "[filter][property]") 
 			}
 		}
 	}
+}
+
+TEST_CASE("a category as on the screen is a mistake, with the right SQL", "[filter]") {
+	const std::string start = "issues.status.category is 'new', 'indeterminate' or 'done', not ";
+	auto mistake = [](const Pred &p) {
+		return FindMistake(p, "status");
+	};
+	CHECK(mistake(Category(PredOp::NOT_IN, {"Done"})) == start + "'Done'. Write status.category <> 'done'");
+	CHECK(mistake(Category(PredOp::EQ, {"In Progress"})) ==
+	      start + "'In Progress'. Write status.category = 'indeterminate'");
+	CHECK(mistake(Category(PredOp::EQ, {"To Do"})) == start + "'To Do'. Write status.category = 'new'");
+	CHECK(mistake(Category(PredOp::EQ, {"TO DO"})) == start + "'TO DO'. Write status.category = 'new'");
+	CHECK(mistake(Category(PredOp::EQ, {"New"})) == start + "'New'. Write status.category = 'new'");
+	CHECK(mistake(Category(PredOp::IN, {"new", "In Progress"})) ==
+	      start + "'In Progress'. Write status.category IN ('new', 'indeterminate')");
+	CHECK(mistake(Category(PredOp::NOT_IN, {"Done", "To Do", "done"})) ==
+	      start + "'Done'. Write status.category NOT IN ('done', 'new')");
+	// other words have no better one
+	CHECK(mistake(Category(PredOp::EQ, {"Fertig"})) == start + "'Fertig'");
+	CHECK(mistake(Category(PredOp::EQ, {""})) == start + "''");
+	CHECK(mistake(Category(PredOp::IN, {"Done", "Fertig"})) == start + "'Done'");
+}
+
+TEST_CASE("mistakes are found inside AND and OR, and nowhere else", "[filter]") {
+	const auto wrong = Category(PredOp::EQ, {"Done"});
+	for (auto op : {PredOp::AND, PredOp::OR}) {
+		CHECK(FindMistake(Group(op, {SUMMARY, Group(PredOp::OR, {Label("Done"), wrong})}), "status") ==
+		      FindMistake(wrong, "status"));
+		CHECK(FindMistake(Group(op, {SUMMARY, Category(PredOp::EQ, {"done"})}), "status").empty());
+		CHECK(FindMistake(Group(op, {}), "status").empty());
+	}
+	for (auto &right : {"new", "indeterminate", "done", "undefined"}) { // a status can be without a category
+		CHECK(FindMistake(Category(PredOp::EQ, {right}), "status").empty());
+	}
+	CHECK(FindMistake(Status(PredOp::EQ, {"Done"}), "status").empty());
+	CHECK(FindMistake(Category(PredOp::IS_NULL, {}), "status").empty());
+	CHECK(FindMistake(Category(PredOp::GT, {"Done"}), "status").empty());
+	CHECK(FindMistake(P("customfield_1", FieldKind::OPTION, FieldPart::NAME, PredOp::EQ, {"Done"}), "x").empty());
+	CHECK(FindMistake(Pred(), "status").empty());
 }

@@ -6,7 +6,6 @@
 #include <locale>
 #include <map>
 #include <sstream>
-#include <stdexcept>
 
 #include "jira_jql.hpp"
 #include "jira_time.hpp"
@@ -20,7 +19,7 @@ namespace {
 const double MAX_WHOLE_NUMBER = 9007199254740992.0; // 2^53: beyond it a double skips whole numbers
 const int MIN_OFFSET = -12 * 60;                    // of all time zones, in minutes
 const int MAX_OFFSET = 14 * 60;
-const int64_t WHOLE_MINUTE_OFFSETS = 63072000; // 1972-01-01: before it, some offsets had seconds
+const int64_t WHOLE_MINUTE_OFFSETS = 94694400; // 1973-01-01: before it, some offsets had seconds
 const std::string FIRST_DAY = "1900-01-01";    // what Jira's calendar does with earlier days is not known
 
 const Translation NOT_SENT;
@@ -58,6 +57,19 @@ bool ClauseOf(const std::string &field_id, std::string &clause) {
 		return true;
 	}
 	return IsCustom(field_id) && JqlFieldName(field_id, clause) && clause.compare(0, 3, "cf[") == 0;
+}
+
+std::string Lower(std::string v) {
+	std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return std::tolower(c); });
+	return v;
+}
+
+std::string Commas(const std::vector<std::string> &items) {
+	std::string list;
+	for (auto &item : items) {
+		list += (list.empty() ? "" : ", ") + item;
+	}
+	return list;
 }
 
 bool IsDigits(const std::string &v) {
@@ -100,8 +112,7 @@ bool IsName(const std::string &v) {
 	if (v.empty() || IsDigits(v) || IsBlank(first) || IsBlank(last)) {
 		return false;
 	}
-	std::string low = v;
-	std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return std::tolower(c); });
+	const auto low = Lower(v);
 	return low != "empty" && low != "null";
 }
 
@@ -143,11 +154,7 @@ Translation Nothing() {
 }
 
 Translation InList(const std::string &clause, const std::vector<std::string> &literals, bool check = false) {
-	std::string list;
-	for (auto &l : literals) {
-		list += (list.empty() ? "" : ", ") + l;
-	}
-	return Term(clause + " IN (" + list + ")", check);
+	return Term(clause + " IN (" + Commas(literals) + ")", check);
 }
 
 //! AND may lose a part that is not sent, OR may not.
@@ -266,6 +273,17 @@ const std::vector<Category> &Categories() {
 
 bool IsCategory(const std::string &v) {
 	return std::any_of(Categories().begin(), Categories().end(), [&](const Category &c) { return v == c.key; });
+}
+
+//! The category that a word on Jira's screen, in any case, stands for; empty if none.
+std::string CategoryMeant(const std::string &v) {
+	const auto low = Lower(v);
+	for (auto &c : Categories()) {
+		if (low == c.key || (!c.on_screen.empty() && low == c.on_screen)) {
+			return c.key;
+		}
+	}
+	return "";
 }
 
 Translation StatusCategory(const Pred &p) {
@@ -463,8 +481,40 @@ Translation Translate(const Pred &p, const SiteFacts &facts) {
 	return t;
 }
 
-std::string FindMistake(const Pred &, const std::string &) {
-	throw std::logic_error("jira: not implemented yet (package 2A)");
+std::string FindMistake(const Pred &p, const std::string &column) {
+	if (p.op == PredOp::AND || p.op == PredOp::OR) {
+		for (auto &child : p.children) {
+			auto mistake = FindMistake(child, column);
+			if (!mistake.empty()) {
+				return mistake;
+			}
+		}
+		return "";
+	}
+	const bool compared = p.op == PredOp::EQ || p.op == PredOp::IN || p.op == PredOp::NOT_IN;
+	if (p.kind != FieldKind::STATUS || p.part != FieldPart::CATEGORY || !compared) {
+		return "";
+	}
+	const auto wrong = std::find_if_not(p.values.begin(), p.values.end(), IsCategory);
+	if (wrong == p.values.end()) {
+		return "";
+	}
+	const auto name = column + ".category";
+	const auto mistake = "issues." + name + " is 'new', 'indeterminate' or 'done', not '" + *wrong + "'";
+	std::vector<std::string> meant;
+	for (auto &v : p.values) {
+		const auto category = CategoryMeant(v);
+		if (category.empty()) {
+			return mistake; // there is no right SQL to show
+		}
+		if (std::find(meant.begin(), meant.end(), "'" + category + "'") == meant.end()) {
+			meant.push_back("'" + category + "'");
+		}
+	}
+	const bool negated = p.op == PredOp::NOT_IN;
+	const auto right = p.values.size() == 1 ? (negated ? " <> " : " = ") + meant[0]
+	                                        : (negated ? " NOT IN (" : " IN (") + Commas(meant) + ")";
+	return mistake + ". Write " + name + right;
 }
 
 } // namespace jira
