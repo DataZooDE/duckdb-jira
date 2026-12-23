@@ -38,9 +38,8 @@ Policy RetryPolicy(const RetryLimits &limits, std::shared_ptr<SiteTraffic> traff
 		return attempt.Answered() && AskedPause(attempt.response, clock.UnixSeconds()) > most;
 	};
 	policy.observe = [traffic, &clock](const Request &, const Attempt &attempt) {
-		const auto status = attempt.response.status;
-		const auto pause = status == 429 || status == 503 ? AskedPause(attempt.response, clock.UnixSeconds()) : 0;
-		if (pause > 0) {
+		const auto pause = AskedPause(attempt.response, clock.UnixSeconds());
+		if (JudgeByStatus(attempt).throttled && pause > 0) { // the library's rule for when the whole site pauses
 			traffic->Paused(clock.Now() + seconds(pause));
 		}
 	};

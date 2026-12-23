@@ -38,5 +38,6 @@ file(GLOB TEST_SOURCES CONFIGURE_DEPENDS test_*.cpp)
 add_executable(jira_unit_tests ${PURE_SOURCES} ${TEST_SOURCES})
 target_include_directories(jira_unit_tests PRIVATE ${JIRA_ROOT}/src/include ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(jira_unit_tests SYSTEM PRIVATE ${JIRA_DATAZOO_HTTP}/include)
-target_compile_options(jira_unit_tests PRIVATE -Wall -Wextra -Werror)
+# datazoo-http's structs may get more members; the tests name only the first ones.
+target_compile_options(jira_unit_tests PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
 target_link_libraries(jira_unit_tests PRIVATE jira_yyjson Catch2::Catch2WithMain)
