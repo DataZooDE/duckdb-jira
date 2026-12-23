@@ -16,7 +16,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL ?= $(shell python3 $(PROJ_DIR)scripts/build_jo
 endif
 
 # The test runs of this repository send no telemetry.
-ifneq ($(filter test%,$(MAKECMDGOALS))$(filter %_test smoke_loadable,$(MAKECMDGOALS)),)
+ifneq ($(filter test%,$(MAKECMDGOALS))$(filter %_test %_stories smoke_loadable,$(MAKECMDGOALS)),)
 export DATAZOO_DISABLE_TELEMETRY := 1
 endif
 
@@ -24,7 +24,7 @@ include extension-ci-tools/makefiles/duckdb_extension.Makefile
 
 # `make test` must run every offline layer, not just the SQL suite. It builds first (on 1.5 the ci-tools put their SQL
 # suite before our prerequisites). `make test_release` alone must not build: the distribution pipeline runs it outside
-# the build container. The stories (test/sql/stories) are the red tests of later slices and are not part of it.
+# the build container.
 ifneq ($(filter test,$(MAKECMDGOALS)),)
 test_release test_release_internal: release
 endif
@@ -33,7 +33,7 @@ endif
 TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test
-test: check_scripts unit_test test_release decode_test site_test mock_test mock_contract test_mock smoke_loadable
+test: check_scripts unit_test test_release decode_test site_test mock_test mock_contract test_mock test_stories smoke_loadable
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -87,6 +87,14 @@ check_scripts:
 .PHONY: test_mock
 test_mock: release
 	scripts/run_mock_sql_tests.sh
+
+# The end users' stories of the present slice, in DuckDB's test runner and in a stock CLI: against the mock, and against the
+# real site of .env, through the guard. The latter creates issues in the test project and removes them.
+.PHONY: test_stories cloud_stories
+test_stories: release
+	scripts/run_story_tests.sh
+cloud_stories: release
+	cd mock && uv run --locked python contract/proxy.py -- ../scripts/run_story_tests.sh --any-site
 
 # The shipped artifact in a stock DuckDB CLI of the same version.
 .PHONY: smoke_loadable
