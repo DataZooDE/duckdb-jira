@@ -28,8 +28,9 @@ include extension-ci-tools/makefiles/duckdb_extension.Makefile
 ifneq ($(filter test,$(MAKECMDGOALS)),)
 test_release test_release_internal: release
 endif
-# The ci-tools' default is every file under test/.
-T = "test/sql/mock/*"
+# The ci-tools' default is every file under test/. Set after the include: those of DuckDB 1.5 assign it with `=`, and know
+# no T.
+TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test
 test: check_scripts unit_test test_release mock_test mock_contract test_mock smoke_loadable

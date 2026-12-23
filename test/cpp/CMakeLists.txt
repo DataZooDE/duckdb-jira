@@ -26,7 +26,7 @@ endif()
 find_package(Catch2 3 CONFIG REQUIRED)
 
 add_library(jira_yyjson STATIC ${JIRA_YYJSON_DIR}/yyjson.cpp)
-target_include_directories(jira_yyjson SYSTEM PUBLIC ${JIRA_YYJSON_DIR}/include)
+target_include_directories(jira_yyjson SYSTEM PUBLIC ${JIRA_YYJSON_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 
 file(GLOB PURE_SOURCES CONFIGURE_DEPENDS ${JIRA_ROOT}/src/pure/*.cpp)
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS test_*.cpp)
