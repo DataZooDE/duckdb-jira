@@ -1,7 +1,7 @@
 # name: test/sql/mock/metadata.test
 # description: the columns of j.issues from the site's fields: listed, described, cached per login and read again
 # group: [jira]
-# What needs a bound scan of issues (DESCRIBE, virtual columns, UPDATE) is in test/sql/pending_1e/catalog.test.
+# What needs a bound scan of issues (DESCRIBE, virtual columns, UPDATE) is in catalog_scan.test.
 
 require jira
 

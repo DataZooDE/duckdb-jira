@@ -1,8 +1,6 @@
-# name: test/sql/pending_1e/catalog.test
+# name: test/sql/mock/catalog_scan.test
 # description: what of the catalog needs a bound scan of issues: DESCRIBE, virtual columns, UPDATE and DELETE
 # group: [jira]
-# NOT IN make test until package 1E: then git mv it to test/sql/mock/catalog_scan.test. It ran there with a scan that
-# only binds. The values of the columns are for decode.test and scan.test.
 
 require jira
 
