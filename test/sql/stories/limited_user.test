@@ -5,6 +5,7 @@
 # such a user (J-27). Reading belongs to slice 3, the rest to slice 6.
 # Literal data of the mock: projects DEV, SUP and the hidden HR.
 
+#= from slice 3
 require jira
 
 require-env JIRA_STORY_URL
@@ -64,6 +65,7 @@ SELECT count(*) FROM jira_query('dev', 'project = SUP');
 ----
 0
 
+#= end
 #= from slice 6
 # may read SUP-2, may not delete it
 statement ok

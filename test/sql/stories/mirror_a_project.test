@@ -3,6 +3,7 @@
 # group: [jira_stories]
 # Only reads from Jira. Holds on any site as long as nobody else changes the project meanwhile.
 
+#= from slice 7
 require jira
 
 require icu
@@ -87,3 +88,5 @@ query I
 SELECT bool_and(committed) FROM lake._jira.sync_runs;
 ----
 true
+
+#= end

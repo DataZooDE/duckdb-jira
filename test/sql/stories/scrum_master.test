@@ -5,6 +5,7 @@
 # Needs a board with sprints. JIRA_STORY_POINTS_FIELD is the number field of the points, such as customfield_10016: its label differs
 # from site to site. If spike S-1 fails, it is the column that jira_describe names for that field.
 
+#= from slice 3
 require jira
 
 require icu
@@ -95,3 +96,5 @@ query I
 SELECT count(*) FROM j.issues i WHERE EXISTS (SELECT 1 FROM (SELECT unnest(i.fix_versions.id) AS id) f WHERE f.id NOT IN (SELECT id FROM j.versions));
 ----
 0
+
+#= end
