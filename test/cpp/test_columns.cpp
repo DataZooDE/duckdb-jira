@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "jira_columns.hpp"
+#include "jira_filter.hpp"
 #include "random_input.hpp"
 
 #include <set>
@@ -84,9 +85,9 @@ TEST_CASE("schemas decide the kind of a field", "[columns]") {
 	CHECK(KindOf(System("duedate", "date")) == FieldKind::DATE);
 	CHECK(KindOf(System("created", "datetime")) == FieldKind::TIMESTAMP);
 	CHECK(KindOf(System("assignee", "user")) == FieldKind::USER);
-	CHECK(KindOf(System("status", "status")) == FieldKind::NAMED);
+	CHECK(KindOf(System("status", "status")) == FieldKind::STATUS);
 	CHECK(KindOf(System("priority", "priority")) == FieldKind::NAMED);
-	CHECK(KindOf(System("issuetype", "issuetype")) == FieldKind::NAMED);
+	CHECK(KindOf(System("issuetype", "issuetype")) == FieldKind::ISSUE_TYPE);
 	CHECK(KindOf(System("resolution", "resolution")) == FieldKind::NAMED);
 	CHECK(KindOf(System("project", "project")) == FieldKind::PROJECT);
 	CHECK(KindOf(System("parent", "")) == FieldKind::ISSUE);
@@ -111,7 +112,7 @@ TEST_CASE("schemas decide the kind of a field", "[columns]") {
 	list.items = "json";
 	CHECK(KindOf(list) == FieldKind::JSON);
 	list.custom_type = "com.pyxis.greenhopper.jira:gh-sprint";
-	CHECK(KindOf(list) == FieldKind::NAMED_LIST);
+	CHECK(KindOf(list) == FieldKind::SPRINT_LIST); // it has a state besides id and name
 	CHECK(KindOf(Custom(1, "x", "something-new")) == FieldKind::JSON);
 }
 
@@ -123,6 +124,52 @@ TEST_CASE("system columns are named after their id, not their translated label",
 	      std::vector<std::string> {"summary", "issue_type", "fix_versions", "affects_versions", "due_date", "resolved",
 	                                "time_original_estimate", "status_category_changed", "issue_links"});
 	CHECK(Names({System("issuekey", ""), System("comment", "comments-page"), System("worklog", "array")}).empty());
+}
+
+TEST_CASE("statusCategory is no column: status.category says it", "[columns]") {
+	CHECK(Names({System("statusCategory", "statusCategory"), System("statuscategorychangedate", "datetime")}) ==
+	      std::vector<std::string> {"status_category_changed"});
+	// a custom field may be called like that
+	CHECK(Names({Custom(5, "Status Category")}) == std::vector<std::string> {"status_category"});
+}
+
+static Pred Compare(const std::string &field, FieldKind kind, FieldPart part, PredOp op,
+                    std::vector<std::string> values = {}) {
+	Pred p;
+	p.op = op;
+	p.field_id = field;
+	p.kind = kind;
+	p.part = part;
+	p.values = std::move(values);
+	return p;
+}
+
+TEST_CASE("status, issue type and sprint are not filtered by their members yet", "[columns][filter]") {
+	// Jira translates the names, and which ids show one is not looked up yet (package 2A): refused, never guessed
+	const auto pushed = [](const Pred &p) {
+		return Translate(p, SiteFacts()).pushed;
+	};
+	for (auto op : {PredOp::EQ, PredOp::IN}) {
+		for (auto part : {FieldPart::VALUE, FieldPart::ID, FieldPart::KEY, FieldPart::NAME, FieldPart::CATEGORY}) {
+			CHECK(pushed(Compare("status", FieldKind::STATUS, part, op, {"Done"})) == Pushed::REFUSED);
+			CHECK(pushed(Compare("issuetype", FieldKind::ISSUE_TYPE, part, op, {"Bug"})) == Pushed::REFUSED);
+		}
+	}
+	for (auto op : {PredOp::EQ, PredOp::IN, PredOp::HAS_ELEMENT, PredOp::IS_NOT_NULL, PredOp::IS_NULL}) {
+		for (auto part : {FieldPart::VALUE, FieldPart::ID, FieldPart::NAME, FieldPart::STATE}) {
+			CHECK(pushed(Compare("customfield_10020", FieldKind::SPRINT_LIST, part, op, {"12"})) == Pushed::REFUSED);
+		}
+	}
+}
+
+TEST_CASE("a status or a type that is not NULL is sent as not empty, as before they had kinds of their own",
+          "[columns][filter]") {
+	auto status = Translate(Compare("status", FieldKind::STATUS, FieldPart::VALUE, PredOp::IS_NOT_NULL), SiteFacts());
+	CHECK(status.pushed == Pushed::SUPERSET);
+	CHECK(status.jql == "status IS NOT EMPTY");
+	auto type =
+	    Translate(Compare("issuetype", FieldKind::ISSUE_TYPE, FieldPart::VALUE, PredOp::IS_NOT_NULL), SiteFacts());
+	CHECK(type.jql == "issuetype IS NOT EMPTY");
 }
 
 TEST_CASE("clashing names get the field's number", "[columns]") {

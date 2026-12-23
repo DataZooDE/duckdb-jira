@@ -53,7 +53,6 @@ const std::map<std::string, std::string> &SystemNames() {
 	    {"issuelinks", "issue_links"},
 	    {"issuerestriction", "issue_restriction"},
 	    {"lastViewed", "last_viewed"},
-	    {"statusCategory", "status_category"},
 	    {"statuscategorychangedate", "status_category_changed"},
 	    {"timespent", "time_spent"},
 	    {"timeestimate", "time_estimate"},
@@ -67,8 +66,9 @@ const std::map<std::string, std::string> &SystemNames() {
 	return names;
 }
 
+//! statusCategory is a member of the status struct already.
 bool HasOwnPlace(const std::string &id) {
-	return id == "issuekey" || id == "comment" || id == "worklog";
+	return id == "issuekey" || id == "comment" || id == "worklog" || id == "statusCategory";
 }
 
 bool EndsWith(const std::string &s, const std::string &end) {
@@ -91,7 +91,10 @@ FieldKind KindOfList(const FieldMeta &f) {
 	if (f.items == "user") {
 		return FieldKind::USER_LIST;
 	}
-	if (f.items == "version" || f.items == "component" || EndsWith(f.custom_type, ":gh-sprint")) {
+	if (EndsWith(f.custom_type, ":gh-sprint")) {
+		return FieldKind::SPRINT_LIST;
+	}
+	if (f.items == "version" || f.items == "component") {
 		return FieldKind::NAMED_LIST;
 	}
 	return FieldKind::JSON;
@@ -157,7 +160,7 @@ FieldKind KindOf(const FieldMeta &f) {
 	static const std::unordered_map<std::string, FieldKind> kinds {
 	    {"number", FieldKind::NUMBER},    {"date", FieldKind::DATE},      {"datetime", FieldKind::TIMESTAMP},
 	    {"user", FieldKind::USER},        {"option", FieldKind::OPTION},  {"project", FieldKind::PROJECT},
-	    {"status", FieldKind::NAMED},     {"priority", FieldKind::NAMED}, {"issuetype", FieldKind::NAMED},
+	    {"status", FieldKind::STATUS},    {"priority", FieldKind::NAMED}, {"issuetype", FieldKind::ISSUE_TYPE},
 	    {"resolution", FieldKind::NAMED},
 	};
 	if (f.id == "parent") {
