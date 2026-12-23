@@ -650,7 +650,7 @@ What 1B, 1C and 1F found, for the others:
 - **1E:** vectors are made with `TypeOf`; if `DecodeField` returns false, call `RecordConversionFailure`. `Me()` before the scan, `Proven(answer)` for each empty answer, `ProveLogin` once before the last rows. `CheckAnswer` in `Accept`, `NoAnswer` in `Failed`. A JSON answer with half a surrogate pair (`"\ud83d"`) makes yyjson refuse all of it: the scan has to name the issue or read it otherwise, with a test; nobody has seen Jira send one.
 - `AttachedAs` throws for an unknown catalog or one that is not Jira's. `IssueScanBind::table` is set by the catalog; `BindIssues` leaves it empty.
 - **4D:** error texts 10 to 12 advise an ATTACH for writing, which is refused until slice 6. A read-only release says instead that this version cannot write yet.
-- `test/sql/pending_1e` and `test/sql/pending` hold finished tests that wait for the scan and the catalog.
+- `test/sql/pending` holds finished tests that wait for a later slice.
 - **Slice 6, before any write is allowed:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused.
 
 What the spike found, for **1D** and **1E**: "Virtual columns for custom fields" in `docs/decisions.md` lists what the table entry and the scan have to do. A column id
