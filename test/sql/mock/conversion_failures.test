@@ -1,0 +1,18 @@
+# name: test/sql/mock/conversion_failures.test
+# description: jira_conversion_failures() before any scan. What a scan records: test/sql/pending_1e (package 1E)
+# group: [jira]
+
+require jira
+
+query IIIII
+SELECT * FROM jira_conversion_failures()
+----
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM jira_conversion_failures())
+----
+table_name	VARCHAR
+column_name	VARCHAR
+id	VARCHAR
+value	VARCHAR
+duckdb_type	VARCHAR
