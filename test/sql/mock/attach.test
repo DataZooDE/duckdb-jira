@@ -87,14 +87,14 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, SECRET j);
 ----
 Binder Error: ATTACH: 'acme.atlassian.net' is not the site of secret 'j': ATTACH '${JIRA_MOCK_HOST}' AS j (TYPE jira, SECRET j)
 
-# a path that is no site can hold a login: it is not repeated
+# a path that is no site can hold a login: it is not repeated (with https:// in front DuckDB 1.5 asks for httpfs before it asks us)
 statement error
-ATTACH 'https://me@example.com:hunter2@acme.atlassian.net' AS j (TYPE jira, SECRET j);
+ATTACH 'me@example.com:hunter2@acme.atlassian.net' AS j (TYPE jira, SECRET j);
 ----
 <REGEX>:Binder Error: ATTACH needs the address of a Jira site and nothing else, for example ATTACH 'acme\.atlassian\.net' AS j \(TYPE jira\)\s*
 
 statement error
-ATTACH 'https://me@example.com:hunter2@acme.atlassian.net' AS j (TYPE jira);
+ATTACH 'me@example.com:hunter2@acme.atlassian.net' AS j (TYPE jira);
 ----
 <REGEX>:Binder Error: ATTACH needs the address of a Jira site and nothing else, for example ATTACH 'acme\.atlassian\.net' AS j \(TYPE jira\)\s*
 

@@ -158,7 +158,8 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`ATTACH OR REPLACE` always replaces.** DuckDB would keep the old catalog if it saw no difference, and with it the old `PROJECTS`.
 - **Every ATTACH is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
   a write say so and give no ATTACH to copy: it would only lead to the next error.
-- **A path that is no site is not repeated in the error**: it can hold a login (`https://user:token@host`).
+- **A path that is no site is not repeated in the error**: it can hold a login (`https://user:token@host`). DuckDB 1.5 itself
+  repeats it if it begins with `https://` and httpfs is not loaded: it fails before the extension is asked, and we cannot change that.
 - **What DuckDB does by default for its own tables must be overridden.** `CREATE INDEX` is planned before DuckDB looks whether the
   database is read-only, and its default wrote into the memory of our scan.
 - **A value that does not fit its column is NULL** and is listed once in `jira_conversion_failures()`, also if the query names the column twice. One odd value
