@@ -1,0 +1,91 @@
+# name: test/sql/pending_1e/decode.test
+# description: every kind of column of the mock's issues, through a scan. NOT RUN until package 1E moves it to test/sql/mock
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token')
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j)
+
+# texts and objects; DEV-14 is in two sprints
+query IIIIIII
+SELECT id, project.key, project.name, issue_type.name, issue_type.level, status.name, status.category FROM j.issues WHERE key = 'DEV-14'
+----
+10014	DEV	Pump Controller	Story	0	To Do	new
+
+query IIIIII
+SELECT summary, priority.id, priority.name, assignee.name, assignee.id, parent.key FROM j.issues WHERE key = 'DEV-14'
+----
+Fernwartung per VPN (9)	3	Medium	Jürgen Weiß	712020:a0000003	DEV-1
+
+query IIIII
+SELECT story_points, sprint.id, sprint.name, sprint.state, reviewer.name FROM j.issues WHERE key = 'DEV-14'
+----
+3.0	[1, 2]	[DEV Sprint 1, DEV Sprint 2]	[closed, active]	Priya Raman
+
+query III
+SELECT labels, components.name, len(fix_versions.id) FROM j.issues WHERE key = 'DEV-14'
+----
+[leak, q"uote]	[API, Firmware]	0
+
+# nothing there: NULL, and lists are empty
+query IIIIIII
+SELECT assignee IS NULL, parent IS NULL, resolution IS NULL, story_points IS NULL, due_date IS NULL, description IS NULL, len(labels) FROM j.issues WHERE key = 'DEV-1'
+----
+true	true	true	true	true	true	0
+
+query III
+SELECT len(sprint.id), len(sprint.state), len(regions.id) FROM j.issues WHERE key = 'DEV-1'
+----
+0	0	0
+
+# 08:30:12.345+0100
+query I
+SELECT epoch_ms(created) FROM j.issues WHERE key = 'DEV-1'
+----
+1767598212345
+
+query IIIIII
+SELECT typeof(created), typeof(due_date), typeof(go_live), typeof(story_points), typeof(description), typeof(issue_links) FROM j.issues WHERE key = 'DEV-1'
+----
+TIMESTAMP WITH TIME ZONE	DATE	DATE	DOUBLE	VARCHAR	JSON
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM j.issues) WHERE column_name = 'status_category'
+----
+0
+
+# rich text as text and as the document
+query I
+SELECT count(*) > 0 AND bool_and(root_cause = 'O-Ring gealtert') FROM j.issues WHERE root_cause IS NOT NULL
+----
+true
+
+statement ok
+ATTACH '' AS doc (TYPE jira, SECRET j, RICH_TEXT 'adf')
+
+query II
+SELECT typeof(root_cause), jira_adf_text(root_cause) FROM doc.issues WHERE root_cause IS NOT NULL LIMIT 1
+----
+JSON	O-Ring gealtert
+
+# all of the seed fits
+query I
+SELECT count(*) FROM (SELECT * FROM j.issues)
+----
+81
+
+query I
+SELECT count(*) FROM jira_conversion_failures()
+----
+0

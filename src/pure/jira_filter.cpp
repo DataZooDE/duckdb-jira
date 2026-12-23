@@ -116,13 +116,14 @@ bool Literal(const Pred &p, const std::string &value, std::string &out) {
 		}
 		return p.part == FieldPart::KEY && IsIssueKey(value) && QuoteJql(value, out);
 	default:
+		// Also STATUS, ISSUE_TYPE and SPRINT_LIST: their names become ids first (package 2A).
 		return false;
 	}
 }
 
 bool IsList(FieldKind kind) {
 	return kind == FieldKind::TEXT_LIST || kind == FieldKind::NAMED_LIST || kind == FieldKind::OPTION_LIST ||
-	       kind == FieldKind::USER_LIST;
+	       kind == FieldKind::USER_LIST || kind == FieldKind::SPRINT_LIST;
 }
 
 Translation Term(const std::string &jql) {
@@ -251,7 +252,7 @@ Translation Simple(const Pred &p, const UtcOffsetAt &offset_at) {
 		return NOT_SENT;
 	}
 	if (p.op == PredOp::IS_NOT_NULL) {
-		// A text or a list can be empty for Jira while its column is not NULL.
+		// A text or a list can be empty for Jira while its column is not NULL. Status and type are never NULL.
 		const bool empty_is_null = p.kind == FieldKind::NUMBER || p.kind == FieldKind::DATE ||
 		                           p.kind == FieldKind::TIMESTAMP || p.kind == FieldKind::USER ||
 		                           p.kind == FieldKind::NAMED || p.kind == FieldKind::OPTION;

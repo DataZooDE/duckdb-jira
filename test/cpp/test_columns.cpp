@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include "jira_columns.hpp"
+#include "jira_filter.hpp"
 #include "random_input.hpp"
 
+#include <algorithm>
 #include <set>
 
 using namespace duckdb::jira;
@@ -84,9 +86,9 @@ TEST_CASE("schemas decide the kind of a field", "[columns]") {
 	CHECK(KindOf(System("duedate", "date")) == FieldKind::DATE);
 	CHECK(KindOf(System("created", "datetime")) == FieldKind::TIMESTAMP);
 	CHECK(KindOf(System("assignee", "user")) == FieldKind::USER);
-	CHECK(KindOf(System("status", "status")) == FieldKind::NAMED);
+	CHECK(KindOf(System("status", "status")) == FieldKind::STATUS);
 	CHECK(KindOf(System("priority", "priority")) == FieldKind::NAMED);
-	CHECK(KindOf(System("issuetype", "issuetype")) == FieldKind::NAMED);
+	CHECK(KindOf(System("issuetype", "issuetype")) == FieldKind::ISSUE_TYPE);
 	CHECK(KindOf(System("resolution", "resolution")) == FieldKind::NAMED);
 	CHECK(KindOf(System("project", "project")) == FieldKind::PROJECT);
 	CHECK(KindOf(System("parent", "")) == FieldKind::ISSUE);
@@ -111,7 +113,7 @@ TEST_CASE("schemas decide the kind of a field", "[columns]") {
 	list.items = "json";
 	CHECK(KindOf(list) == FieldKind::JSON);
 	list.custom_type = "com.pyxis.greenhopper.jira:gh-sprint";
-	CHECK(KindOf(list) == FieldKind::NAMED_LIST);
+	CHECK(KindOf(list) == FieldKind::SPRINT_LIST); // it has a state besides id and name
 	CHECK(KindOf(Custom(1, "x", "something-new")) == FieldKind::JSON);
 }
 
@@ -120,9 +122,64 @@ TEST_CASE("system columns are named after their id, not their translated label",
 	             System("versions", "array"), System("duedate", "date"), System("resolutiondate", "datetime"),
 	             System("timeoriginalestimate", "number"), System("statuscategorychangedate", "datetime"),
 	             System("issuelinks", "array")}) ==
-	      std::vector<std::string> {"summary", "issue_type", "fix_versions", "affects_versions", "due_date", "resolved",
-	                                "time_original_estimate", "status_category_changed", "issue_links"});
+	      std::vector<std::string> {"summary", "issue_type", "due_date", "resolved", "fix_versions", "affects_versions",
+	                                "issue_links", "status_category_changed", "time_original_estimate"});
 	CHECK(Names({System("issuekey", ""), System("comment", "comments-page"), System("worklog", "array")}).empty());
+}
+
+TEST_CASE("statusCategory is no column: status.category says it", "[columns]") {
+	CHECK(Names({System("statusCategory", "statusCategory"), System("statuscategorychangedate", "datetime")}) ==
+	      std::vector<std::string> {"status_category_changed"});
+	// a custom field may be called like that
+	CHECK(Names({Custom(5, "Status Category")}) == std::vector<std::string> {"status_category"});
+}
+
+static Pred Compare(const std::string &field, FieldKind kind, FieldPart part, PredOp op,
+                    std::vector<std::string> values = {}) {
+	Pred p;
+	p.op = op;
+	p.field_id = field;
+	p.kind = kind;
+	p.part = part;
+	p.values = std::move(values);
+	return p;
+}
+
+TEST_CASE("status, issue type and sprint are not filtered by their members yet", "[columns][filter]") {
+	// Jira translates the names, and which ids show one is not looked up yet (package 2A): refused, never guessed
+	const auto pushed = [](const Pred &p) {
+		return Translate(p, SiteFacts()).pushed;
+	};
+	for (auto op : {PredOp::EQ, PredOp::IN}) {
+		for (auto part : {FieldPart::VALUE, FieldPart::ID, FieldPart::KEY, FieldPart::NAME, FieldPart::CATEGORY}) {
+			CHECK(pushed(Compare("status", FieldKind::STATUS, part, op, {"Done"})) == Pushed::REFUSED);
+			CHECK(pushed(Compare("issuetype", FieldKind::ISSUE_TYPE, part, op, {"Bug"})) == Pushed::REFUSED);
+		}
+	}
+	for (auto op : {PredOp::EQ, PredOp::IN, PredOp::HAS_ELEMENT, PredOp::IS_NOT_NULL, PredOp::IS_NULL}) {
+		for (auto part : {FieldPart::VALUE, FieldPart::ID, FieldPart::NAME, FieldPart::STATE}) {
+			CHECK(pushed(Compare("customfield_10020", FieldKind::SPRINT_LIST, part, op, {"12"})) == Pushed::REFUSED);
+		}
+	}
+}
+
+TEST_CASE("status and type are never NULL, so no test for it is sent", "[columns][filter]") {
+	for (auto kind : {FieldKind::STATUS, FieldKind::ISSUE_TYPE}) {
+		CHECK(Translate(Compare("status", kind, FieldPart::VALUE, PredOp::IS_NOT_NULL), SiteFacts()).pushed ==
+		      Pushed::REFUSED);
+	}
+}
+
+TEST_CASE("the order of the columns does not depend on the order of Jira's answer", "[columns]") {
+	// the usual system fields first, the others by their id, custom fields by number: new ones come last
+	std::vector<FieldMeta> fields {Custom(10100, "B"),          Custom(9999, "Z"),
+	                               System("votes", "votes"),    System("created", "datetime"),
+	                               System("aaa", "string"),     System("status", "status"),
+	                               System("summary", "string"), Custom(10020, "A")};
+	const std::vector<std::string> expected {"summary", "status", "created", "aaa", "votes", "z", "a", "b"};
+	CHECK(Names(fields) == expected);
+	std::reverse(fields.begin(), fields.end());
+	CHECK(Names(fields) == expected);
 }
 
 TEST_CASE("clashing names get the field's number", "[columns]") {
@@ -131,10 +188,10 @@ TEST_CASE("clashing names get the field's number", "[columns]") {
 	const std::vector<std::string> both {"story_points_10016", "story_points_10031"};
 	CHECK(Names({Custom(10016, "Story Points"), Custom(10031, "story-points")}) == both);
 	CHECK(Names({Custom(10031, "story-points"), Custom(10016, "Story Points")}) ==
-	      std::vector<std::string> {"story_points_10031", "story_points_10016"});
+	      std::vector<std::string> {"story_points_10016", "story_points_10031"});
 	// a system field and the table's own columns keep their names
 	CHECK(Names({Custom(7, "Summary"), System("summary", "string"), Custom(8, "Key"), Custom(9, "ID")}) ==
-	      std::vector<std::string> {"summary_7", "summary", "key_8", "id_9"});
+	      std::vector<std::string> {"summary", "summary_7", "key_8", "id_9"});
 	CHECK(Names({Custom(12, "🚀")}) == std::vector<std::string> {"customfield_12"});
 	// a label that looks like another field's way out
 	CHECK(Names({Custom(1, "x"), Custom(2, "x"), Custom(3, "x 1")}) ==

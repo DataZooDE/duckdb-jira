@@ -1,6 +1,8 @@
 #include "jira_columns.hpp"
 
+#include <algorithm>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 
 #include "jira_json.hpp"
@@ -53,7 +55,6 @@ const std::map<std::string, std::string> &SystemNames() {
 	    {"issuelinks", "issue_links"},
 	    {"issuerestriction", "issue_restriction"},
 	    {"lastViewed", "last_viewed"},
-	    {"statusCategory", "status_category"},
 	    {"statuscategorychangedate", "status_category_changed"},
 	    {"timespent", "time_spent"},
 	    {"timeestimate", "time_estimate"},
@@ -67,8 +68,22 @@ const std::map<std::string, std::string> &SystemNames() {
 	return names;
 }
 
+//! Where a column stands: the usual system fields, the other ones by id, custom fields by number. So the order is the
+//! same whatever Jira's is, and a new custom field comes last.
+std::tuple<size_t, size_t, std::string> Place(const FieldMeta &f) {
+	static const std::vector<std::string> usual {
+	    "summary",  "issuetype", "status",     "priority",       "resolution", "project",    "parent",      "assignee",
+	    "reporter", "creator",   "created",    "updated",        "duedate",    "resolutiondate", "labels",  "components",
+	    "fixVersions", "versions", "description", "environment"};
+	if (f.custom) {
+		return {usual.size() + 1, f.id.size(), f.id}; // a longer id has a higher number
+	}
+	return {std::find(usual.begin(), usual.end(), f.id) - usual.begin(), 0, f.id};
+}
+
+//! statusCategory is a member of the status struct already.
 bool HasOwnPlace(const std::string &id) {
-	return id == "issuekey" || id == "comment" || id == "worklog";
+	return id == "issuekey" || id == "comment" || id == "worklog" || id == "statusCategory";
 }
 
 bool EndsWith(const std::string &s, const std::string &end) {
@@ -91,7 +106,10 @@ FieldKind KindOfList(const FieldMeta &f) {
 	if (f.items == "user") {
 		return FieldKind::USER_LIST;
 	}
-	if (f.items == "version" || f.items == "component" || EndsWith(f.custom_type, ":gh-sprint")) {
+	if (EndsWith(f.custom_type, ":gh-sprint")) {
+		return FieldKind::SPRINT_LIST;
+	}
+	if (f.items == "version" || f.items == "component") {
 		return FieldKind::NAMED_LIST;
 	}
 	return FieldKind::JSON;
@@ -157,7 +175,7 @@ FieldKind KindOf(const FieldMeta &f) {
 	static const std::unordered_map<std::string, FieldKind> kinds {
 	    {"number", FieldKind::NUMBER},    {"date", FieldKind::DATE},      {"datetime", FieldKind::TIMESTAMP},
 	    {"user", FieldKind::USER},        {"option", FieldKind::OPTION},  {"project", FieldKind::PROJECT},
-	    {"status", FieldKind::NAMED},     {"priority", FieldKind::NAMED}, {"issuetype", FieldKind::NAMED},
+	    {"status", FieldKind::STATUS},    {"priority", FieldKind::NAMED}, {"issuetype", FieldKind::ISSUE_TYPE},
 	    {"resolution", FieldKind::NAMED},
 	};
 	if (f.id == "parent") {
@@ -174,7 +192,10 @@ FieldKind KindOf(const FieldMeta &f) {
 	return kind == kinds.end() ? FieldKind::JSON : kind->second;
 }
 
-std::vector<FieldColumn> BuildColumns(const std::vector<FieldMeta> &fields) {
+std::vector<FieldColumn> BuildColumns(const std::vector<FieldMeta> &unordered) {
+	auto fields = unordered;
+	std::stable_sort(fields.begin(), fields.end(),
+	                 [](const FieldMeta &a, const FieldMeta &b) { return Place(a) < Place(b); });
 	std::vector<FieldColumn> columns;
 	std::vector<bool> fixed; // the name does not change any more
 	for (auto &f : fields) {
