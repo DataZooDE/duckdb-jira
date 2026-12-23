@@ -2,17 +2,14 @@
 
 #include "jira_blocks.hpp"
 #include "jira_decode.hpp"
+#include "jira_expression.hpp"
 #include "jira_ids.hpp"
 #include "jira_json.hpp"
 #include "jira_listing.hpp"
 #include "jira_login_proof.hpp"
+#include "jira_pushdown.hpp"
 #include "jira_surrogates.hpp"
 
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb_compat.hpp"
 
@@ -44,27 +41,6 @@ struct Output {
 	const FieldColumn *column = nullptr; //!< of a FIELD
 	bool again = false;                  //!< the same field under its other name
 };
-
-//! customfield_10035 for a virtual column; empty for the row id and others.
-string FieldOfVirtual(column_t id) {
-	const auto number = id - VIRTUAL_COLUMN_START;
-	return number < VIRTUAL_COLUMN_START / 2 ? "customfield_" + std::to_string(number) : string();
-}
-
-//! The column of the metadata that a column id of DuckDB means; null for the row id and others.
-const FieldColumn *ColumnOf(const Metadata &metadata, const ColumnIndex &index) {
-	const auto id = index.GetPrimaryIndex();
-	if (!index.IsVirtualColumn()) {
-		return id < metadata.columns.size() ? &metadata.columns[id] : nullptr;
-	}
-	const auto field = FieldOfVirtual(id);
-	for (auto &column : metadata.columns) {
-		if (!field.empty() && column.field_id == field) {
-			return &column;
-		}
-	}
-	return nullptr;
-}
 
 Output OutputOf(const Metadata &metadata, const ColumnIndex &index) {
 	Output out;
@@ -404,134 +380,78 @@ OperatorPartitionData Partition(ClientContext &, TableFunctionGetPartitionInput 
 	return http::PagedScan::Partition(input.local_state->Cast<IssueScanLocal>().pages);
 }
 
-// ------------------------------------------------------------------ key = 'SUP-7', id IN ('10042', '10043')
+// ------------------------------------------------------------------ the WHERE clause
 
-namespace shape { // the same expressions on DuckDB 1.5 and 2.0
-
-template <class E>
-auto Children(const E &e, int) -> decltype((e.GetChildren())) {
-	return e.GetChildren();
-}
-template <class E>
-auto Children(const E &e, long) -> decltype((e.children)) {
-	return e.children;
-}
-template <class E>
-auto Binding(const E &e, int) -> decltype((e.Binding())) {
-	return e.Binding();
-}
-template <class E>
-auto Binding(const E &e, long) -> decltype((e.binding)) {
-	return e.binding;
-}
-inline idx_t Number(idx_t index) {
-	return index;
-}
-template <class INDEX>
-auto Number(const INDEX &index) -> decltype(index.GetIndex()) {
-	return index.GetIndex();
-}
-using Sides = std::pair<const Expression *, const Expression *>;
-template <class C>
-auto SidesOf(const Expression &e, int) -> decltype(C::Left(std::declval<const BoundFunctionExpression &>()), Sides()) {
-	if (e.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return {nullptr, nullptr};
+//! Error 8, for each status column under its own name.
+void RefuseMistakes(const Pred &pred, const Metadata &metadata) {
+	for (auto &child : pred.children) {
+		RefuseMistakes(child, metadata);
 	}
-	auto &f = e.Cast<BoundFunctionExpression>();
-	return {&C::Left(f), &C::Right(f)};
-}
-template <class C>
-auto SidesOf(const Expression &e, long) -> decltype(std::declval<const C &>().left, Sides()) {
-	if (e.GetExpressionClass() != C::TYPE) {
-		return {nullptr, nullptr};
-	}
-	auto &c = e.Cast<C>();
-	return {c.left.get(), c.right.get()};
-}
-
-} // namespace shape
-
-//! `id` or `key` itself, without a cast or a function around it.
-const FieldColumn *NameColumn(const Expression &e, const LogicalGet &get, const Metadata &metadata) {
-	if (e.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-		return nullptr;
-	}
-	const auto place = shape::Number(shape::Binding(e.Cast<BoundColumnRefExpression>(), 0).column_index);
-	auto &ids = get.GetColumnIds();
-	const auto column = place < ids.size() ? ColumnOf(metadata, ids[place]) : nullptr;
-	return column && (column->name == "id" || column->name == "key") ? column : nullptr;
-}
-
-//! A constant that is no text means: not one of these filters. NULL equals nothing and is left out.
-bool AddText(const Expression &e, vector<string> &out) {
-	if (e.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-		return false;
-	}
-	auto &value = duckdb_compat::ConstantValue(e.Cast<BoundConstantExpression>());
-	if (value.type().id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	if (!value.IsNull()) {
-		out.push_back(StringValue::Get(value));
-	}
-	return true;
-}
-
-//! The texts that the filter compares `id` or `key` with; null if it is another filter.
-const FieldColumn *NamesOf(const Expression &filter, const LogicalGet &get, const Metadata &metadata,
-                           vector<string> &names) {
-	if (filter.GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
-		const auto sides = shape::SidesOf<BoundComparisonExpression>(filter, 0);
-		if (!sides.first) {
-			return nullptr;
-		}
-		const auto left = NameColumn(*sides.first, get, metadata);
-		const auto column = left ? left : NameColumn(*sides.second, get, metadata);
-		return column && AddText(left ? *sides.second : *sides.first, names) ? column : nullptr;
-	}
-	if (filter.GetExpressionType() != ExpressionType::COMPARE_IN ||
-	    filter.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR) {
-		return nullptr;
-	}
-	auto &children = shape::Children(filter.Cast<BoundOperatorExpression>(), 0);
-	const auto column = children.empty() ? nullptr : NameColumn(*children[0], get, metadata);
-	for (idx_t i = 1; column && i < children.size(); i++) {
-		if (!AddText(*children[i], names)) {
-			return nullptr;
+	for (auto &column : metadata.columns) {
+		const auto mistake =
+		    pred.children.empty() && column.field_id == pred.field_id ? FindMistake(pred, column.name) : string();
+		if (!mistake.empty()) {
+			throw BinderException(mistake);
 		}
 	}
-	return column;
 }
 
-//! Reads the issues that the WHERE clause names without a search. All filters stay with DuckDB, which also removes what
-//! Jira finds by an old key or in another case.
+//! key = 'SUP-7', id IN ('10042', '10043'): these issues are read without a search.
+void ReadById(IssueScanBind &bind, const Pred &pred) {
+	const bool by_id = pred.part == FieldPart::ID;
+	bind.way = Way::BY_ID;
+	bind.asked = by_id ? Asked::IDS : Asked::KEYS;
+	std::set<string> used;
+	for (auto &name : pred.values) {
+		uint64_t number;
+		if ((by_id ? ParseIssueId(name, number) : IsIssueKey(name)) && used.insert(name).second) {
+			bind.ids_or_keys.push_back(name); // no issue has another text
+		}
+	}
+	bind.nothing = bind.nothing || bind.ids_or_keys.empty();
+}
+
+//! Each part of an AND on its own: one that Jira cannot take does not cost the others.
+void Push(IssueScanBind &bind, const Pred &pred) {
+	if (pred.op == PredOp::AND) {
+		for (auto &child : pred.children) {
+			Push(bind, child);
+		}
+		return;
+	}
+	const bool names_issues = pred.field_id == "issuekey" && (pred.op == PredOp::EQ || pred.op == PredOp::IN);
+	const bool own_jql = !bind.jql.where.empty() || bind.keep_order; // it decides too
+	if (names_issues && !own_jql) {
+		if (bind.way != Way::BY_ID) { // one such filter is enough
+			ReadById(bind, pred);
+		}
+		return;
+	}
+	// 2D: SiteNames::Facts, and SiteNames::Check for what has to be checked. Until then only what needs neither is
+	// sent.
+	const auto term = Translate(pred, SiteFacts());
+	if (term.nothing) {
+		bind.nothing = true;
+	} else if (term.pushed != Pushed::REFUSED && !term.check &&
+	           std::find(bind.conditions.begin(), bind.conditions.end(), term.jql) == bind.conditions.end()) {
+		bind.conditions.push_back(term.jql); // DuckDB can hand over the same filter twice
+	}
+}
+
+//! All filters stay with DuckDB, which also removes what Jira finds by an old key or in
+//! another case.
 void PushFilters(ClientContext &context, LogicalGet &get, FunctionData *bind_data,
                  vector<unique_ptr<Expression>> &filters) {
 	auto &bind = bind_data->Cast<IssueScanBind>();
 	Value on;
-	if (duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) && !on.IsNull() && !BooleanValue::Get(on)) {
-		return;
-	}
-	if (!bind.jql.where.empty() || bind.keep_order) {
-		return; // the user's own JQL decides too
-	}
+	const bool push =
+	    !duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) || on.IsNull() || BooleanValue::Get(on);
 	for (auto &filter : filters) {
-		vector<string> names;
-		const auto column = NamesOf(*filter, get, *bind.metadata, names);
-		if (!column || bind.way == Way::BY_ID) { // one such filter is enough
-			continue;
+		const auto pred = ToPred(*filter, get, *bind.metadata);
+		RefuseMistakes(pred, *bind.metadata); // sent or not: it does not mean what its author thinks
+		if (push) {
+			Push(bind, pred);
 		}
-		const bool by_id = column->name == "id";
-		bind.way = Way::BY_ID;
-		bind.asked = by_id ? Asked::IDS : Asked::KEYS;
-		std::set<string> used;
-		for (auto &name : names) {
-			uint64_t number;
-			if ((by_id ? ParseIssueId(name, number) : IsIssueKey(name)) && used.insert(name).second) {
-				bind.ids_or_keys.push_back(name); // no issue has another text
-			}
-		}
-		bind.nothing = bind.ids_or_keys.empty();
 	}
 }
 

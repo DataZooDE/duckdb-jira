@@ -1,0 +1,695 @@
+# name: test/sql/mock/pushdown_shapes.test
+# description: every way to write a filter: the JQL that Jira is asked, and the same rows as without it
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+# What Jira was asked since the log was emptied. Each test counts the rows twice: with the filter in WHERE, and in a FILTER,
+# which reads every issue ("project IS NOT EMPTY").
+statement ok
+CREATE VIEW asked AS
+SELECT DISTINCT replace(r->>'$.body.jql', ' ORDER BY created ASC, key ASC', '') AS jql
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r)
+WHERE r->>'$.path' = '/rest/api/3/search/jql' AND jql <> 'project IS NOT EMPTY' ORDER BY jql;
+
+# --- categories
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category = 'done') = (SELECT count(*) FILTER (status.category = 'done') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (3)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status['category'] = 'done') = (SELECT count(*) FILTER (status['category'] = 'done') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (3)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE 'done' = status.category) = (SELECT count(*) FILTER ('done' = status.category) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (3)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category <> 'done') = (SELECT count(*) FILTER (status.category <> 'done') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (1, 2, 4)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE NOT (status.category = 'done')) = (SELECT count(*) FILTER (NOT (status.category = 'done')) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (1, 2, 4)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category IN ('new', 'indeterminate')) = (SELECT count(*) FILTER (status.category IN ('new', 'indeterminate')) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (2, 4)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category = 'new' OR status.category = 'indeterminate') = (SELECT count(*) FILTER (status.category = 'new' OR status.category = 'indeterminate') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (2, 4)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category NOT IN ('new', 'done')) = (SELECT count(*) FILTER (status.category NOT IN ('new', 'done')) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (1, 4)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category IN ('new', NULL)) = (SELECT count(*) FILTER (status.category IN ('new', NULL)) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (2)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category COLLATE NOCASE = 'DONE') = (SELECT count(*) FILTER (status.category COLLATE NOCASE = 'DONE') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+
+# --- times: whole minutes, and every time zone the user can have
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created >= TIMESTAMPTZ '2026-01-10 12:00:30+00') = (SELECT count(*) FILTER (created >= TIMESTAMPTZ '2026-01-10 12:00:30+00') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+created >= "2026-01-10 00:00"
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created BETWEEN TIMESTAMPTZ '2026-01-10 12:00:00+00' AND TIMESTAMPTZ '2026-01-15 12:00:00+00') = (SELECT count(*) FILTER (created BETWEEN TIMESTAMPTZ '2026-01-10 12:00:00+00' AND TIMESTAMPTZ '2026-01-15 12:00:00+00') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+created >= "2026-01-10 00:00" AND created <= "2026-01-16 02:00"
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created >= DATE '2026-01-10' AND created < '2026-01-15') = (SELECT count(*) FILTER (created >= DATE '2026-01-10' AND created < '2026-01-15') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+created >= "2026-01-09 12:00" AND created <= "2026-01-15 14:00"
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created >= now() - INTERVAL 7 DAY) = (SELECT count(*) FILTER (created >= now() - INTERVAL 7 DAY) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+<REGEX>:created >= "[0-9]+-[0-9]+-[0-9]+ [0-9]+:[0-9]+"
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created::TIMESTAMP >= TIMESTAMP '2026-01-10 12:00:00') = (SELECT count(*) FILTER (created::TIMESTAMP >= TIMESTAMP '2026-01-10 12:00:00') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+
+# --- dates and numbers
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE due_date = DATE '2026-02-04') = (SELECT count(*) FILTER (due_date = DATE '2026-02-04') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+(duedate >= "2026-02-03" AND duedate <= "2026-02-05")
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE due_date > '2026-02-04') = (SELECT count(*) FILTER (due_date > '2026-02-04') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+duedate >= "2026-02-03"
+
+# --- values that are there
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee IS NOT NULL) = (SELECT count(*) FILTER (assignee IS NOT NULL) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+assignee IS NOT EMPTY
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee.name IS NOT NULL) = (SELECT count(*) FILTER (assignee.name IS NOT NULL) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+assignee IS NOT EMPTY
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee IS NULL) = (SELECT count(*) FILTER (assignee IS NULL) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE due_date IS NOT NULL AND status.category = 'done') = (SELECT count(*) FILTER (due_date IS NOT NULL AND status.category = 'done') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+<REGEX>:.*duedate IS NOT EMPTY.*
+
+# --- OR needs every part, AND does not
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee IS NOT NULL OR due_date IS NOT NULL) = (SELECT count(*) FILTER (assignee IS NOT NULL OR due_date IS NOT NULL) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+(assignee IS NOT EMPTY OR duedate IS NOT EMPTY)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee IS NOT NULL OR summary LIKE '%leak%') = (SELECT count(*) FILTER (assignee IS NOT NULL OR summary LIKE '%leak%') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE assignee IS NOT NULL AND summary LIKE '%leak%') = (SELECT count(*) FILTER (assignee IS NOT NULL AND summary LIKE '%leak%') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+assignee IS NOT EMPTY
+
+# --- local time
+
+statement ok
+SET TimeZone = 'Europe/Berlin';
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created >= '2026-01-10') = (SELECT count(*) FILTER (created >= '2026-01-10') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+created >= "2026-01-09 11:00"
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created::DATE = DATE '2026-01-10') = (SELECT count(*) FILTER (created::DATE = DATE '2026-01-10') FROM j.issues);
+----
+true
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE date_trunc('week', created) = '2026-01-12') = (SELECT count(*) FILTER (date_trunc('week', created) = '2026-01-12') FROM j.issues);
+----
+true
+
+statement ok
+SET TimeZone = 'UTC';
+
+# --- collations of the session: 'DONE' is 'done' then
+
+statement ok
+SET default_collation = 'NOCASE';
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE status.category = 'DONE') > 0 AND (SELECT count(*) FROM j.issues WHERE status.category = 'DONE') = (SELECT count(*) FILTER (status.category = 'DONE') FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE 'LEAK' IN labels) = (SELECT count(*) FILTER ('LEAK' IN labels) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+
+statement ok
+RESET default_collation;
+
+# --- variables and prepared statements
+
+statement ok
+SET VARIABLE since = TIMESTAMPTZ '2026-01-10 12:00:00+00';
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE created >= getvariable('since')) = (SELECT count(*) FILTER (created >= getvariable('since')) FROM j.issues);
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+created >= "2026-01-10 00:00"
+
+statement ok
+PREPARE in_category AS SELECT count(*) > 0 FROM j.issues WHERE status.category = $1;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+EXECUTE in_category('done');
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (3)
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+EXECUTE in_category('new');
+----
+true
+
+query T
+SELECT jql FROM asked;
+----
+statusCategory IN (2)
+
+statement error
+EXECUTE in_category('Done');
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category = 'done'
+
+# the variable as it is when the statement runs
+statement ok
+SET VARIABLE category = 'done';
+
+statement ok
+PREPARE by_variable AS SELECT count(*) AS n, max(status.category) AS category FROM j.issues WHERE status.category = getvariable('category');
+
+query II
+EXECUTE by_variable;
+----
+<REGEX>:[1-9][0-9]*	done
+
+statement ok
+SET VARIABLE category = 'new';
+
+query II
+EXECUTE by_variable;
+----
+<REGEX>:[1-9][0-9]*	new
+
+# --- ids as numbers: no search
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT key FROM j.issues WHERE id = 10001;
+----
+DEV-1
+
+query I
+SELECT key FROM j.issues WHERE id IN (10001, 10002) ORDER BY key;
+----
+DEV-1
+DEV-2
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r) WHERE r->>'$.path' LIKE '%/search/%';
+----
+0
+
+query I
+SELECT key FROM j.issues WHERE key = 'DEV-1' OR key = 'DEV-2' ORDER BY key;
+----
+DEV-1
+DEV-2
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r) WHERE r->>'$.path' LIKE '%/search/%';
+----
+0
+
+# --- the same rows, whatever is sent
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE id::DOUBLE = 10001) = (SELECT count(*) FILTER (id::DOUBLE = 10001) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE id::INTEGER > 10040) = (SELECT count(*) FILTER (id::INTEGER > 10040) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE priority.id = 3) = (SELECT count(*) FILTER (priority.id = 3) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE priority.name IN ('High', 'Low')) = (SELECT count(*) FILTER (priority.name IN ('High', 'Low')) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE 'leak' IN labels) = (SELECT count(*) FILTER ('leak' IN labels) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE NOT ('leak' IN labels)) = (SELECT count(*) FILTER (NOT ('leak' IN labels)) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE 'API' IN components.name) = (SELECT count(*) FILTER ('API' IN components.name) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE 'active' IN sprint.state) = (SELECT count(*) FILTER ('active' IN sprint.state) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE severity_10035.name = 'Major') = (SELECT count(*) FILTER (severity_10035.name = 'Major') FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE story_points >= 2.5) = (SELECT count(*) FILTER (story_points >= 2.5) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE parent.key = 'DEV-1') = (SELECT count(*) FILTER (parent.key = 'DEV-1') FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE resolution IS NULL) = (SELECT count(*) FILTER (resolution IS NULL) FROM j.issues);
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE priority.name <> 'High') = (SELECT count(*) FILTER (priority.name <> 'High') FROM j.issues);
+----
+true
+
+# --- an outer join: NULL means "no issue"
+
+query I
+SELECT count(*) FROM (VALUES ('DEV-1'), ('NOSUCH-1')) AS w(key) LEFT JOIN j.issues i ON i.key = w.key AND i.status.category IN ('new', 'indeterminate', 'done') WHERE i.status IS NULL;
+----
+1
+
+query I
+SELECT count(*) FROM (VALUES ('DEV-1'), ('NOSUCH-1')) AS w(key) LEFT JOIN j.issues i ON i.key = w.key WHERE i.labels IS NULL;
+----
+1
+
+query I
+SELECT count(*) FROM (VALUES ('DEV-1'), ('NOSUCH-1')) AS w(key) LEFT JOIN j.issues i ON i.key = w.key WHERE i.labels IS NOT NULL;
+----
+1
+
+# --- a category as on the screen
+
+statement error
+SELECT key FROM j.issues WHERE status.category = 'Done';
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category = 'done'
+
+statement error
+SELECT key FROM j.issues WHERE status.category <> 'Done';
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'
+
+statement error
+SELECT key FROM j.issues WHERE NOT (status.category = 'Done');
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'
+
+statement error
+SELECT key FROM j.issues WHERE status.category IN ('To Do', 'In Progress');
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'To Do'. Write status.category IN ('new', 'indeterminate')
+
+statement error
+SELECT key FROM j.issues WHERE summary LIKE '%leak%' OR status.category = 'In Progress';
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'In Progress'. Write status.category = 'indeterminate'
+
+statement error
+SELECT key FROM j.issues WHERE status.category = 'Closed';
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Closed'
+
+# also if nothing is sent
+statement ok
+SET jira_pushdown = false;
+
+statement error
+SELECT key FROM j.issues WHERE status.category = 'Done';
+----
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category = 'done'
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT key FROM j.issues WHERE status.category = 'done';
+
+query T
+SELECT jql FROM asked;
+----
+
+statement ok
+RESET jira_pushdown;
+
+# --- a list is never NULL
+
+statement error
+SELECT key FROM j.issues WHERE labels IS NULL;
+----
+Binder Error: issues.labels is never NULL; write len(labels) = 0
+
+statement error
+SELECT key FROM j.issues WHERE labels IS NOT NULL;
+----
+Binder Error: issues.labels is never NULL; write len(labels) > 0
+
+statement error
+SELECT key FROM j.issues WHERE components IS NULL;
+----
+Binder Error: issues.components is never NULL; write len(components.id) = 0
+
+statement error
+SELECT key FROM j.issues WHERE sprint IS NOT NULL;
+----
+Binder Error: issues.sprint is never NULL; write len(sprint.id) > 0
+
+statement error
+SELECT key FROM j.issues WHERE key = 'DEV-1' AND (assignee IS NULL OR labels IS NULL);
+----
+Binder Error: issues.labels is never NULL; write len(labels) = 0
+
+query I
+SELECT count(*) FROM (SELECT labels IS NULL AS missing FROM j.issues) WHERE missing;
+----
+0
