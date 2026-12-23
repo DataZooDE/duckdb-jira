@@ -34,8 +34,8 @@ SCAN_EVERY = 12
 
 # How many filters of each family must send a term, for SEED and CASES. Raise them when more of §4 is built: run this file
 # with --run and no other argument, and copy the column "sent". Families that are not listed need none.
-FLOORS: dict[str, int] = {"category": 16, "key_id": 13, "time": 18, "date": 6, "not_null": 5, "join": 5, "and_or": 2,
-                          "tree": 16, "other_de": 17, "other_dev": 10, "negated": 1}
+FLOORS: dict[str, int] = {"category": 15, "key_id": 16, "time": 18, "date": 6, "not_null": 5, "join": 5, "and_or": 2,
+                          "tree": 20, "other_de": 13, "other_dev": 10, "negated": 1}
 
 # ------------------------------------------------------------------ the data: the mock's seed, and these changes to it
 # Edge values that the seed lacks: names that two statuses share, a status without a category, fractions, negative numbers,
@@ -485,7 +485,7 @@ class Case:
         self.number = 0
 
 
-def directed(r: random.Random) -> list[Case]:
+def directed() -> list[Case]:
     """For each row of §4 some filters of the plain form, so that each row is there with any seed."""
     rows = {
         "key_id": ["key = 'DEV-1'", "key IN ('DEV-1', 'SUP-21', 'HR-1', 'DEV-999')", "id = '10014'", "id IN ('10001', '99999')",
@@ -534,7 +534,9 @@ def directed(r: random.Random) -> list[Case]:
                     "assignee.id <> '712020:a0000002'", "reviewer.id NOT IN ('712020:a0000005')", "customer_tier.name <> 'Gold'",
                     "severity_10035.name NOT IN ('S1')", "parent.key <> 'DEV-1'", "project.key <> 'SUP'", "story_points <> 1",
                     "due_date <> DATE '2026-03-28'", "promised_at <> TIMESTAMPTZ '2026-03-28 22:59:59.999+00'",
-                    "NOT ('leak' IN labels)", "NOT ('API' IN components.name)", "status.category NOT IN ('undefined')"],
+                    "NOT ('leak' IN labels)", "NOT ('API' IN components.name)", "status.category NOT IN ('undefined')",
+                    # Jira reads a name in any case, so what it excludes is more than what DuckDB excludes
+                    "customer_tier.name <> 'gold'", "severity_10035.name NOT IN ('s1', 's3')"],
     }
     cases = [Case(family, where) for family, wheres in rows.items() for where in wheres]
     # labels and custom fields by the name of the field, which SELECT * does not show
@@ -569,7 +571,7 @@ def directed(r: random.Random) -> list[Case]:
     return cases
 
 
-def variables(r: random.Random) -> list[Case]:
+def variables() -> list[Case]:
     """Constants that come from a variable."""
     out = []
     for n, (family, expr, value) in enumerate((
@@ -598,20 +600,24 @@ PREPARED = [  # family, WHERE with $1, arguments
 
 def generate(seed: int, n: int) -> list[tuple[str, str, str, list[Case]]]:
     """The sections: (catalog, name, session time zone, cases)."""
-    r = random.Random(seed)
-    cases = directed(r) + variables(r)
+    # one generator for each part, so that a new case in one part does not change the others (FLOORS counts them)
+    part = lambda name: random.Random(f"{seed} {name}")
+    cases = directed() + variables()
     # one plain filter after the other through all families, then trees
     plain = max(0, n * 55 // 100)
     weights = [w for _, w in FAMILIES.values()]
     for family, weight in zip(FAMILIES, weights):
+        r = part(family)
         cases += [Case(family, leaf(r, family)) for _ in range(max(2, plain * weight // sum(weights)))]
+    r = part("tree")
     cases += [Case("tree", tree(r, 3)) for _ in range(max(0, n - n * 55 // 100))]
-    r.shuffle(cases)
+    part("order").shuffle(cases)
     zones = ["Europe/Berlin", "UTC", "America/New_York", "Asia/Kolkata", "Pacific/Chatham", "Europe/London"]
     sections = [("j", "main", zone, cases[k::len(zones)]) for k, zone in enumerate(zones)]
     # a user in New York whose Jira speaks German and who may not see HR; and a catalog of one project
     for catalog, name, zone, count in (("de", "German user in New York", "Europe/Berlin", n // 8),
                                        ("dev", "PROJECTS ['DEV']", "UTC", n // 16)):
+        r = part(catalog)
         some_cases = [Case("other_" + catalog, leaf(r, r.choice(["names", "time", "date", "project", "category", "key_id",
                                                                     "labels", "option", "user_id"])))
                       for _ in range(count)]
@@ -820,6 +826,12 @@ def run(seed: int, n: int, build: Path) -> int:
     if errors:
         print("ERRORS:\n" + errors[:6000])
         failed = True
+    if (seed, n) == (SEED, CASES):
+        sent = {f: int(s) for f, s in re.findall(r"^(\w+)\|\d+\|(\d+)\|", report, re.M)}
+        for family, floor in FLOORS.items():
+            if sent.get(family, 0) < floor:
+                print(f"FAIL: {sent.get(family, 0)} filters of {family} sent a term, FLOORS says {floor}")
+                failed = True
     ran = re.search(r"^all\|(\d+)", report, re.M)
     if not ran or int(ran[1]) != total:
         print(f"FAIL: {ran[1] if ran else 0} of {total} cases ran")
