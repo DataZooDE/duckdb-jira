@@ -208,3 +208,17 @@ def test_pages_of_the_bulk_changelog_count_changes(site, few):
     assert [[(i, len(times)) for i, times in page] for page in pages] == [[(first, 2)], [(first, 1), (second, 1)], [(second, 1)]]
     times = [t for page in pages for i, ts in page if i == first for t in ts]
     assert times == sorted(times, reverse=True)
+
+
+@pytest.mark.assumption("J-54")
+def test_an_issue_without_any_of_the_fields_has_no_object_for_them(site, run, few):
+    """It is not broken: its row has NULL. An empty value of a field that the issue does have comes as null."""
+    def brought(*fields: str) -> list:
+        r = site.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": [few[-1]], "fields": list(fields)})
+        found = site.page(f"id = {few[-1]}", fields=list(fields))
+        assert (r.status_code, found.status_code) == (200, 200)
+        return [i.get("fields", "none") for i in r.json()["issues"] + found.json()["issues"]]
+
+    stable(site, lambda: brought("resolution") == [{"resolution": None}] * 2)
+    assert brought("customfield_99999999") == ["none"] * 2
+    assert brought("customfield_99999999", "resolution") == [{"resolution": None}] * 2

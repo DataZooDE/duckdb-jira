@@ -56,7 +56,7 @@ def register(app: Flask, site) -> None:
         if site.control.comments_inside is None:
             g.render.inside["comment"] = 100  # observed: an issue by itself brings more comments than one in a list
         out = g.render.issue(row, wanted_fields([request.args.get("fields", "*all")]))
-        if "comment" in out["fields"] and site.control.comments_inside is None:  # alone, it names how many it brought
+        if "comment" in out.get("fields", {}) and site.control.comments_inside is None:  # alone, it names how many it brought
             out["fields"]["comment"]["maxResults"] = len(out["fields"]["comment"]["comments"])
         return jsonify(out)
 

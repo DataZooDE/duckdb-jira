@@ -157,8 +157,7 @@ public:
 		scan->site->CheckAnswer(request, answer);
 		const auto bytes = answer.body.size();
 		std::string error;
-		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, !scan->fields.empty(), page,
-		                     error)) {
+		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, page, error)) {
 			throw IOException(error);
 		}
 		scan->Weigh(page.issues.size() + page.outside, bytes);
