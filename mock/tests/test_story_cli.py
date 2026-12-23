@@ -63,6 +63,8 @@ def test_what_it_does_not_know_is_an_error(text, complaint):
     ("query", [], "1\n", "", False),
     ("query", ["<REGEX>:a.*c"], "abc\n", "", True),
     ("query", ["<REGEX>:a.*c"], "abcd\n", "", False),
+    ("query", ["physical_plan\t<REGEX>:.*id IN \\([0-9]+.*"], "╭─ Scan ─╮\n│ JQL: id │\n│ IN (12) │\n╰────────╯\n", "", True),
+    ("query", ["physical_plan\t<REGEX>:.*id IN \\([0-9]+.*"], "╭─ Scan ─╮\n│ JQL: none │\n╰────────╯\n", "", False),
     ("error", ["needs a site"], "", "Binder Error: ATTACH needs a site or", True),
     ("error", ["needs a site"], "", "Binder Error: other", False),
     ("error", ["needs a site"], "", "", False),

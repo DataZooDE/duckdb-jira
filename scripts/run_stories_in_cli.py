@@ -19,6 +19,7 @@ from pathlib import Path
 
 MARK = "=== record "  # printed after each record, to both streams
 REGEX = "<REGEX>:"
+PLAN = "physical_plan\t"  # the first column of EXPLAIN
 
 
 @dataclass
@@ -77,6 +78,9 @@ def matches(record: Record, out: str, err: str) -> bool:
         return bool(err.strip()) and (same(expected, err.strip()) if expected.startswith(REGEX) else expected in err)
     if err.strip():
         return False
+    if len(record.expected) == 1 and record.expected[0].startswith(PLAN + REGEX):
+        # the CLI draws a plan in boxes and breaks long lines in them, so spaces do not count
+        return re.fullmatch(record.expected[0][len(PLAN + REGEX):].replace(" ", ""), re.sub(r"[\s\u2500-\u257f]", "", out)) is not None
     rows = out.splitlines()
     return record.kind == "ok" or (len(rows) == len(record.expected) and all(map(same, record.expected, rows)))
 
