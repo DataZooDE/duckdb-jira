@@ -69,6 +69,16 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-32 | `ORDER BY` a time without a direction sorts newest first. | Tested (team) for `created`; other times assumed | `test_times_sort_newest…` |
 | J-33 | Seconds in a time are ignored; 30 February is accepted, a day 53 is not; `/jql/parse` refuses all of them. | Tested (team). Company: 30 February found nothing. That it means 2 March, and that other months do the same, is assumed | `test_some_wrong_times…` |
 | J-34 | The values in a search are newer than the state its filter uses, and an older state can come back. | Tested (team), recorded as `env.*`. For how long at most is unknown | `test_filters_lag…` |
+| J-35 | `issueErrors` of a bulkfetch names issues that Jira could not deliver now, as `{id, errorMessage}`. They are not gone. | **Not checked** (Atlassian's API document) | `test_issue_errors…` |
+| J-36 | A moved issue is found by its old key. Assumed besides: its changelog entries, the new `updated`, dropped versions and components (M-18). | **Not checked** (Atlassian's API document) | `test_a_moved_issue…` |
+| J-37 | A renamed field changes its name and its JQL name in `/field`; the id stays. | **Not checked** | `test_scan_faults.py` |
+| J-38 | `statusCategory` in JQL takes id, key and name; id 1 is "no category" (M-3). | **Not checked** | `test_filters.py` |
+| J-39 | `openSprints()` means sprints in state `active`; with `=` it is an error, whose text is invented (M-16). | **Not checked** | `test_filters.py` |
+| J-40 | Names are shown in the user's language; JQL knows only the original ones (M-21). | **Not checked** | `test_filters.py` |
+| J-41 | A team-managed board without sprints answers 400, like a kanban board (M-20). | **Not checked** | `test_lists.py` |
+| J-42 | `/users/search` without the right to browse users is a 403; the text is invented (M-17). | **Not checked** (Atlassian's API document) | `test_lists.py` |
+| J-43 | An issue brings all its comments and 20 worklogs (M-8). | **Not checked** (Atlassian's API document) for worklogs | `test_children.py` |
+| J-44 | The bulk changelog takes at most 10 field ids; the error text is invented. | **Not checked** (Atlassian's API document) | `test_children.py` |
 
 ## Not covered
 
