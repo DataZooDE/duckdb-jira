@@ -1,0 +1,155 @@
+# name: test/sql/mock/approximate_count.test
+# description: jira_approximate_count(catalog, jql): Jira's estimate, with the checks of jira_query
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+CREATE VIEW sent AS
+SELECT r->>'$.path' AS path, coalesce(r->>'$.body.jql', r->>'$.body.queries[0]') AS jql
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r)
+WHERE r->>'$.path' NOT LIKE '/__mock/%';
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query TI
+SELECT typeof(count), count FROM jira_approximate_count('j', 'project = SUP ORDER BY created');
+----
+BIGINT	40
+
+# the order does not count
+query TT
+FROM sent;
+----
+/rest/api/3/jql/parse	project = SUP ORDER BY created
+/rest/api/3/search/approximate-count	project = SUP
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+FROM jira_approximate_count('dev', 'project = SUP OR project = HR');
+----
+0
+
+query T
+SELECT jql FROM sent WHERE path = '/rest/api/3/search/approximate-count';
+----
+(project = SUP OR project = HR) AND project IN (10000)
+
+query I
+FROM jira_approximate_count('dev', '');
+----
+39
+
+query I
+FROM jira_approximate_count('j', 'ORDER BY created');
+----
+81
+
+query I
+SELECT count = (SELECT count(*) FROM j.issues WHERE status.category <> 'done') FROM jira_approximate_count('j', 'statusCategory != Done');
+----
+true
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+FROM jira_approximate_count('j', 'prority = High');
+----
+jira_approximate_count: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would find nothing, without an error
+
+statement error
+FROM jira_approximate_count('dev', 'a = 1) OR (b = 2');
+----
+jira_approximate_count: Jira cannot read this JQL:
+
+statement error
+FROM jira_approximate_count('dev', 'summary ~ a\b');
+----
+jira_approximate_count: this JQL cannot be used: unexpected '\' at character 12
+
+query I
+SELECT count(*) FROM sent WHERE path <> '/rest/api/3/jql/parse';
+----
+0
+
+# EXPLAIN asks nothing
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+EXPLAIN FROM jira_approximate_count('j', 'project = SUP');
+
+query I
+SELECT count(*) FROM sent;
+----
+0
+
+statement error
+FROM jira_approximate_count('j', NULL);
+----
+jira_approximate_count: the catalog and the JQL must not be NULL
+
+# an answer without a number is no count
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/approximate-count", "set": {"count": null}}]');
+
+statement error
+FROM jira_approximate_count('j', 'project = SUP');
+----
+Jira answered POST /rest/api/3/search/approximate-count without a count
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/approximate-count", "set": {"count": -1}}]');
+
+statement error
+FROM jira_approximate_count('j', 'project = SUP');
+----
+Jira answered POST /rest/api/3/search/approximate-count without a count
+
+statement ok
+PREPARE how_many AS SELECT count FROM jira_approximate_count('j', $1);
+
+query I
+EXECUTE how_many('project = DEV');
+----
+39
+
+query I
+EXECUTE how_many('project = SUP');
+----
+40
+
+# a token that stops working is no count of 0
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/approximate-count", "revoke": true}]');
+
+statement error
+FROM jira_approximate_count('j', 'project = SUP');
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
