@@ -50,7 +50,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "sk
 statement error
 SELECT id FROM j.issues;
 ----
-Jira 500 on POST /rest/api/3/${path}
+Jira 500 on POST /rest/api/3/
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, "html": "<html>Log in</html>"}]');

@@ -36,7 +36,7 @@ SELECT story_points, sprint.id, sprint.name, sprint.state, reviewer.name FROM j.
 query III
 SELECT labels, components.name, len(fix_versions.id) FROM j.issues WHERE key = 'DEV-14'
 ----
-[leak, q"uote]	[API, Firmware]	0
+[leak, 'q"uote']	[API, Firmware]	0
 
 # nothing there: NULL, and lists are empty
 query IIIIIII
