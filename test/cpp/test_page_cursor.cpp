@@ -32,14 +32,19 @@ TEST_CASE("an empty page in the middle does not end the search", "[paging]") {
 	CHECK(c.Advance(Page("", true, "1", "2")) == State::DONE);
 }
 
-TEST_CASE("a missing isLast is decided by the token", "[paging]") {
+TEST_CASE("only isLast = true ends a search", "[paging]") {
 	TokenPageCursor c;
 	auto page = Page("t1", false, "1", "2");
-	page.has_is_last = false;
+	page.has_is_last = false; // a token says enough
 	CHECK(c.Advance(page) == State::MORE);
 	page = Page("", false, "3", "4");
 	page.has_is_last = false;
-	CHECK(c.Advance(page) == State::DONE);
+	CHECK(c.Advance(page) == State::FAILED);
+	CHECK(c.Error() ==
+	      "Jira's search ended early: page 2 has no nextPageToken and does not say that it is the last one "
+	      "(isLast is missing); the result would be incomplete");
+	TokenPageCursor empty; // an answer that says nothing at all is not an empty result
+	CHECK(empty.Advance(TokenPage()) == State::FAILED);
 }
 
 TEST_CASE("a token on a page that calls itself the last is followed", "[paging]") {

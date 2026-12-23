@@ -658,6 +658,8 @@ struct ProjectScope { // PROJECTS of an ATTACH; empty: all projects
 struct ListedPage {
 	TokenPage page;
 	std::vector<std::string> ids;
+	JsonDoc doc {nullptr, duckdb_yyjson::yyjson_doc_free};
+	std::vector<duckdb_yyjson::yyjson_val *> issues; // for Listed and way B; NOT bound by PROJECTS: the reader checks that
 };
 bool ReadListedPage(const std::string &body, ListedPage &out, std::string &error); // "warnings" are an error
 
@@ -683,7 +685,7 @@ public:
 	BlockPlan(std::vector<std::string> ids, size_t size);
 	std::vector<std::string> Next();                 // empty: done
 	bool Halve();                                    // false: a single issue is left
-	bool Again(const std::vector<std::string> &ids); // false: they failed alone already
+	bool Again(const std::vector<std::string> &ids); // false: asked for three times already (first, in a tenth, alone)
 };
 
 // jira_site_api.hpp (pure, 1C): the only place that knows paths. Reads are marked Repeat::SAFE.
@@ -853,6 +855,14 @@ TableFunction ListScan(shared_ptr<const ListTable> table);
 ```
 
 ### Slice 1
+
+What 1A found, for the others:
+- **1E:** for keys, `ReadFetchedPage` drops an issue that comes twice only within one answer. The scan needs one `IdSet` over all its answers: `OLD-1` and `NEW-7` can be in different blocks.
+- **1E:** `TokenPageCursor` compares a page only with the one before. The listing fails if a page that is not empty brings no new id: pages that alternate would never end.
+- **2D:** the rows of a search page are not checked against `PROJECTS`; way B does that itself.
+- **2E:** issues that are asked for again come last. A block is put into the listed order after its last request, not after each.
+- **1B:** numbers beyond 64 bits or a double are raw values of yyjson (`yyjson_is_raw`).
+- `ProjectScope` throws if it has keys but no ids: 1D fills in both, or none.
 
 | Package | Files owned | Tests first |
 |---|---|---|

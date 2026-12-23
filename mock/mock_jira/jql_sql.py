@@ -110,6 +110,8 @@ class Compiler:
     def equality(self, f: Field, node: Clause) -> str:
         negative = node.operator in ("!=", "not in")
         parts = []
+        known = len(self.problems)
+        found_issue = False
         for value in node.values:
             if value.empty or (f.id == "resolution" and value.text.lower() == "unresolved"):
                 parts.append(self.empty(f))
@@ -117,7 +119,9 @@ class Compiler:
             if value.function and value.text == "openSprints" and node.operator in ("=", "!="):
                 self.nothing(f"Operator '{node.operator}' does not support the function 'openSprints()'.")
                 continue
-            for stored in self.resolve(f, node, value):
+            stored_values = self.resolve(f, node, value)
+            found_issue = found_issue or (f.kind == "issue" and bool(stored_values))
+            for stored in stored_values:
                 if f.kind == "category":
                     parts.append(f"status IN (SELECT id FROM status WHERE category = {self.bind(stored)})")
                 elif f.kind == "labels":
@@ -126,6 +130,8 @@ class Compiler:
                     parts.append(f'coalesce(list_contains("{f.id}", {self.bind(stored)}), false)')
                 else:
                     parts.append(f'coalesce("{self.column(f)}" = {self.bind(stored)}, false)')
+        if found_issue and node.operator in ("in", "not in"):
+            del self.problems[known:]  # observed: in a list with a known issue, an unknown one is no error
         found = "(" + (" or ".join(parts) or "false") + ")"
         return f"(NOT {self.empty(f)} and NOT {found})" if negative else found
 
