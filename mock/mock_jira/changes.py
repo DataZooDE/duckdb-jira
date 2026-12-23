@@ -5,6 +5,8 @@ a fault. One change or a list of them, each a verb with its argument:
 {"rename_field": "customfield_10038", "name": "Coolant"}
 {"add_status": "Fertig", "category": "indeterminate", "issues": ["SUP-2"]}      (the issues are moved into it)
 {"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
+{"add_comment": "DEV-1", "count": 30}       {"add_worklog": "DEV-1"}       (count: 1 if not given)
+{"add_projects": 120} or {"add_projects": ["AAA"]}                          {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
 """
@@ -20,10 +22,12 @@ from .auth import ADMIN, User
 from .errors import ApiError
 from .fields import BY_ID
 from .render import CATEGORIES, Renderer
+from .seed import adf
 from .store import now
 from .write_fields import FieldWriter, change_item
 
-VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board")
+VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
+         "add_users")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
@@ -90,6 +94,25 @@ def add_board(store, wanted: dict[str, Any]) -> None:
             store.insert("board_sprint", board_id=board, sprint_id=sprint)
 
 
+def add_child(store, what: str, issue_id: int, count: int) -> None:
+    """Comments, or worklogs of a quarter of an hour each."""
+    at = now()
+    for n in range(count):
+        values = {"body": adf(f"Added {n + 1}")} if what == "comment" else {"comment": None, "started": at, "seconds": 900}
+        store.insert(what, issue_id=issue_id, author=ADMIN.account_id, created=at, updated=at, **values)
+
+
+def add_projects(store, wanted: int | list[str]) -> None:
+    for key in [f"P{n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted:
+        store.insert("project", key=key, name=f"Project {key}", lead=ADMIN.account_id)
+
+
+def add_users(store, count: int) -> None:
+    for n in range(1, count + 1):
+        store.insert("person", account_id=f"712020:b{n:07}", display_name=f"User {n:03}", email=None, active=True,
+                     time_zone="UTC")
+
+
 def check(changes: Any) -> list[dict[str, Any]]:
     changes = changes if isinstance(changes, list) else [changes]
     for wanted in changes:
@@ -122,5 +145,13 @@ def apply(store, changes: Any) -> None:
             add_status(store, wanted, [issue(key) for key in wanted.get("issues", [])], render)
         elif "add_board" in wanted:
             add_board(store, wanted)
+        elif "add_comment" in wanted:
+            add_child(store, "comment", issue(wanted["add_comment"])["id"], wanted.get("count", 1))
+        elif "add_worklog" in wanted:
+            add_child(store, "worklog", issue(wanted["add_worklog"])["id"], wanted.get("count", 1))
+        elif "add_projects" in wanted:
+            add_projects(store, wanted["add_projects"])
+        elif "add_users" in wanted:
+            add_users(store, wanted["add_users"])
         else:
             store.rename_field(wanted["rename_field"], wanted["name"])

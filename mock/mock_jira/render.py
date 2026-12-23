@@ -25,10 +25,12 @@ TRANSLATIONS = {"en_US": {}, "de_DE": {
 class Renderer:
     """Looks each referenced record up once, so that a page of issues needs few queries."""
 
-    def __init__(self, store, time_zone: str, base: str, locale: str = "en_US") -> None:
+    def __init__(self, store, time_zone: str, base: str, locale: str = "en_US",
+                 inside: tuple[int | None, int] = (None, 20)) -> None:
         self.store, self.zone, self.base = store, ZoneInfo(time_zone), base.rstrip("/") + "/rest/api/3"
         self.known: dict[tuple[str, Any], Any] = {}
         self.translations = TRANSLATIONS[locale]
+        self.inside = dict(zip(("comment", "worklog"), inside))  # how many come inside an issue
 
     def lookup(self, table: str, id_: Any, column: str = "id") -> dict[str, Any] | None:
         if id_ is None:
@@ -140,9 +142,9 @@ class Renderer:
                 "self": f"{self.base}/issue/{row['id']}", "key": row["key"], "fields": fields}
 
     def children(self, what: str, issue_id: int) -> dict[str, Any]:
-        """The first page inside an issue: 20 worklogs, all comments."""
+        """The first page inside an issue."""
         rows = self.store.rows(f"SELECT * FROM {what} WHERE issue_id = ? ORDER BY id", [issue_id])
-        limit = 20 if what == "worklog" else len(rows)
+        limit = len(rows) if self.inside[what] is None else self.inside[what]
         return {what + "s": [getattr(self, what)(r) for r in rows[:limit]], "maxResults": limit, "total": len(rows), "startAt": 0}
 
     def comment(self, row: dict[str, Any]) -> dict[str, Any]:

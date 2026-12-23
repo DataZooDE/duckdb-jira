@@ -51,7 +51,8 @@ def create_app() -> Flask:
             changes.apply(site.store, g.fault.spec["do"])
         if g.fault and (instead := g.fault.instead()) is not None:
             return instead
-        g.render = Renderer(site.store, g.user.time_zone, request.host_url, site.control.locale)
+        g.render = Renderer(site.store, g.user.time_zone, request.host_url, site.control.locale,
+                            (site.control.comments_inside, site.control.worklogs_inside))
         unknown = sorted(set(request.args) - PARAMETERS)
         if g.strict and unknown:
             return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")

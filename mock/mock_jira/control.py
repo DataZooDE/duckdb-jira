@@ -19,6 +19,9 @@ from .render import TRANSLATIONS
 @dataclass
 class Control:
     locale: str = "en_US"  # of every user
+    browse_users: bool = True  # the global right "Browse users and groups"
+    comments_inside: int | None = None  # how many an issue brings: all
+    worklogs_inside: int = 20  # by the OpenAPI document
     max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
     log: list[dict[str, Any]] = field(default_factory=list)
     faults: Faults = field(default_factory=Faults)
@@ -53,6 +56,10 @@ def register(app: Flask, site) -> None:
                 if value not in TRANSLATIONS:
                     return error(400, f"the mock speaks {' and '.join(TRANSLATIONS)}, not '{value}'")
                 site.control.locale = value
+            elif name == "browse_users":
+                site.control.browse_users = bool(value)
+            elif name in ("comments_inside", "worklogs_inside"):
+                setattr(site.control, name, int(value))
             elif name == "max_page":
                 site.control.max_page = int(value)
             else:

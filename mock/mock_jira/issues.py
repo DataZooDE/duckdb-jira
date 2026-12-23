@@ -216,6 +216,8 @@ def register(app: Flask, site) -> None:
         ids = [str(i) for i in sent.get("issueIdsOrKeys", [])]
         if not 0 < len(ids) <= 1000:
             raise ApiError(400, "The number of issue ids or keys must be between 1 and 1000.")
+        if len(sent.get("fieldIds") or []) > 10:
+            raise ApiError(400, "Mock: at most 10 field ids can be given.")
         found = [r["id"] for r in store.issues(g.user, ids)]
         rows = store.rows("SELECT * FROM changelog WHERE issue_id IN (SELECT unnest(?::BIGINT[])) ORDER BY issue_id, created DESC, id DESC",
                           [found])

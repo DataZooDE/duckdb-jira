@@ -87,6 +87,8 @@ def register(app: Flask, site) -> None:
     @app.get(f"{API}/users/search")
     def users() -> Response:
         g.needs_login()
+        if not site.control.browse_users:
+            raise ApiError(403, "Mock: you may not browse users and groups.")
         people = [g.render.person(p["account_id"]) for p in store.rows("SELECT account_id FROM person ORDER BY account_id")]
         return jsonify(page(people)["values"])
 
@@ -108,8 +110,10 @@ def register(app: Flask, site) -> None:
         board = store.one("SELECT * FROM board WHERE id = ?", [board_id])
         if board is None or board["project_id"] not in [p["id"] for p in projects()]:
             raise ApiError(404, "Requested board cannot be viewed because it either does not exist or you do not have permission to view it.")
-        if board["type"] != "scrum":
+        rows = store.rows("SELECT id FROM sprint WHERE board_id = $1 OR id IN (SELECT sprint_id FROM board_sprint WHERE board_id = $1) "
+                          "ORDER BY id", [board_id])
+        # a team-managed board (simple) has sprints only if they are switched on: M-20
+        if board["type"] == "kanban" or (board["type"] == "simple" and not rows):
             raise ApiError(400, "The board does not support sprints")
-        rows = store.rows("SELECT id FROM sprint WHERE board_id = ? ORDER BY id", [board_id])
         values = [{("originBoardId" if k == "boardId" else k): v for k, v in g.render.sprint(r["id"]).items()} for r in rows]
         return jsonify(page(values))

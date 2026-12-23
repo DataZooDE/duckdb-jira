@@ -1,0 +1,68 @@
+"""More boards, projects and people than the seed has: what the list tables page through."""
+
+import pytest
+
+from conftest import API
+
+AGILE = "/rest/agile/1.0"
+
+
+def change(mock, *changes):
+    mock.post("/change", json=list(changes)).raise_for_status()
+
+
+def sprints_of(client, board):
+    r = client.get(f"{AGILE}/board/{board}/sprint")
+    return r.status_code, r.json().get("values", r.json().get("errorMessages"))
+
+
+@pytest.mark.assumption("J-41")  # a team-managed board with and without sprints: not measured (M-20)
+def test_a_team_managed_board_with_and_without_sprints(client, mock):
+    change(mock, {"add_board": "DEV", "type": "simple", "sprints": ["Cycle 1"], "shows": [1]}, {"add_board": "SUP", "type": "simple"})
+    boards = client.get(f"{AGILE}/board").json()["values"]
+    assert [b["type"] for b in boards] == ["scrum", "kanban", "simple", "simple"]
+    with_sprints, without = [b["id"] for b in boards][2:]
+    status, values = sprints_of(client, with_sprints)
+    # the sprint of the other board is shown too, and says where it comes from
+    assert status == 200 and [(s["id"], s["originBoardId"]) for s in values] == [(1, 1), (4, with_sprints)]
+    assert sprints_of(client, without) == (400, ["The board does not support sprints"])
+    assert [s["id"] for s in sprints_of(client, 1)[1]] == [1, 2, 3]
+
+
+def pages(client, path, **params):
+    start = 0
+    while True:
+        r = client.get(path, params={**params, "startAt": start})
+        assert r.status_code == 200, r.text
+        values = r.json() if isinstance(r.json(), list) else r.json()["values"]
+        if not values:
+            return
+        yield values
+        start += len(values)
+
+
+def test_more_projects_and_users_than_one_page(client, mock):
+    change(mock, {"add_projects": 120}, {"add_users": 120})
+    found = list(pages(client, f"{API}/project/search"))
+    keys = [p["key"] for page in found for p in page]
+    assert (len(found), len(keys), len(set(keys))) == (3, 123, 123)
+    found = list(pages(client, f"{API}/users/search"))
+    ids = [u["accountId"] for page in found for u in page]
+    assert (len(found), len(ids), len(set(ids))) == (3, 126, 126)
+    r = client.post(f"{API}/jql/parse", json={"queries": ["project = P120"]}).json()
+    assert "errors" not in r["queries"][0]
+
+
+def test_a_project_that_appears_between_two_pages_shifts_the_rest(client, mock):
+    """A row can then be on two pages."""
+    mock.post("/faults", json=[{"path": f"{API}/project/search", "skip": 1, "do": {"add_projects": ["AAA"]}}])
+    first, second = list(pages(client, f"{API}/project/search", maxResults=2))[:2]
+    assert [p["key"] for p in first + second] == ["DEV", "HR", "HR", "SUP"]
+
+
+@pytest.mark.assumption("J-42")  # 403 by the OpenAPI document, its text invented; not measured (M-17)
+def test_users_without_the_right_to_browse_them(client, mock):
+    mock.post("/config", json={"browse_users": False}).raise_for_status()
+    r = client.get(f"{API}/users/search")
+    assert (r.status_code, r.json()["errorMessages"]) == (403, ["Mock: you may not browse users and groups."])
+    assert client.get(f"{API}/myself").status_code == 200
