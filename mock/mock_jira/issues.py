@@ -211,8 +211,13 @@ def register(app: Flask, site) -> None:
         if not 0 < len(ids) <= limit:
             raise BareError(400, f"You are requesting to load too many issues. You may only load a maximum of {limit:,} issues by ID "
                                  "or key at a time.")
-        issues = [g.render.issue(r, wanted_fields(names)) for r in store.issues(g.user, ids)]
-        return jsonify({"expand": "names,schema", "issues": issues, "issueErrors": []})
+        rows = store.issues(g.user, ids)
+        failing = {str(i).upper() for i in g.fault.spec.get("issue_errors", [])} if g.fault else set()
+        failed = [r for r in rows if failing & {str(r["id"]), r["key"]}]
+        issues = [g.render.issue(r, wanted_fields(names)) for r in rows if r not in failed]
+        message = g.fault.spec.get("message", "Mock: the issue could not be loaded.") if failed else ""
+        errors = [{"id": str(r["id"]), "errorMessage": message} for r in failed]
+        return jsonify({"expand": "names,schema", "issues": issues, "issueErrors": errors})
 
     def history(row: dict[str, Any], created: Any, items: list[dict[str, Any]]) -> dict[str, Any]:
         return {"id": str(row["id"]), "author": g.render.person(row["author"]), "created": created, "items": items}

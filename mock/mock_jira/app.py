@@ -43,7 +43,7 @@ def create_app() -> Flask:
             return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
         g.entry = site.control.record(g.user.name)
         g.needs_login = needs_login
-        g.fault = site.control.faults.take(request.method, request.path)
+        g.fault = site.control.faults.take(request.method, request.path, asked_issues())
         if g.fault and (instead := g.fault.instead()) is not None:
             return instead
         g.render = Renderer(site.store, g.user.time_zone, request.host_url)
@@ -51,6 +51,15 @@ def create_app() -> Flask:
         if g.strict and unknown:
             return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")
         return None
+
+    def asked_issues() -> set[str]:
+        """The issues that a bulkfetch asks for, by what was written and by id and key."""
+        if not request.path.endswith("/issue/bulkfetch"):
+            return set()
+        sent = request.get_json(silent=True)
+        written = [str(i) for i in sent.get("issueIdsOrKeys", [])] if isinstance(sent, dict) else []
+        rows = site.store.issues(g.user, written)
+        return {w.upper() for w in written} | {str(r["id"]) for r in rows} | {r["key"] for r in rows}
 
     def needs_login() -> None:
         if not g.user.name:
