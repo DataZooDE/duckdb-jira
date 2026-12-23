@@ -33,8 +33,9 @@ SEED, CASES = 20261223, 260
 SCAN_EVERY = 12
 
 # How many filters of each family must send a term, for SEED and CASES. Raise them when more of §4 is built: run this file
-# with --run and no other argument, and copy the column "sent". Families that are not listed need none.
-FLOORS: dict[str, int] = {"category": 15, "key_id": 16, "time": 18, "date": 6, "not_null": 5, "join": 5, "and_or": 2,
+# with --run and no other argument, and copy the column "sent". Families that are not listed need none. A floor must hold on
+# both DuckDB lines, and they do not hand every filter to the scan in the same form.
+FLOORS: dict[str, int] = {"category": 15, "key_id": 15, "time": 18, "date": 6, "not_null": 5, "join": 5, "and_or": 2,
                           "tree": 20, "other_de": 13, "other_dev": 10, "negated": 1}
 
 # ------------------------------------------------------------------ the data: the mock's seed, and these changes to it
@@ -537,6 +538,9 @@ def directed() -> list[Case]:
                     "NOT ('leak' IN labels)", "NOT ('API' IN components.name)", "status.category NOT IN ('undefined')",
                     # Jira reads a name in any case, so what it excludes is more than what DuckDB excludes
                     "customer_tier.name <> 'gold'", "severity_10035.name NOT IN ('s1', 's3')"],
+        # never sent: Jira compares the numbers in the keys, DuckDB the texts
+        "range": ["key > 'DEV-2'", "key < 'SUP-10'", "key BETWEEN 'DEV-3' AND 'SUP-2'", "id >= '10040'", "id <= '10040'",
+                  "id BETWEEN '10037' AND '10059'"],
     }
     cases = [Case(family, where) for family, wheres in rows.items() for where in wheres]
     # labels and custom fields by the name of the field, which SELECT * does not show
@@ -576,8 +580,8 @@ def variables() -> list[Case]:
     out = []
     for n, (family, expr, value) in enumerate((
             ("names", "status.name = getvariable('v0')", "'Done'"),
-            ("key_id", "key = ANY(getvariable('v1'))", "['DEV-2', 'SUP-3']"),
-            ("key_id", "id IN getvariable('v2')", "['10002', '10003']"),
+            ("list_variable", "key = ANY(getvariable('v1'))", "['DEV-2', 'SUP-3']"),
+            ("list_variable", "id IN getvariable('v2')", "['10002', '10003']"),
             ("time", "created > getvariable('v3')", "TIMESTAMPTZ '2026-01-20 00:00:00+00'"),
             ("labels", "getvariable('v4') IN labels", "'Regression'"),
             ("number", "story_points >= getvariable('v5')", "2.5"))):
