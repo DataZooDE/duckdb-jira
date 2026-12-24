@@ -79,6 +79,8 @@ query I
 SHOW TABLES FROM j;
 ----
 issues
+projects
+users
 
 #= end
 #= only slice 3
