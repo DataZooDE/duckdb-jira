@@ -6,7 +6,7 @@
 #include "datazoo_banner_duckdb.hpp"
 
 #ifndef EMSCRIPTEN
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 #endif
 
 #include "duckdb.hpp"
@@ -32,6 +32,8 @@ static void JiraVersionScalar(DataChunk &, ExpressionState &, Vector &result) {
 //! Pseudonymous usage telemetry, as in the sibling DataZoo extensions: the events at load below, nothing later.
 //! DATAZOO_DISABLE_TELEMETRY, set before DuckDB starts, prevents them; the setting comes too late for them.
 static void StartTelemetry(ExtensionLoader &loader) {
+	// Before any event: none is sent while enable_external_access is false.
+	FollowExternalAccess(loader.GetDatabaseInstance());
 	auto &telemetry = PostHogTelemetry::Instance();
 	telemetry.SetAPIKey("phc_t3wwRLtpyEmLHYaZCSszG0MqVr74J6wnCrj9D41zk2t");
 	telemetry.SetDuckDBVersion(DuckDB::LibraryVersion()); // before the events: they carry it

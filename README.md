@@ -267,7 +267,8 @@ tag of the `duckdb` submodule.
 
 When it loads, the extension sends a usage event: its version, the DuckDB version, the operating system and processor
 architecture, and whether it runs in CI or a container, under an id that is a hash of the machine's id. No Jira data, SQL
-or login is in it. Set `DATAZOO_DISABLE_TELEMETRY=1` before you start DuckDB to prevent it.
+or login is in it. Set `DATAZOO_DISABLE_TELEMETRY=1` before you start DuckDB to prevent it. A database opened with
+`enable_external_access = false` does not send it either.
 
 ## License
 
