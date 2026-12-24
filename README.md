@@ -789,6 +789,10 @@ scripts/run_readme_tests.sh    # this page
 scripts/test_on_1.5.6.sh       # the same suites with DuckDB 1.5.6
 ```
 
+`make test` also needs [uv](https://docs.astral.sh/uv/), Python 3 and curl, and runs on Linux on x86-64: it downloads a
+stock DuckDB CLI. Clone with the whole history of the submodules, as above: the build takes the DuckDB version from the
+tag of the `duckdb` submodule.
+
 More: [architecture](docs/architecture.md), [design](docs/design/duckdb-layer.md), [decisions](docs/decisions.md),
 [what is assumed about Jira](docs/assumptions.md).
 

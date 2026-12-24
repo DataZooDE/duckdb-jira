@@ -310,3 +310,18 @@ The search answer can also carry `warnings`, among them that the result was cut 
   before it had shown that it could delete them, and they had to be removed by an administrator.
 - A state counts as visible only after it held for 5 seconds, because searches can step back (J-34).
 - Observations hold only booleans, numbers and formats, never content.
+
+## Release (package 4D)
+
+- **Publishing is for tags `v*` only.** The sibling ServiceNow publishes every push to `main` under the old version number,
+  so a published version changes under its users. Here a push to `main` neither publishes nor runs the distribution
+  pipeline.
+- **One literal names the version** (`JIRA_VERSION`): `jira_version()`, the footer of the built file
+  (`extension_config.cmake` reads it) and the telemetry. A git description in the footer named a commit hash before the
+  first tag, and `v…` after it.
+- **The AWS role is a repository variable**, not written in the workflow: the repository is public. The binaries are not
+  signed, so no secret reaches any job.
+- **The deploy matrix is written out** (the four platforms of the smoke test) instead of being made from
+  extension-ci-tools' matrix: what is published is what was loaded.
+- **GitHub's own runners**, which cost a public repository nothing.
+- **No wasm** (datazoo-http has no Emscripten build) and **no MinGW** (vcpkg's OpenSSL port is fragile there).

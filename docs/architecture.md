@@ -48,6 +48,9 @@ A query on `j.issues` goes from top to bottom:
 | `mock/tests`, `mock/contract` | the mock itself; the assumptions about Jira, on the mock and on a real site | `make mock_test`, `make mock_contract`, `make cloud_contract` |
 
 `make test` runs all but the sanitizers and what needs a real site. `scripts/test_on_1.5.6.sh` runs the same on DuckDB 1.5.6.
+CI (`.github/workflows/Checks.yml`) runs it on Linux for both lines, split so that nothing runs twice: what needs no build
+in one job, `make test_duckdb` in one per line. `MainDistributionPipeline.yml` builds and loads the shipped files on four
+platforms and publishes them for tags only ([release](release.md)).
 
 **The mock** (`mock/mock_jira`): `app` (login, strict parameters, request log), `metadata`, `search` (with `jql_parse`, `jql_sql`,
 `textsearch`), `issues` (with `write_fields`), `faults` and `control` (`/__mock/*`), `store` and `seed` (DuckDB), `render` (rows to Jira's
