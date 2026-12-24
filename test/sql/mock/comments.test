@@ -351,7 +351,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/c
 statement error
 SELECT id FROM j.comments;
 ----
-Jira's comments of issue DEV-7 ended early: 0 of 22 came; the result would be incomplete
+Jira's comments of issue DEV-7 ended early: 0 of 22 came; the result would be incomplete. The others may be comments that this login may not see
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "set": {"total": null}}]');

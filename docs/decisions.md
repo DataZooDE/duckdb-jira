@@ -271,6 +271,23 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **With `PROJECTS`, a board that is located in another project, or in none, is not shown.** A sprint made there and shown by a board inside is.
 - **Only the refusal "The board does not support sprints" is skipped.** Any other text is an error, so that no rows are missing without one.
 
+## Comments and worklogs (package 4A)
+
+- **With `PROJECTS`, issues whose own list was read are looked up once more** (`bulkfetch` of the field `project`, one per block) before their rows are
+  shown: the list names no project, and the issue can have moved out since it was read. The rows of an issue that is gone or outside are dropped.
+- **The same look decides what a 404 of an own list means.** The issue is gone: no rows, no error. It is still there: the 404 is the error of
+  the query, as its comments would be missing.
+- **An own list is read from its start, not from where the issue's part ends:** an issue brings the newest 20 comments, the list has the oldest first, and
+  in between can change. **Its pages overlap by one row.** If another row stands there, one before it was deleted, and one that was not read can have moved to a page
+  that was. Then the list is begun again, at most 4 times, then it is an error. Up to 100 comments cost one request, 200 cost three.
+- **An issue without the field `comment` or `worklog`, or with null, is asked for its own list.** Nothing says that it has none. **Not checked:** what a
+  site with time tracking switched off answers; it could cost a request per issue or be an error.
+- **Fewer rows than `total` is an error**, not a shorter result. If `total` counts comments that the user may not see (J-52, open until there is
+  a second test user), the table cannot be read for such an issue, and the text names this as the possible reason. If a page
+  leaves them out in its middle, the overlap can look like a deletion, and the other text comes.
+- **`contains(<list>, column)` is read as `IN`:** DuckDB 1.5 plans `issue_id IN getvariable('ids')` so, and every issue would be read. `NOT contains` is
+  `NOT IN` only if the list has a value; a NULL in it equals nothing. With an empty list of ids or keys no issue is read.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

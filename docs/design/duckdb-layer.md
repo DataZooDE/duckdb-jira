@@ -516,6 +516,15 @@ Also with fixed texts: `status` in an INSERT (`INSERT issues.status: a new issue
 UPDATE it after COMMIT`), an unknown secret, the used-up quota, a lost answer, a wrong ATTACH option, a search with `warnings`, issues that Jira could not deliver, an id with another name (§8). DuckDB's own
 cast errors come before the extension is asked; the README explains them (§4).
 
+Of `comments`, and with their name of `worklogs`, if some could be missing:
+
+- deleted from while they are read, four times: `The comments of issue DEV-7 changed each time while they were read, so some could be missing. Run the
+  statement again`
+- fewer than Jira counts: `Jira's comments of issue DEV-7 ended early: 20 of 22 came; the result would be incomplete. The others may be comments that this
+  login may not see`
+- an answer that cannot be right: `Jira's comments of issue 10007 came without a list or its total, so some could be missing`, `... came with one that has no
+  usable id`, `... came with 10042 twice, so another could be missing`
+
 ## 13. Measurements still needed
 
 On the test project, through `guard.py`. "First" is the slice that must not start without the answer. M-13, M-14, M-15 and M-21 need something from the user

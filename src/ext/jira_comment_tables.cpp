@@ -233,7 +233,8 @@ public:
 		if (page.ids.size() < 2) { // nothing new, or no place for the one that the next page begins with
 			throw IOException("Jira's " + table->name + " of issue " + issue->key +
 			                  " ended early: " + std::to_string(end) + " of " + std::to_string(page.total) +
-			                  " came; the result would be incomplete");
+			                  " came; the result would be incomplete. The others may be " + table->name +
+			                  " that this login may not see");
 		}
 		start = end - 1;
 		last = page.ids.back();
