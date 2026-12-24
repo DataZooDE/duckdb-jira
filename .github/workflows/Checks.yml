@@ -22,8 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # the unit tests need datazoo-http's sources and DuckDB's yyjson, not a DuckDB build
-      - run: git submodule update -q --init --depth 1 datazoo-http duckdb
+      # the Makefile includes one of the ci-tools; the unit tests need the sources of datazoo-http and yyjson, no build
+      - run: git submodule update -q --init --depth 1 extension-ci-tools datazoo-http duckdb
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build catch2
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: make check_scripts
