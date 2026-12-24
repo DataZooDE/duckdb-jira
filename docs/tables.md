@@ -24,6 +24,7 @@ The catalog has one schema, `main`.
 |---|---|
 | `projects` | `id`, `key`, `name`, `type`, `style`, `lead`, `archived` |
 | `users` | `id`, `name`, `email`, `active`, `type`, `time_zone` |
+| `statuses` | `id`, `name`, `category`, `description`, `project_id`, `project_key` |
 | `versions` | `id`, `project_key`, `name`, `description`, `released`, `archived`, `start_date`, `release_date` |
 | `components` | `id`, `project_key`, `name`, `description`, `lead` |
 | `boards` | `id`, `name`, `type`, `project_key` |
@@ -41,6 +42,17 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
 - `sprints.board_id` is the board a sprint was made on. A sprint that several boards show is one row. Boards without
   sprints (kanban) have none.
 - With `PROJECTS`, `boards` shows the boards that are located in these projects.
+- `statuses` has one row for each status. `project_id` and `project_key` name the team-managed project of a status; both
+  are NULL for a status that company-managed projects share. A `project_id` without a `project_key` is a project that the
+  list of projects does not show you.
+- **Join statuses by `id`, not by name.** Each team-managed project has its own "To Do" with its own id. `GROUP BY name`
+  adds them up, which is often wanted; `GROUP BY id` does not.
+- `statuses.category` is Jira's key, as `status.category` of an issue: `new`, `indeterminate`, `done` or `undefined`.
+  The words on Jira's screen are refused.
+- With `PROJECTS`, `statuses` shows the statuses of these projects and all shared ones. Jira does not say there which
+  projects use a shared status, so some can belong to workflows outside. A status of a team-managed project outside is
+  not there, though the history of an issue that was moved in can name it.
+- `statuses` is one request; reading `project_key` also reads the list of projects.
 - `visibility` says who may read a comment; NULL means everybody who sees the issue.
 
 ## The columns of `issues`

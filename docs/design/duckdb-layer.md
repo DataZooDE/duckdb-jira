@@ -11,7 +11,7 @@ measurement in [§13](#13-measurements-still-needed) that a decision waits for. 
 
 ## 1. In short
 
-- One catalog with ten fixed tables. `issues` has a column per field; custom fields are named by their label.
+- One catalog with eleven fixed tables. `issues` has a column per field; custom fields are named by their label.
 - A scan lists ids with a search and then reads the issues with `issue/bulkfetch` in parallel. Every filter is checked again by DuckDB.
 - Jira answers many mistakes with an empty result. So a wrong login, an unknown project in ATTACH, and an unknown field or value in JQL
   are looked for actively and are errors. An incomplete answer is an error too, never a shorter result.
@@ -87,6 +87,7 @@ before `DEV-2` and `max(id)` can be wrong: the README says `ORDER BY created` or
 | `issues` | §3 | insert, update, delete | 1 |
 | `projects` | `id, key, name, type, style, lead user, archived BOOLEAN` | – | 3 |
 | `users` | `id, name, email, active BOOLEAN, type, time_zone` | – | 3 |
+| `statuses` | `id, name, category, description, project_id, project_key` ([design](statuses-and-links.md)) | – | after 4 |
 | `versions` | `id, project_key, name, description, released BOOLEAN, archived BOOLEAN, start_date DATE, release_date DATE` | – | 3 |
 | `components` | `id, project_key, name, description, lead user` | – | 3 |
 | `boards` | `id, name, type, project_key` | – | 3 |
@@ -311,6 +312,7 @@ No endpoint lists the comments of a site, so a child scan first lists issues as 
 | `sprints` | boards, then one or more pages per board, in parallel; `board_id =` asks one board. `board_id` is the board a sprint was made on; a sprint shown on several boards is one row. Boards without sprints (kanban) are skipped, not an error |
 | `versions`, `components` | per project, in parallel; `project_key =`, `IN` ask only these |
 | `projects`, `users` | pages by `startAt` until an empty page (M-17), repeated ids dropped. `users` needs the right to browse users and is not bound by `PROJECTS` |
+| `statuses` | one request, `/status`; for `project_key` also the list of projects, archived ones included, read first |
 
 ## 7. Limits of what the user sees
 

@@ -61,6 +61,16 @@ SELECT key FROM j.issues WHERE status.category <> 'Done';
 Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'
 ```
 
+The same for the column of the table `statuses`:
+
+```sql
+SELECT name FROM j.statuses WHERE category <> 'Done';
+```
+
+```text
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category <> 'done'
+```
+
 A NULL test on a list, which is never NULL:
 
 ```sql

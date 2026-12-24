@@ -44,6 +44,24 @@ ORDER BY created, id::BIGINT;
 
 ```
 
+The category of the status that a change led to comes from `statuses`, joined by the id. That is also right for a status
+that no issue has today:
+
+```sql
+SELECT c.from_text, c.to_text, s.category
+FROM j.changelog c LEFT JOIN j.statuses s ON s.id = c.to_id
+WHERE c.issue_key = 'DEV-1' AND c.field_id = 'status';
+```
+
+```text
+┌───────────┬─────────────┬───────────────┐
+│ from_text │   to_text   │   category    │
+├───────────┼─────────────┼───────────────┤
+│ To Do     │ In Progress │ indeterminate │
+└───────────┴─────────────┴───────────────┘
+
+```
+
 ### Time in status
 
 The history alone is not enough. Creating an issue is no change, so the first status is not in it, and the status that an

@@ -271,6 +271,17 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **With `PROJECTS`, a board that is located in another project, or in none, is not shown.** A sprint made there and shown by a board inside is.
 - **Only the refusal "The board does not support sprints" is skipped.** Any other text is an error, so that no rows are missing without one.
 
+## Statuses ([design](design/statuses-and-links.md), slice A)
+
+- **`/status`, not `/statuses/search`:** the latter needs the right to administer. Whether `/status` holds the statuses of
+  team-managed projects is J-64, **not yet checked**; the table is not to be released before.
+- **Two project columns.** NULL means "shared", so a project whose key is unknown must not look like it: `project_id` is
+  set and `project_key` is NULL. The list of projects is read, before the statuses, only if `project_key` is read.
+- **One row per status**, not per project and status: the join with `issues` would multiply.
+- **`category` is flat text**, and the words of Jira's screen are an error, as for `issues`, sent or not.
+- **With `PROJECTS`: theirs and all shared ones.** Leaving out unused shared ones would break the join with `issues`, and
+  `/status` does not say who uses them.
+
 ## Comments and worklogs (package 4A)
 
 - **With `PROJECTS`, issues whose own list was read are looked up once more** (`bulkfetch` of the field `project`, one per block) before their rows are

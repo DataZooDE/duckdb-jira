@@ -8,7 +8,7 @@
 </p>
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
-boards, sprints, comments, worklogs and the history of changes are tables. You filter, join and aggregate them with
+boards, sprints, statuses, comments, worklogs and the history of changes are tables. You filter, join and aggregate them with
 DuckDB, and filters are sent to Jira where that cannot lose rows.
 
 ## Quick start

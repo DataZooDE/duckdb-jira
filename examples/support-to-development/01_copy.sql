@@ -31,11 +31,9 @@ FROM j.changelog
 WHERE project_key IN (getvariable('support_project'), getvariable('dev_project'))
   AND field IN ('status', 'Link');
 
--- The category of every status, also of those that no issue has today. There is no table for statuses,
--- so this asks Jira's API directly.
+-- The category of every status, also of those that no issue has today.
 CREATE OR REPLACE TABLE statuses AS
-SELECT s->>'id' AS id, s->>'name' AS name, s->>'$.statusCategory.key' AS category
-FROM (SELECT unnest(body::JSON::JSON[]) AS s FROM jira_request('j', 'GET', '/rest/api/3/status'));
+SELECT id, name, category FROM j.statuses;
 
 CREATE OR REPLACE TABLE versions AS
 SELECT name, released, start_date, release_date FROM j.versions
