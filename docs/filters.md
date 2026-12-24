@@ -73,10 +73,14 @@ Some queries read every issue although Jira could answer them with less. Write t
 | `SELECT key FROM j.issues WHERE assignee.name = 'Jürgen Weiß'` | `SELECT key FROM j.issues WHERE assignee.id = '712020:a0000003'` |
 | `SELECT key FROM j.issues WHERE 'active' IN sprint.state` | `SELECT key FROM jira_query('j', 'sprint in openSprints()')` |
 | `SELECT c.id FROM j.comments c JOIN j.issues i ON c.issue_id = i.id WHERE i.priority.name = 'High'` | `SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE priority.name = 'High'); SELECT id FROM j.comments WHERE issue_id IN getvariable('ids')` |
+| `SELECT id FROM j.links WHERE linked_issue_key = 'DEV-6'` | `SELECT id FROM j.links WHERE issue_key = 'DEV-6'` |
 | `SELECT id FROM j.changelog WHERE field = 'status'` | `SELECT id FROM j.changelog WHERE field_id = 'status'` |
 | `SELECT id FROM j.changelog WHERE created >= TIMESTAMPTZ '2026-01-10'` | `SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE updated >= TIMESTAMPTZ '2026-01-10'); SELECT id FROM j.changelog WHERE issue_id IN getvariable('ids') AND created >= TIMESTAMPTZ '2026-01-10'` |
 
 The account ids are in `users`.
+
+A filter on the other end of a link reads every issue. The same links, seen from `DEV-6`, come with `issue_key = 'DEV-6'`,
+with `linked_issue_key` naming what was in `issue_key`; that works only if you see `DEV-6` and `PROJECTS` has it.
 
 ## Your own JQL
 

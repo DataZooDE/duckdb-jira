@@ -283,6 +283,20 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **With `PROJECTS`: theirs and all shared ones.** Leaving out unused shared ones would break the join with `issues`, and
   `/status` does not say who uses them.
 
+## Links ([design](design/statuses-and-links.md), slice B)
+
+- **One row per link and end** (decided by the user). A row per end means that a filter on `issue_key` asks for exactly the
+  issue that the row comes from. With one row per link, `source_key = 'HR-1'` would read HR-1, and lose a link that is
+  visible from its other end, without an error.
+- **Nothing about the other end is sent**, for the same reason.
+- **Blocks of 100 issues** until J-66 is measured.
+- **Without the field `issuelinks` on the site it is an error**, also when no issue can match: an empty table would read
+  as "nothing is linked". The list of fields is the one that `issues` uses, read again after `jira_metadata_ttl`.
+- **An issue that comes without the field has no rows**; `issues.issue_links` is NULL there.
+- **The other end's summary, status and type are no columns:** with `PROJECTS` they would be content from outside.
+- **Not released before J-67 is checked:** nothing would say that Jira cut a list of links short.
+- **A block reader of its own**, not shared with comments: it has no own lists, no second look and no refused list.
+
 ## Comments and worklogs (package 4A)
 
 - **With `PROJECTS`, issues whose own list was read are looked up once more** (`bulkfetch` of the field `project`, one per block) before their rows are

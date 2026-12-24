@@ -95,6 +95,7 @@ before `DEV-2` and `max(id)` can be wrong: the README says `ORDER BY created` or
 | `comments` | `id, issue_id, issue_key, project_key, author user, update_author user, body, created TIMESTAMPTZ, updated TIMESTAMPTZ, visibility STRUCT(type VARCHAR, value VARCHAR)` | insert | 4 |
 | `worklogs` | `id, issue_id, issue_key, project_key, author user, update_author user, comment, started TIMESTAMPTZ, time_spent_seconds BIGINT, created TIMESTAMPTZ, updated TIMESTAMPTZ` | insert | 4 |
 | `changelog` | `id, issue_id, issue_key, project_key, author user, created TIMESTAMPTZ, field_id, field, from_id, from_text, to_id, to_text` (one row per changed field) | – | 4 |
+| `links` | `id, issue_id, issue_key, project_key, type STRUCT(id, name), direction, relation, linked_issue_id, linked_issue_key` (one row per link and end; [design](statuses-and-links.md)) | – | after 4 |
 
 Everything else is `jira_request`. CREATE, ALTER and DROP are refused with ServiceNow's advice to use a local table.
 
@@ -292,6 +293,7 @@ No endpoint lists the comments of a site, so a child scan first lists issues as 
 | Table | Per block | Then |
 |---|---|---|
 | `comments`, `worklogs` | `bulkfetch` of 100 issues with the fields `project` and `comment` or `worklog` | `/issue/<id>/comment` or `/worklog` only where `total` is more than came. Measured (M-8): an issue brings its **newest 20 comments** and its **oldest 20 worklogs**; the pages of `/comment` hold 100, of `/worklog` 5000 |
+| `links` | `bulkfetch` of 100 issues with the fields `project` and `issuelinks` ([design](statuses-and-links.md)) | – |
 | `changelog` | `changelog/bulkfetch` of 1000 issues, page tokens; `field_id` with `=`, `IN` up to 10 is sent as `fieldIds` | – |
 
 - Filters on `issue_id`, `issue_key` and `project_key` choose the issues. The bulk changelog names only the issue's id, so its key and project come from the
@@ -707,5 +709,5 @@ What the mock offers and lacks:
 
 ## 16. Not built
 
-Attachments as bytes, versions, sprints and boards as writable tables, issue links as a table (they are a JSON column), changing or deleting comments and worklogs, moving issues, Jira
+Attachments as bytes, versions, sprints and boards as writable tables, writing issue links, changing or deleting comments and worklogs, moving issues, Jira
 Service Management. `jira_request` reaches most of them.

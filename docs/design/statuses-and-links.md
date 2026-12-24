@@ -1,6 +1,6 @@
 # Design: the tables `statuses` and `links`
 
-Status: designed 2026-12-24. Slice A (`statuses`) is built and mock-verified, J-64 is measured on a team-managed project (hidden and company-managed ones are open); `links` is not built. Facts marked J-x are in [assumptions.md](../assumptions.md); J-64 to J-71 are new and
+Status: designed 2026-12-24. Slice A (`statuses`) is built and mock-verified, J-64 is measured on a team-managed project (hidden and company-managed ones are open); `links` (slice B) is built and mock-verified, J-65 to J-67, J-69 and J-71 are open. Facts marked J-x are in [assumptions.md](../assumptions.md); J-64 to J-71 are new and
 listed in [§8](#8-assumptions-and-live-checks). *(doc)* is from Atlassian's public documents, read on 2026-12-24, and not measured.
 No Jira site was contacted for this design. It follows [duckdb-layer.md](duckdb-layer.md) and says only what is new.
 

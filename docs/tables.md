@@ -32,6 +32,7 @@ The catalog has one schema, `main`.
 | `comments` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `body`, `created`, `updated`, `visibility` |
 | `worklogs` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `comment`, `started`, `time_spent_seconds`, `created`, `updated` |
 | `changelog` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `created`, `field_id`, `field`, `from_id`, `from_text`, `to_id`, `to_text` |
+| `links` | `id`, `issue_id`, `issue_key`, `project_key`, `type`, `direction`, `relation`, `linked_issue_id`, `linked_issue_key` |
 
 A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the account id. E-mail addresses are in
 `users`, if a profile shows them.
@@ -56,6 +57,69 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
   not there, though the history of an issue that was moved in can name it.
 - `statuses` is one request; reading `project_key` also reads the list of projects.
 - `visibility` says who may read a comment; NULL means everybody who sees the issue.
+
+## Links
+
+`links` has one row for each link **and end**: a link between two issues that you can see is there twice, once from each
+side. A row reads from left to right, as `DEV-4` `blocks` `DEV-6` and `DEV-6` `is blocked by` `DEV-4`.
+
+- `type` is `STRUCT(id, name)`, such as `Blocks`. `direction` is `outward` or `inward`, `relation` the wording of the
+  type for that direction. The key is (`id`, `direction`).
+- `linked_issue_id` and `linked_issue_key` name the other end. Join it to `issues` for its summary and status.
+- With `PROJECTS`, the issue that shows the link is one of these projects; the other end can be outside. A join to
+  `issues` then finds nothing for it: use a `LEFT JOIN` to keep the row.
+- A link to an issue that you cannot see is, as far as is known, not there at all, and nothing says so (not yet checked on a
+  real site). If Jira names a link without naming the other end, `direction`, `relation`, `linked_issue_id` and
+  `linked_issue_key` are NULL.
+- `count(*)` counts most links twice. `count(DISTINCT id)` counts each once.
+- Jira does not say how many links an issue has, so a list that Jira cut short could not be told from a whole one (not
+  yet checked on a real site).
+- Sub-tasks and parents are not links: they are in `issues.parent`. Web links are not in the table.
+- The two ends are read at different times: a link made or removed meanwhile can be there from one end only.
+
+The open issues that wait for an open one:
+
+```sql
+SELECT i.key, b.key AS blocker, b.status.name AS blocker_status
+FROM j.issues i
+JOIN j.links l ON l.issue_id = i.id
+JOIN j.issues b ON b.id = l.linked_issue_id
+WHERE l.type.name = 'Blocks' AND l.direction = 'inward'
+  AND i.status.category <> 'done' AND b.status.category <> 'done'
+ORDER BY ALL;
+```
+
+```text
+┌───────┬─────────┬────────────────┐
+│  key  │ blocker │ blocker_status │
+├───────┼─────────┼────────────────┤
+│ SUP-1 │ DEV-14  │ To Do          │
+└───────┴─────────┴────────────────┘
+```
+
+One row per link, whichever end you see:
+
+```sql
+SELECT DISTINCT type.name AS type,
+       CASE direction WHEN 'outward' THEN issue_key ELSE linked_issue_key END AS source,
+       CASE direction WHEN 'outward' THEN linked_issue_key ELSE issue_key END AS target
+FROM j.links
+WHERE direction IS NOT NULL
+ORDER BY ALL;
+```
+
+```text
+┌────────┬────────┬────────┐
+│  type  │ source │ target │
+├────────┼────────┼────────┤
+│ Blocks │ DEV-14 │ SUP-1  │
+│ Blocks │ DEV-4  │ DEV-6  │
+│ Blocks │ DEV-7  │ SUP-2  │
+└────────┴────────┴────────┘
+```
+
+Do not take `WHERE direction = 'outward'` for this: it loses the links whose source you cannot see or that is outside
+`PROJECTS`.
 
 ## The columns of `issues`
 

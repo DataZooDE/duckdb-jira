@@ -118,7 +118,7 @@ With `enable_external_access = false` no request is sent to Jira; see the last e
   old or new state, or not at all if it came to match the filter only then.
 - `count(*)` without a filter counts the ids of Jira's search. An issue deleted or moved just now can still be counted,
   mostly for seconds, rarely for minutes.
-- Comments and worklogs cost requests for each 100 issues; a site with 100,000 issues needs at least 1000 of them.
+- Comments, worklogs and links cost requests for each 100 issues; a site with 100,000 issues needs at least 1000 of them.
 - The history of changes costs requests for each 1000 issues, and one more if you read `issue_key` or `project_key`.
 - `SELECT *` costs more than naming columns. With rich text the requests are smaller, and with `attachment`, or more than
   100 fields, Jira gives 100 issues per request instead of 1000.

@@ -70,17 +70,23 @@ Set these first, in `settings.sql`:
 └───────┴────────────────────────┴──────────┴─────────┴──────────┴─────────┘
 ```
 
-Jira puts a link on both of its issues, each time naming only the other end: `outwardIssue` on the source ("blocks"),
-`inwardIssue` on the target ("is blocked by"). Here 55 links appear as 110 entries. The step turns them into one row
-per link that always reads source, type, target:
+Jira puts a link on both of its issues, and `j.links` has a row for each: `outward` on the source ("blocks"), `inward` on
+the target ("is blocked by"). Here 55 links appear as 110 rows. The step turns them into one row per link that always
+reads source, type, target:
 
 ```sql
+CREATE OR REPLACE TABLE link_ends AS
+SELECT id, type.name AS type, direction, issue_key, linked_issue_key
+FROM j.links
+WHERE project_key IN (getvariable('support_project'), getvariable('dev_project'));
+
+-- One row per link id, turned so that it always reads: source <type> target.
 CREATE OR REPLACE TABLE links AS
-WITH ends AS (SELECT key, unnest(issue_links::JSON[]) AS l FROM issues)
-SELECT DISTINCT l->>'id' AS link_id, l->>'$.type.name' AS type,
-       coalesce(l->>'$.inwardIssue.key', key) AS source,
-       coalesce(l->>'$.outwardIssue.key', key) AS target
-FROM ends;
+SELECT DISTINCT id AS link_id, type,
+       CASE direction WHEN 'outward' THEN issue_key ELSE linked_issue_key END AS source,
+       CASE direction WHEN 'outward' THEN linked_issue_key ELSE issue_key END AS target
+FROM link_ends
+WHERE direction IS NOT NULL;
 ```
 
 ## 02: which complaints wait for which bug
@@ -320,9 +326,9 @@ Do not commit those files.
 ## Limits
 
 - The example as a whole was run against the mock only. What it relies on was measured on a real Jira Cloud site: the shape
-  of `issue_links`, and how the history records a new link (assumptions J-53 and J-63). Where the history has no entry for
+  of an issue's links, and how the history records a new link (assumptions J-53 and J-63). Where the history has no entry for
   a link, the time to link is empty.
-- A link does not say when it was added, and `issue_links` is raw JSON: hence the history and `01_copy.sql`.
+- A link does not say when it was added: hence the history.
 - Links to issues outside the two projects are not used.
 - A complaint that duplicates a duplicate is not followed further.
 - A release's date in Jira is the planned or recorded date; if the release went out on another day, step 05 is off by
