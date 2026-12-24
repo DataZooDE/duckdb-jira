@@ -23,8 +23,10 @@ several fields. `field_id` is stable (`status`, `resolution`, `customfield_10016
 `from_text` and `to_text` are the texts, `from_id` and `to_id` the ids.
 
 Choose the issues with `issue_id`, `issue_key` or `project_key`, and the fields with `field_id` (`=` or `IN`, at most 10
-values). Filters on `created` are not sent: a link writes into the history of both issues and may move the `updated` of
-only one.
+values). Filters on `created` are not sent to Jira; DuckDB applies them.
+
+A new link between two issues is in the history of both, as `field = 'Link'` with the other issue's key in `to_id`. Jira gives
+these rows no `field_id`, so choose them with `field`.
 
 ```sql
 SELECT field_id, from_text, to_text, created

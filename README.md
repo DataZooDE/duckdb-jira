@@ -224,6 +224,9 @@ LIMIT 5;
 └────────┴─────────────────────────────────────────────────┴──────────┴─────────────┘
 ```
 
+A longer example, with invented data and a dashboard: [which complaint waits for which bug](examples/support-to-development/README.md),
+from a support project to development and back.
+
 ## Guides
 
 | Guide | What is in it |

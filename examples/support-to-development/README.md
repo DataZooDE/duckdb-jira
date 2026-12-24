@@ -319,10 +319,9 @@ Do not commit those files.
 
 ## Limits
 
-- The example was run against the mock only, not against a real site. Two things it relies on are not yet confirmed
-  there: the shape of `issue_links` (assumption J-53), and how the history records an added link (`field = 'Link'`,
-  the other issue's key in `to_id`; the query also takes the key at the end of `to_text`). Where the history has no
-  such entry, the time to link is empty.
+- The example as a whole was run against the mock only. What it relies on was measured on a real Jira Cloud site: the shape
+  of `issue_links`, and how the history records a new link (assumptions J-53 and J-63). Where the history has no entry for
+  a link, the time to link is empty.
 - A link does not say when it was added, and `issue_links` is raw JSON: hence the history and `01_copy.sql`.
 - Links to issues outside the two projects are not used.
 - A complaint that duplicates a duplicate is not followed further.
