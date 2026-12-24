@@ -20,7 +20,7 @@ PEOPLE = [  # account id, name, email (None: hidden by the profile), active, tim
 ]
 APP = ("712020:a0000007", "Build Robot", None, True, "UTC")  # an app is a user too (M-17)
 DEV, SUP, HR = 10000, 10001, 10002
-OLD = 10003  # archived, without issues
+OLD = 9000  # archived, without issues; a low id leaves the next ones to the projects a test adds
 TASK, BUG, STORY, EPIC, SUBTASK = 10001, 10002, 10003, 10004, 10005
 TODO, PROGRESS, DONE = 10010, 10011, 10012
 

@@ -44,7 +44,7 @@ SELECT id, key, name, type, style, lead, archived FROM j.projects ORDER BY key;
 ----
 10000	DEV	Pump Controller	software	classic	{'id': '712020:a0000001', 'name': Mara Lindqvist}	false
 10002	HR	Personal	software	classic	{'id': '712020:a0000001', 'name': Mara Lindqvist}	false
-10003	OLD	Altanlagen	software	classic	{'id': '712020:a0000003', 'name': Jürgen Weiß}	true
+9000	OLD	Altanlagen	software	classic	{'id': '712020:a0000003', 'name': Jürgen Weiß}	true
 10001	SUP	Kundendienst & Support	software	classic	{'id': '712020:a0000001', 'name': Mara Lindqvist}	false
 
 query IIIIII
