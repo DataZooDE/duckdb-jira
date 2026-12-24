@@ -92,8 +92,9 @@ unique_ptr<GlobalTableFunctionState> DescribeInit(ClientContext &context, TableF
 	const auto fixed = FixedTable(bind.table);
 	if (fixed) {
 		for (idx_t i = 0; i < fixed->columns.size(); i++) {
-			state->rows.push_back({Value(fixed->columns[i]), none, none, none, Value(fixed->types[i].ToString()),
-			                       Value::BOOLEAN(false), Value(LogicalType::BOOLEAN)});
+			state->rows.push_back({Value(fixed->columns[i]), none, none, none,
+			                       Value(fixed->TypeOf(i, attached.options.rich_text).ToString()), Value::BOOLEAN(false),
+			                       Value(LogicalType::BOOLEAN)});
 		}
 		return std::move(state);
 	}

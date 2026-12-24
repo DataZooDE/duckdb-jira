@@ -194,7 +194,8 @@ public:
 			auto table = TableInfo(spec.name);
 			for (idx_t i = 0; i < spec.columns.size(); i++) {
 				table->columns.AddColumn(
-				    ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]), spec.types[i]));
+				    ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]),
+				                     spec.TypeOf(i, attached.options.rich_text)));
 			}
 			fixed[spec.name] = make_uniq<FixedSiteTable>(catalog, *this, *table, attached, spec);
 		}

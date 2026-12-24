@@ -750,6 +750,30 @@ SELECT DISTINCT body->>'$.type' FROM doc.comments;
 ----
 doc
 
+query TT
+SELECT DISTINCT typeof(c.body), typeof(w.comment) FROM doc.comments c, doc.worklogs w;
+----
+JSON	JSON
+
+# the catalog and jira_describe say so too; without the option both are texts
+query TTTT
+SELECT database_name, table_name, column_name, data_type FROM duckdb_columns()
+WHERE database_name IN ('j', 'doc') AND table_name IN ('comments', 'worklogs') AND column_name IN ('body', 'comment') ORDER BY ALL;
+----
+doc	comments	body	JSON
+doc	worklogs	comment	JSON
+j	comments	body	VARCHAR
+j	worklogs	comment	VARCHAR
+
+query TT
+SELECT column_name, duckdb_type FROM jira_describe('doc', 'comments') WHERE duckdb_type = 'JSON' UNION ALL
+SELECT column_name, duckdb_type FROM jira_describe('doc', 'worklogs') WHERE duckdb_type = 'JSON' UNION ALL
+SELECT column_name, duckdb_type FROM jira_describe('j', 'comments') WHERE column_name = 'body';
+----
+body	JSON
+comment	JSON
+body	VARCHAR
+
 # --- read-only
 
 statement error

@@ -2,6 +2,7 @@
 // functions of its own files.
 #pragma once
 
+#include <algorithm>
 #include <functional>
 
 #include "duckdb.hpp"
@@ -22,6 +23,12 @@ struct TableSpec {
 	vector<LogicalType> types;
 	std::function<unique_ptr<FunctionData>(ClientContext &, const Attached &)> bind;
 	std::function<TableFunction()> function;
+	vector<string> rich_text; //!< columns that are JSON documents with RICH_TEXT 'adf'
+
+	LogicalType TypeOf(idx_t column, RichText wanted) const {
+		const bool document = wanted == RichText::ADF && std::count(rich_text.begin(), rich_text.end(), columns[column]);
+		return document ? LogicalType::JSON() : types[column];
+	}
 };
 
 void AddProjectTables(vector<TableSpec> &out);  // 3A projects, users

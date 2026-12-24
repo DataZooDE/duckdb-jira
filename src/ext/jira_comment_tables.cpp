@@ -594,6 +594,9 @@ TableSpec SpecOf(const ChildTable &table) {
 	for (auto &column : table.columns) {
 		spec.columns.push_back(column.name);
 		spec.types.push_back(TypeOf(column));
+		if (column.kind == FieldKind::RICH_TEXT) {
+			spec.rich_text.push_back(column.name);
+		}
 	}
 	spec.bind = [&table](ClientContext &, const Attached &attached) -> unique_ptr<FunctionData> {
 		auto bind = make_uniq<ChildBind>();
