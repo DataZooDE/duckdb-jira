@@ -501,8 +501,8 @@ std::string FindMistake(const Pred &p, const std::string &column) {
 	if (wrong == p.values.end()) {
 		return "";
 	}
-	const auto name = column + ".category";
-	const auto mistake = "issues." + name + " is 'new', 'indeterminate' or 'done', not '" + *wrong + "'";
+	const auto mistake = column + " is 'new', 'indeterminate' or 'done', not '" + *wrong + "'";
+	const auto name = column.substr(column.find('.') + 1); // as one writes it: without the table
 	std::vector<std::string> meant;
 	for (auto &v : p.values) {
 		const auto category = CategoryMeant(v);
