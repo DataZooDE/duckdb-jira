@@ -155,7 +155,7 @@ SELECT sumary FROM j.issues;
 ----
 Candidate bindings: "summary"
 
-# compares a struct with a text: DuckDB's words, which the README explains
+# compares a struct with a text: DuckDB's words, which docs/tables.md explains
 statement error
 SELECT count(*) FROM j.issues WHERE status = 'Done';
 ----

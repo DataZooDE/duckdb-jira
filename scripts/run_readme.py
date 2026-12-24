@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the README's examples in a stock DuckDB CLI against the mock, and compare what it shows with what comes out.
+"""Run the examples of a page (the README, or a guide in docs/) in a stock DuckDB CLI against the mock, and compare what it shows with what comes out.
 
 A ```sql block is an example. It needs one of these, or the page fails:
   a ```text block right after it   its result, compared line by line (box mode); "Binder Error: ..." for an error
