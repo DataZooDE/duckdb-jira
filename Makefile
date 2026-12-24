@@ -33,7 +33,7 @@ endif
 TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test
-test: check_scripts unit_test test_release decode_test site_test mock_test mock_contract test_mock test_stories smoke_loadable
+test: check_scripts unit_test test_release decode_test site_test mock_test mock_contract test_mock test_stories test_readme smoke_loadable
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -113,6 +113,11 @@ test_stories: release
 	scripts/run_story_tests.sh
 cloud_stories: release
 	cd mock && uv run --locked python contract/proxy.py -- ../scripts/run_story_tests.sh --any-site
+
+# The README's examples in a stock CLI against the mock, with their shown results (and the runner's own tests).
+.PHONY: test_readme
+test_readme: release
+	scripts/run_readme_tests.sh
 
 # The shipped artifact in a stock DuckDB CLI of the same version.
 .PHONY: smoke_loadable

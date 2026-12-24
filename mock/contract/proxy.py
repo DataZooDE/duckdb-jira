@@ -141,6 +141,7 @@ class Proxy:
         self.max_issues, self._made = max_issues, 0  # creates sent, also failed or deleted ones: a loop must end
         self.complete = True  # False once the clean-up could not search for lost issues
         self.points_field: str | None = None
+        self.sprint_field: str | None = None
         self.guard: Guard
         self._login = "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()
         self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))
@@ -164,9 +165,10 @@ class Proxy:
         if found.status_code != 200 or found.json().get("key") != self.project:
             raise SystemExit(f"the test project cannot be read (HTTP {found.status_code})")
         fields = self._own("GET", f"{API}/field")
+        known = fields.json() if fields.status_code == 200 else []
         self.points_field = next((f["id"] for name in ("Story point estimate", "Story Points")
-                                  for f in (fields.json() if fields.status_code == 200 else [])
-                                  if f.get("name") == name and f.get("custom")), None)
+                                  for f in known if f.get("name") == name and f.get("custom")), None)
+        self.sprint_field = next((f["id"] for f in known if (f.get("schema") or {}).get("custom", "").endswith(":gh-sprint")), None)
         self.guard = Guard(self.project, self.run_label, strict=True, project_id=str(found.json()["id"]),
                            number_fields={self.points_field} if self.points_field else set())
         self.server = _Server(("127.0.0.1", self.port), _Handler)
@@ -291,7 +293,7 @@ class Proxy:
             return httpx.Response(r.status_code, headers=kept, content=bytes(data))
 
     def _own(self, method: str, path: str, params: dict[str, str] | None = None, body: Any = None) -> httpx.Response:
-        """A read or a delete of the proxy itself, with its login."""
+        """A read, a delete or a change of an issue of this run, by the proxy itself with its login."""
         return self._upstream(method, path, params or {}, body, self._login)
 
     # ---------------------------------------------------------------- where the issues are now
@@ -525,6 +527,25 @@ class Proxy:
             url = f"{API}/issue/{made[number]}/worklog"
             if self._call("POST", url, {"notifyUsers": "false"}, {"timeSpentSeconds": 3600})[0] != 201:
                 self._log("a worklog for the stories could not be added")
+
+        self._into_a_sprint([made[number] for number in (0, 1, 3)])
+
+    def _into_a_sprint(self, issues: list[str]) -> None:
+        """With the proxy's own requests: a client may not, as the guard does not know whose sprint a number is."""
+        boards = self._own("GET", f"{AGILE}/board", {"projectKeyOrId": self.project})
+        for board in boards.json().get("values", []) if boards.status_code == 200 else []:
+            if (board.get("location") or {}).get("projectKey") != self.project:
+                continue
+            sprints = self._own("GET", f"{AGILE}/board/{board['id']}/sprint")
+            sprint = next((s["id"] for s in (sprints.json().get("values", []) if sprints.status_code == 200 else [])
+                           if s.get("originBoardId") == board["id"] and s.get("state") != "closed"), None)
+            if sprint is not None and self.sprint_field:
+                for issue in issues:
+                    r = self._own("PUT", f"{API}/issue/{issue}", {"notifyUsers": "false"}, {"fields": {self.sprint_field: sprint}})
+                    if r.status_code != 204:
+                        self._log(f"a story issue could not be put into a sprint (HTTP {r.status_code})")
+                return
+        self._log("no sprint for the story issues")
 
     def _delete(self, issue: str) -> bool:
         """True if the issue is gone. Never one that was moved, or that has others' issues below it."""

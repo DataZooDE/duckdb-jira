@@ -8,6 +8,8 @@
 #= from slice 3
 require jira
 
+require-env JIRA_STORY_MOCK
+
 require-env JIRA_STORY_URL
 
 require-env JIRA_STORY_AGENT_EMAIL
