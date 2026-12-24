@@ -253,19 +253,26 @@ def register(app: Flask, site) -> None:
             raise ApiError(400, "Mock: at most 10 field ids can be given.")
         known_fields(sent.get("fieldIds") or [])
         found = [r["id"] for r in store.issues(g.user, ids)]
-        rows = store.rows("SELECT * FROM changelog WHERE issue_id IN (SELECT unnest(?::BIGINT[])) ORDER BY issue_id, created DESC, id DESC",
+        rows = store.rows("SELECT *, epoch_us(created) AS us FROM changelog WHERE issue_id IN (SELECT unnest(?::BIGINT[])) "
+                          "ORDER BY issue_id, created DESC, id DESC",
                           [found])
         wanted = set(sent.get("fieldIds") or [])
         rows = [r for r in rows if not wanted or wanted & {i["fieldId"] for i in json.loads(r["items"])}]
-        start = int(base64.b64decode(sent["nextPageToken"])) if sent.get("nextPageToken") else 0
+        def place(r: dict[str, Any]) -> list[int]:
+            return [r["issue_id"], -r["us"], -r["id"]]
+
+        # measured (J-62): a token goes on behind the last change that was brought, whatever happened to the others
+        if sent.get("nextPageToken"):
+            behind = json.loads(base64.b64decode(sent["nextPageToken"]))
+            rows = [r for r in rows if place(r) > behind]
         size = min(max(1, int(sent.get("maxResults", 1000))), 10000, site.control.max_list_page)
         by_issue: dict[str, list[dict[str, Any]]] = {}
-        for r in rows[start:start + size]:
+        for r in rows[:size]:
             items = [{k: v for k, v in i.items() if v is not None} for i in json.loads(r["items"])]
             millis = store.one("SELECT epoch_ms(?::TIMESTAMP) AS ms", [r["created"]])["ms"]
             by_issue.setdefault(str(r["issue_id"]), []).append(history(r, millis, items))
         # observed: the issues of a page come in no fixed order; here the highest id first
         out: dict[str, Any] = {"issueChangeLogs": [{"issueId": i, "changeHistories": h} for i, h in reversed(by_issue.items())]}
-        if start + size < len(rows):
-            out["nextPageToken"] = base64.b64encode(str(start + size).encode()).decode()
+        if size < len(rows):
+            out["nextPageToken"] = base64.b64encode(json.dumps(place(rows[size - 1])).encode()).decode()
         return jsonify(out)
