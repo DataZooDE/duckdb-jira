@@ -73,3 +73,10 @@ def test_what_it_does_not_know_is_an_error(text, complaint):
 ])
 def test_what_counts_as_right(kind, expected, out, err, fine):
     assert cli.matches(cli.Record(kind, 1, "", expected), out, err) == fine
+
+
+def test_test_dir_is_a_folder_of_the_session():
+    """As in DuckDB's runner: a story can write a file and read it back."""
+    record = cli.Record("query", 1, "SELECT '{TEST_DIR}/x.parquet';", [])
+    home = Path("/tmp/session")
+    assert cli.statement(record, home) == "SELECT '/tmp/session/x.parquet';"
