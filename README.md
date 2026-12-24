@@ -90,8 +90,8 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 
 **Tested**
 - DuckDB 2.0.1 and 1.5.6
-- Against a mock Jira; which assumptions about Jira were also seen on a real site is in
-  [docs/assumptions.md](docs/assumptions.md)
+- Every test runs against a mock Jira, four user stories also on a real Jira Cloud site; what the mock takes for granted
+  is in [docs/assumptions.md](docs/assumptions.md)
 - The SQL examples of this page and the guides run as tests
 
 ## Contents
@@ -178,7 +178,8 @@ ORDER BY sprint;
 
 ### Support issues closed per week
 
-`changelog` is the history of changes, one row for each changed field. Count the changes of a status to `Done`:
+`changelog` is the history of changes, one row for each changed field. Count the changes to the status `Done` (its name on
+this site; yours may have another):
 
 ```sql
 SELECT date_trunc('week', created)::DATE AS week, count(*) AS closed
