@@ -615,13 +615,10 @@ fetch 2 ["project","comment"]
 fetch 1 ["project","comment"]
 
 statement ok
-SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE key IN ('DEV-1', 'DEV-2', 'DEV-3'));
-
-statement ok
 SELECT jira_mock('DELETE', '/__mock/requests');
 
 query I
-SELECT count(*) FROM j.comments WHERE issue_id IN getvariable('ids');
+SELECT count(*) FROM j.comments WHERE issue_id IN ('10001', '10002', '10003');
 ----
 3
 
