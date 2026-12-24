@@ -1,0 +1,164 @@
+# Tables
+
+[DuckDB Jira](../README.md) / Tables
+
+The tables of an attached site, the columns of `issues`, and their types.
+
+The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
+the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
+
+<!-- runs -->
+```sql
+LOAD 'build/release/extension/jira/jira.duckdb_extension';
+CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
+ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
+```
+
+## The tables of the catalog
+
+The catalog has one schema, `main`.
+
+<!-- check: columns -->
+| Table | Columns |
+|---|---|
+| `projects` | `id`, `key`, `name`, `type`, `style`, `lead`, `archived` |
+| `users` | `id`, `name`, `email`, `active`, `type`, `time_zone` |
+| `versions` | `id`, `project_key`, `name`, `description`, `released`, `archived`, `start_date`, `release_date` |
+| `components` | `id`, `project_key`, `name`, `description`, `lead` |
+| `boards` | `id`, `name`, `type`, `project_key` |
+| `sprints` | `id`, `board_id`, `name`, `state`, `goal`, `start_date`, `end_date`, `complete_date` |
+| `comments` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `body`, `created`, `updated`, `visibility` |
+| `worklogs` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `comment`, `started`, `time_spent_seconds`, `created`, `updated` |
+| `changelog` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `created`, `field_id`, `field`, `from_id`, `from_text`, `to_id`, `to_text` |
+
+A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the account id. E-mail addresses are in
+`users`, if a profile shows them.
+
+- `users` needs the Jira permission to browse users.
+- In `changelog`, `field_id`, `field`, `from_id`, `from_text`, `to_id` and `to_text` are about one changed field.
+- `versions` and `components` of archived projects are not listed. `projects.archived` says which projects these are.
+- `sprints.board_id` is the board a sprint was made on. A sprint that several boards show is one row. Boards without
+  sprints (kanban) have none.
+- With `PROJECTS`, `boards` shows the boards that are located in these projects.
+- `visibility` says who may read a comment; NULL means everybody who sees the issue.
+
+## The columns of `issues`
+
+`issues` has a column for each field of your site: `id`, `key`, the system fields, then the custom fields by field
+number. These are the usual ones:
+
+<!-- check: issue columns -->
+| Columns | Type |
+|---|---|
+| `id`, `key`, `summary` | `VARCHAR` |
+| `issue_type` | `STRUCT(id VARCHAR, "name" VARCHAR, "level" INTEGER)` |
+| `status` | `STRUCT(id VARCHAR, "name" VARCHAR, category VARCHAR)` |
+| `priority`, `resolution` | `STRUCT(id VARCHAR, "name" VARCHAR)` |
+| `project` | `STRUCT(id VARCHAR, "key" VARCHAR, "name" VARCHAR)` |
+| `parent` | `STRUCT(id VARCHAR, "key" VARCHAR)` |
+| `assignee`, `reporter`, `creator` | `STRUCT(id VARCHAR, "name" VARCHAR)` |
+| `created`, `updated`, `resolved` | `TIMESTAMP WITH TIME ZONE` |
+| `due_date` | `DATE` |
+| `labels` | `VARCHAR[]` |
+| `components`, `fix_versions`, `affects_versions` | `STRUCT(id VARCHAR[], "name" VARCHAR[])` |
+| `description`, `environment` | `VARCHAR` |
+| `sprint` | `STRUCT(id VARCHAR[], "name" VARCHAR[], state VARCHAR[])` |
+
+- `issue_type.level` is 1 for an epic, 0 for a standard issue, -1 for a sub-task.
+- `sprint` holds every sprint the issue was in.
+- Custom fields: a number is `DOUBLE`, a date `DATE`, a time `TIMESTAMPTZ`, a select list `STRUCT(id, name)`, a
+  multi-select `STRUCT(id[], name[])`, a type the extension does not know `JSON`.
+- A single value that is empty is NULL. A list is never NULL but empty.
+- Two fields with the same label both get their number: `severity_10035`, `severity_10036`.
+- A custom field also answers to `customfield_10016`. A query that uses this name survives a new label. `SELECT *` does
+  not show these names, and they are not found through a view or subquery that selects `*`.
+- Times are shown in the `TimeZone` of your DuckDB session. The results here use UTC.
+
+`jira_describe` lists every column with its Jira field:
+
+```sql
+SELECT column_name, label, field_id, custom, filterable
+FROM jira_describe('j', 'issues')
+WHERE column_name IN ('due_date', 'story_points', 'severity_10035', 'summary')
+ORDER BY column_name;
+```
+
+```text
+┌────────────────┬──────────────┬───────────────────┬────────┬────────────┐
+│  column_name   │    label     │     field_id      │ custom │ filterable │
+├────────────────┼──────────────┼───────────────────┼────────┼────────────┤
+│ due_date       │ Due date     │ duedate           │ false  │ true       │
+│ severity_10035 │ Severity     │ customfield_10035 │ true   │ true       │
+│ story_points   │ Story Points │ customfield_10016 │ true   │ true       │
+│ summary        │ Summary      │ summary           │ false  │ false      │
+└────────────────┴──────────────┴───────────────────┴────────┴────────────┘
+```
+
+`filterable` says whether a `WHERE` on the column can be sent to Jira at all.
+
+## Lists and structs
+
+Some conditions that look natural are errors:
+
+<!-- check: says -->
+| You wrote | DuckDB says | Write |
+|---|---|---|
+| `priority = 'High'` | `Type VARCHAR with value 'High' can't be cast to the destination type STRUCT` | `priority.name = 'High'` |
+| `labels = 'leak'` | `Type VARCHAR with value 'leak' can't be cast to the destination type VARCHAR[]` | `'leak' IN labels` |
+| `sprint.state = 'active'` | `Type VARCHAR with value 'active' can't be cast to the destination type VARCHAR[]` | `'active' IN sprint.state` |
+| `components.name = 'API'` | `Type VARCHAR with value 'API' can't be cast to the destination type VARCHAR[]` | `'API' IN components.name` |
+| `sprint.id = 2` | `Unimplemented type for cast (INTEGER -> VARCHAR[])` | `'2' IN sprint.id` |
+| `2 IN sprint.id` | `Cannot deduce template type 'T'` | `'2' IN sprint.id` |
+
+## Ids are text
+
+Jira writes ids as text, and so do all the tables. Joins need no casts, but a comparison with a number does not bind:
+
+```sql
+SELECT count(*) FROM j.issues WHERE id > 10000;
+```
+
+```text
+Binder Error: Cannot compare values of type VARCHAR and type INTEGER_LITERAL - an explicit cast is required
+```
+
+Compare with a cast:
+
+```sql
+SELECT count(*) AS issues FROM j.issues WHERE id::BIGINT > 10000;
+```
+
+```text
+┌────────┐
+│ issues │
+├────────┤
+│ 79     │
+└────────┘
+```
+
+As text, `'DEV-10'` sorts before `'DEV-2'`. Sort by `created`, or by `id::BIGINT`.
+
+## Rich text
+
+`description`, `environment`, custom multi-line texts, `comments.body` and `worklogs.comment` are plain text. To get
+Jira's document (ADF) as JSON, attach with `RICH_TEXT 'adf'`; `jira_adf_text` turns such a document into text:
+
+<!-- runs -->
+```sql
+ATTACH 'acme.atlassian.net' AS docs (TYPE jira, RICH_TEXT 'adf');
+```
+
+```sql
+SELECT key, description->>'$.content[0].type' AS first_block, jira_adf_text(description) LIKE 'Seeded%' AS text
+FROM docs.issues
+WHERE key = 'SUP-1';
+```
+
+```text
+┌───────┬─────────────┬──────┐
+│  key  │ first_block │ text │
+├───────┼─────────────┼──────┤
+│ SUP-1 │ paragraph   │ true │
+└───────┴─────────────┴──────┘
+```

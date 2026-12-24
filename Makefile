@@ -118,7 +118,7 @@ test_stories: release
 cloud_stories: release
 	cd mock && uv run --locked python contract/proxy.py -- ../scripts/run_story_tests.sh --any-site
 
-# The README's examples in a stock CLI against the mock, with their shown results (and the runner's own tests).
+# The examples of the README and the guides in a stock CLI against the mock, with their shown results (and the runner's own tests).
 .PHONY: test_readme
 test_readme: release
 	scripts/run_readme_tests.sh

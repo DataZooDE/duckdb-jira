@@ -1,0 +1,115 @@
+# Errors and what to do
+
+[DuckDB Jira](../README.md) / Errors and what to do
+
+The errors you are likely to meet, with their full text. Conditions on lists and structs that are errors are on the
+[tables](tables.md#lists-and-structs) page.
+
+The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
+the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
+
+<!-- runs -->
+```sql
+LOAD 'build/release/extension/jira/jira.duckdb_extension';
+CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
+ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
+```
+
+## By error
+
+A wrong token:
+
+```sql
+CREATE SECRET old (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN 'expired');
+ATTACH '' AS k (TYPE jira, SECRET old);
+```
+
+```text
+IO Error: Jira 401 on GET /rest/api/3/myself: Client must be authenticated to access this resource. The site rejected the login of secret 'old'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+```
+
+Make a new token and `CREATE OR REPLACE SECRET`.
+
+A project that does not exist, or that you may not see:
+
+```sql
+ATTACH '' AS k (TYPE jira, SECRET acme, PROJECTS ['SUPP']);
+```
+
+```text
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'acme' may not see it. Projects it can see: DEV, HR, SUP
+```
+
+A typo in JQL:
+
+```sql
+SELECT key FROM jira_query('j', 'prority = High');
+```
+
+```text
+Binder Error: jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error
+```
+
+The words of Jira's screen for a status category:
+
+```sql
+SELECT key FROM j.issues WHERE status.category <> 'Done';
+```
+
+```text
+Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'
+```
+
+A NULL test on a list, which is never NULL:
+
+```sql
+SELECT key FROM j.issues WHERE labels IS NULL;
+```
+
+```text
+Binder Error: issues.labels is never NULL; write len(labels) = 0
+```
+
+Writing:
+
+```sql
+UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-1';
+```
+
+```text
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+```
+
+Keeping a result: create it in your own database.
+
+```sql
+CREATE TABLE j.mine AS SELECT 1 AS a;
+```
+
+```text
+Not implemented Error: CREATE TABLE is not supported on an attached Jira site. To keep a result, create it in a local database, for example: CREATE TABLE memory.main.my_copy AS SELECT ...
+```
+
+Other messages:
+
+| Message contains | What to do |
+|---|---|
+| `the site asked for a pause` | wait, or raise `jira_max_retry_wait` as the message says |
+| `The site limits the requests of this user` | try again later; lower `jira_max_streams` |
+| `Jira cannot be reached`, `Jira did not answer` | check `SITE`, the network and any proxy's certificate |
+| `was changed after this statement had read it` | the secret was replaced meanwhile: run the statement again |
+| `is for another site, user or provider than when it was attached` | `DETACH` and `ATTACH` again |
+| `several Jira secrets for` | name one with `SECRET` in `ATTACH` |
+| `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
+
+A sandboxed session sends nothing to Jira. DuckDB does not let you turn this back on in the same session:
+
+```sql
+SET enable_external_access = false;
+SELECT key FROM j.issues LIMIT 1;
+```
+
+```text
+Permission Error: Jira cannot be reached: enable_external_access is false in this session
+```
