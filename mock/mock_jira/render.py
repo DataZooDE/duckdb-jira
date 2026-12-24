@@ -21,6 +21,20 @@ TRANSLATIONS = {"en_US": {}, "de_DE": {
     "resolution": {"Done": "Fertig", "Won't Do": "Wird nicht erledigt", "Duplicate": "Duplikat",
                    "Cannot Reproduce": "Nicht reproduzierbar"}}}
 
+# the id and the phrases of each link type, as Jira names them by default
+LINK_TYPES = {
+    "Blocks": {"id": "10000", "inward": "is blocked by", "outward": "blocks"},
+    "Relates": {"id": "10001", "inward": "relates to", "outward": "relates to"},
+    "Duplicate": {"id": "10002", "inward": "is duplicated by", "outward": "duplicates"},
+    "Problem/Incident": {"id": "10003", "inward": "is caused by", "outward": "causes"},
+}
+
+
+def link_change(kind: str, phrase: str, key: str) -> dict[str, Any]:
+    """What the history of one end says about a new link to `key` (J-63); phrase: "outward" at the source, else "inward"."""
+    return {"field": "Link", "fieldtype": "jira", "from": None, "fromString": None, "to": key,
+            "toString": f"This work item {LINK_TYPES[kind][phrase]} {key}"}
+
 
 class Renderer:
     """Looks each referenced record up once, so that a page of issues needs few queries."""
@@ -144,12 +158,14 @@ class Renderer:
             "priority": self.named("priority", r["priority"]), "issuetype": self.named("issuetype", r["issuetype"])}}
 
     def links(self, issue_id: int) -> list[dict[str, Any]]:
-        """A link names the other end only: outwards from the one that blocks, inwards from the blocked one."""
-        kind = {"id": "10000", "name": "Blocks", "inward": "is blocked by", "outward": "blocks",
-                "self": f"{self.base}/issueLinkType/10000"}
+        """A link names the other end only (J-53): outwards from the source (the one that blocks), inwards from the target."""
         out = []
         for r in self.store.rows("SELECT * FROM issuelink WHERE $1 IN (blocker, blocked) ORDER BY id", [issue_id]):
             end, other = ("outwardIssue", r["blocked"]) if r["blocker"] == issue_id else ("inwardIssue", r["blocker"])
+            name = r["kind"] or "Blocks"
+            number = LINK_TYPES[name]["id"]
+            kind = {"id": number, "name": name, "inward": LINK_TYPES[name]["inward"], "outward": LINK_TYPES[name]["outward"],
+                    "self": f"{self.base}/issueLinkType/{number}"}
             out.append({"id": str(r["id"]), "self": f"{self.base}/issueLink/{r['id']}", "type": kind, end: self.stub(other)})
         return out
 

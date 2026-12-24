@@ -36,20 +36,22 @@ TABLES = {
     "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
-    "issuelink": "id BIGINT, blocker BIGINT, blocked BIGINT",  # one kind of link is enough
+    "issuelink": "id BIGINT, blocker BIGINT, blocked BIGINT, kind VARCHAR",  # blocker: the outward end; kind NULL: Blocks
     "moved": "id BIGINT, key VARCHAR, issue_id BIGINT",  # the keys that moved issues had
     "property": "id BIGINT, kind VARCHAR, owner BIGINT, key VARCHAR, value VARCHAR",  # of issues, comments and worklogs
 }
 
 
 class Store:
-    def __init__(self) -> None:
+    def __init__(self, data=seed) -> None:
+        """data: the module that fills the site; FIELD_NAMES are the labels it gives to custom fields."""
+        self.field_names: dict[str, str] = getattr(data, "FIELD_NAMES", {})
         self.lock = threading.RLock()
         self.con = duckdb.connect(config={"allocator_background_threads": True})
         for table, columns in TABLES.items():
             self.con.execute(f"CREATE TABLE {table} ({columns})")
         self.con.execute("CREATE TABLE searchable AS FROM issue")
-        seed.load(self)
+        data.load(self)
         for table in TABLES:
             self.con.execute(f"CREATE TABLE seed_{table} AS FROM {table}")
         self.reset()
@@ -62,7 +64,7 @@ class Store:
             self.con.execute("CREATE OR REPLACE TABLE searchable AS FROM issue")
             self.index_lag = 0.0
             self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
-            self.renamed: dict[str, str] = {}  # field id -> the label it has now
+            self.renamed = dict(self.field_names)  # field id -> the label it has now
 
     def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         with self.lock:

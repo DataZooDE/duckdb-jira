@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-60: what has been checked
+# API assumptions J-1 … J-63: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -92,7 +92,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-50 | `resolution IS EMPTY` is true exactly where `resolution` is null, also after a transition to Done and back (M-4). | Measured (team); depends on the workflow | `test_status_category_by_id…` |
 | J-51 | `/project/search` names a project's `lead` only with `expand=lead`. | **Not checked** (Atlassian's API document) | `test_lists.py` |
 | J-52 | A comment that only a group or role may read has `visibility` (`type`, `value`, `identifier`); `updateAuthor` is who edited it last. | **Not checked** (Atlassian's API document) | `test_children.py` |
-| J-53 | `subtasks` lists the sub-tasks, `issuelinks` the links with the other end alone (`outwardIssue` or `inwardIssue`), each with `summary`, `status`, `priority` and `issuetype`; an issue without any has an empty list. | **Not checked** (Atlassian's API document); what a user who cannot see the other end gets is not known, and the mock shows it | `test_search.py` |
+| J-53 | `subtasks` lists the sub-tasks, `issuelinks` the links with the other end alone (`outwardIssue` or `inwardIssue`), each with `summary`, `status`, `priority` and `issuetype`; an issue without any has an empty list. | Links: measured in one team-managed project, the same in `bulkfetch`; the issue given as `inwardIssue` when a link is made is the source, and shows the other end as `outwardIssue`. **Not checked**: `subtasks`, and what a user who cannot see the other end gets (the mock shows it) | `test_links_contract.py`, `test_search.py` |
 | J-54 | `issue/bulkfetch` and `search/jql` leave out `fields` altogether for an issue that has none of the fields asked for, for example `parent` alone for an issue without one. A field that the issue has without a value comes as `null`. | Measured; `GET /issue` was not checked, the mock does the same there | `test_an_issue_without_any_of_the_fields…` |
 | J-55 | `/jql/parse` reports a sort field that does not exist: `Not able to sort using field 'nonsense'.` `search/jql` ignores it silently. A text that is only `ORDER BY ...` is understood. | Tested (team) | `test_a_sort_field_that_does_not_exist` |
 | J-56 | A number or key in JQL can also mean the *name* of another project: `project IN (10000)` finds a project named `10000` too. For a status the id wins. The scan relies on neither: a name or id that is ambiguous is not sent, or stays checked by DuckDB. | **Not checked** (the mock takes the reading that finds the most) | `test_a_name_that_is_the_id_or_key…` |
@@ -102,6 +102,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-60 | A board shows every sprint that was made on it. | **Not checked**. If it does not, `sprints` with a filter on `board_id` misses a sprint that is there without the filter | `boards.test` |
 | J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused, and the text for it, are **not checked** | `test_story_issues_are_put_into_a_sprint…` |
 | J-62 | A page token of the bulk changelog goes on behind the last change it brought; it is no position. A new change, or an issue deleted between two pages, moves no other change. `fieldIds` with an unknown id answers 200. | Tested (team), on issues of the run; `fieldIds` probed (team) | `test_a_page_token_of_the_changelog…` |
+| J-63 | A new link is in the history of both ends, as `field` `Link` without a field id, the other key in `to` and a phrase in `toString` ("This work item blocks …"). It moves `updated` of both, and stays in the history when the other end is deleted. | Measured in one team-managed project. Removing a link is **not checked** | `test_links_contract.py` |
 
 ## Measured times (M-2)
 

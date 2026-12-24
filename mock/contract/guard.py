@@ -202,6 +202,9 @@ class Guard:
             return self._own_create(body)
         if method == "POST" and path == f"{API}/issue/bulk":
             return all(self._own_create(u) for u in body["issueUpdates"])
+        if (method, path) == ("POST", f"{API}/issueLink"):  # it shows up in both issues, so both are this run's
+            return (set(body) == {"type", "inwardIssue", "outwardIssue"} and set(body["type"]) == {"name"}
+                    and all(self._is_own(body[end]) for end in ("inwardIssue", "outwardIssue")))
         if m := re.fullmatch(rf"{API}/issue/([^/]+)(?:/(transitions|changelog|comment|worklog))?", path):
             sub = m.group(2)
             methods = {None: ("GET", "PUT", "DELETE"), "changelog": ("GET",)}.get(sub, ("GET", "POST"))
@@ -218,7 +221,10 @@ class Guard:
         if "project" in fields or "issuelinks" in fields:
             return False
         parent = fields.get("parent")
-        return parent is None or (bool(parent) and set(parent) <= {"id", "key"} and set(parent.values()) <= self.issues)
+        return parent is None or self._is_own(parent)
+
+    def _is_own(self, issue: dict[str, Any]) -> bool:
+        return bool(issue) and set(issue) <= {"id", "key"} and set(issue.values()) <= self.issues
 
     def _own_create(self, update: dict[str, Any]) -> bool:
         fields = update.get("fields", {})

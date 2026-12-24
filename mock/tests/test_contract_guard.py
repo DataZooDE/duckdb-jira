@@ -17,6 +17,10 @@ def create(**fields):
     return {"fields": {"project": {"key": "DUCK"}, "summary": "x", "labels": [LABEL, "run-1"], **fields}}
 
 
+def link(source, target, **more):
+    return {"type": {"name": "Blocks"}, "inwardIssue": source, "outwardIssue": target, **more}
+
+
 ALLOWED = [
     ("GET", f"{API}/myself", {}, None),
     ("GET", f"{API}/project/DUCK/versions", {}, None),
@@ -36,6 +40,7 @@ ALLOWED = [
     ("GET", f"{API}/issue/10001/comment", {}, None),
     ("POST", f"{API}/issue/10001/comment", {}, {"body": {"type": "doc"}}),
     ("POST", f"{API}/issue/10001/worklog", {"notifyUsers": "false"}, {"timeSpentSeconds": 60}),
+    ("POST", f"{API}/issueLink", {}, link({"id": "10001"}, {"key": "DUCK-1"})),
 ]
 
 REFUSED = [
@@ -68,6 +73,13 @@ REFUSED = [
     ("POST", f"{API}/issue/10001/comment", {}, {"body": {"content": [{"type": "mention", "attrs": {"id": "5b10"}}]}}),
     ("POST", f"{API}/issue/10001/worklog", {}, {"timeSpentSeconds": 60}),
     ("DELETE", f"{API}/issue/10001/comment", {}, None),
+    ("POST", f"{API}/issueLink", {}, link({"id": "10001"}, {"key": "TEST-1"})),
+    ("POST", f"{API}/issueLink", {}, link({"id": "10002"}, {"key": "DUCK-1"})),
+    ("POST", f"{API}/issueLink", {}, link({"id": "10001", "key": "TEST-1"}, {"key": "DUCK-1"})),
+    ("POST", f"{API}/issueLink", {}, link({"id": "10001"}, {})),
+    ("POST", f"{API}/issueLink", {}, link({"id": "10001"}, {"key": "DUCK-1"}, comment={"body": "x"})),
+    ("POST", f"{API}/issueLinkType", {}, {"name": "x"}),
+    ("DELETE", f"{API}/issueLink/10001", {}, None),
 ]
 
 

@@ -13,7 +13,7 @@ from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
 from .properties import add_properties, properties_of, with_properties
-from .render import unknown_fields, wanted_fields
+from .render import LINK_TYPES, link_change, unknown_fields, wanted_fields
 from .store import now
 from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
@@ -163,6 +163,22 @@ def register(app: Flask, site) -> None:
                                                       "resolutiondate": at if done else None, "statuscategorychangedate": at})
         return Response(status=204)
 
+    @app.post(f"{API}/issueLink")
+    def add_link() -> Response:
+        """The issue given as `inwardIssue` is the source: it "blocks" the other one (J-53)."""
+        sent = body()
+        known_members(sent, "type", "inwardIssue", "outwardIssue")
+        kind = sent.get("type", {}).get("name")
+        if kind not in LINK_TYPES:
+            raise ApiError(404, f"Mock: no issue link type with name '{kind}' found.")
+        source, target = (issue_of(str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
+        store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
+        for row, other, phrase in ((source, target, "outward"), (target, source, "inward")):
+            store.insert("changelog", issue_id=row["id"], author=g.user.account_id, created=now(),
+                         items=json.dumps([link_change(kind, phrase, other["key"])], ensure_ascii=False))
+            changes.bump(store, row["id"])
+        return Response(status=201)
+
     # ---------------------------------------------------------------- comments and worklogs
     def children(what: str, id_or_key: str) -> Response:
         row = issue_of(id_or_key)
@@ -257,7 +273,7 @@ def register(app: Flask, site) -> None:
                           "ORDER BY issue_id, created DESC, id DESC",
                           [found])
         wanted = set(sent.get("fieldIds") or [])
-        rows = [r for r in rows if not wanted or wanted & {i["fieldId"] for i in json.loads(r["items"])}]
+        rows = [r for r in rows if not wanted or wanted & {i.get("fieldId") for i in json.loads(r["items"])}]
         def place(r: dict[str, Any]) -> list[int]:
             return [r["issue_id"], -r["us"], -r["id"]]
 
