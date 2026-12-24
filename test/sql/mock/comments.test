@@ -634,6 +634,23 @@ fetch 3 ["project","comment"]
 search ["id"] project IN (10000)
 fetch 39 ["project","comment"]
 
+# the ids out of a variable: DuckDB 1.5 makes contains(<list>, issue_id) of it, 2.0 an IN
+statement ok
+SET VARIABLE ids = ['10001', '10002', '10003', NULL];
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.comments WHERE issue_id IN getvariable('ids');
+----
+3
+
+query T
+SELECT request FROM asked;
+----
+fetch 3 ["project","comment"]
+
 # a new comment moves `updated` of its issue, so a lower bound for `created` chooses issues
 foreach op > >=
 

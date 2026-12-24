@@ -440,6 +440,55 @@ SELECT jql FROM asked;
 ----
 created >= "2026-01-10 00:00"
 
+# a list in a variable: DuckDB 1.5 makes contains(<list>, id) of it, 2.0 an IN; a NULL in it equals nothing
+statement ok
+SET VARIABLE ids = ['10001', NULL, '10002'];
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.issues WHERE id IN getvariable('ids');
+----
+2
+
+# read by id: no search (the view leaves out the one for every issue)
+query I
+SELECT jira_mock('GET', '/__mock/requests') LIKE '%/search/jql%';
+----
+false
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.issues WHERE id NOT IN getvariable('ids')) = (SELECT count(*) - 2 FROM j.issues);
+----
+true
+
+statement ok
+SET VARIABLE none = []::VARCHAR[];
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+# a mirror with nothing new: no issue is read
+query I
+SELECT count(*) FROM j.issues WHERE id IN getvariable('none');
+----
+0
+
+query I
+SELECT jira_mock('GET', '/__mock/requests') LIKE '%/search/jql%';
+----
+false
+
+query II
+SELECT (SELECT count(*) FROM j.issues WHERE id IN getvariable('none')),
+       (SELECT count(*) FROM j.issues WHERE NOT contains(getvariable('none'), id)) = (SELECT count(*) FROM j.issues);
+----
+0	true
+
 statement ok
 PREPARE in_category AS SELECT count(*) > 0 FROM j.issues WHERE status.category = $1;
 

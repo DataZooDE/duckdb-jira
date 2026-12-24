@@ -471,6 +471,43 @@ TEST_CASE("elements of lists", "[pushdown]") {
 	CHECK(db.Of("summary IN labels") == "OTHER");
 }
 
+TEST_CASE("a column in a list from a variable", "[pushdown]") {
+	Db db; // 1.5 plans x IN getvariable('v') as contains(<list>, x), 2.0 as x IN (...)
+	db.Do("SET VARIABLE ids = '[1, NULL, 2]'::VARCHAR[]");
+	db.Do("SET VARIABLE numbers = '[1, 2]'::INTEGER[]");
+	db.Do("SET VARIABLE names = '[High, Low]'::VARCHAR[]");
+	db.Do("SET VARIABLE none = '[]'::VARCHAR[]");
+	db.Do("SET VARIABLE nulls = '[NULL]'::VARCHAR[]");
+	db.Do("SET VARIABLE lists = '[[leak], [Leak, 3]]'::VARCHAR[][]");
+	CHECK(db.Of("id IN getvariable('ids')") == "issuekey.id IN 1 2");
+	CHECK(db.Of("contains(getvariable('ids'), id)") == "issuekey.id IN 1 2");
+	CHECK(db.Of("list_contains('[1, 2]'::VARCHAR[], id)") == "issuekey.id IN 1 2");
+	CHECK(db.Of("id IN getvariable('ids') OR id = '7'") == "issuekey.id IN 1 2 7");
+	CHECK(db.Of("contains(getvariable('numbers'), id::INTEGER)") == "issuekey.id IN 1 2");
+	CHECK(db.Of("contains(getvariable('numbers'), id::DOUBLE)") == "OTHER");
+	CHECK(db.Of("priority.name IN getvariable('names')") == "priority.name IN High Low");
+	CHECK(db.Of("contains('[2026-01-05, 2026-01-07]'::DATE[], due_date)") == "duedate IN 2026-01-05 2026-01-07");
+	CHECK(db.Of("NOT contains(getvariable('names'), priority.name)") == "priority.name NOT IN High Low");
+	for (string list : {"ids", "names", "none", "nulls"}) {
+		for (string column : {"id", "priority.name", "summary"}) {
+			const auto contains = "contains(getvariable('" + list + "'), " + column + ")";
+			db.KeepsAll(contains);
+			db.KeepsAll("NOT " + contains);
+			db.KeepsAll("NOT (" + contains + " OR severity.name = 'High')");
+			db.KeepsAll(column + " NOT IN getvariable('" + list + "')");
+		}
+	}
+	CHECK(db.KeepsAll("NOT contains(getvariable('none'), id)") == 60);
+	CHECK(db.KeepsAll("contains(getvariable('lists'), labels)") > 0);
+	CHECK(db.KeepsAll("contains('[NULL]'::VARCHAR[][], labels)") == 0);
+	db.KeepsAll("contains(NULL::VARCHAR[], id)");
+	db.KeepsAll("contains('[high]'::VARCHAR[], priority.name COLLATE NOCASE)");
+	db.Do("SET default_collation = 'NOCASE'");
+	db.KeepsAll("contains('[high]'::VARCHAR[], priority.name)");
+	db.KeepsAll("priority.name IN getvariable('names')");
+	db.KeepsAll("NOT contains('[high]'::VARCHAR[], priority.name)");
+}
+
 TEST_CASE("times, dates and numbers", "[pushdown]") {
 	Db db;
 	const string noon = "TIMESTAMPTZ '2026-01-05 12:00:00+00'";
@@ -618,7 +655,7 @@ string RandomFilter(Rng &rng, int depth) {
 		}
 		return "((" + a + ")" + (rng.Int(0, 1) ? " AND " : " OR ") + "(" + RandomFilter(rng, depth - 1) + "))";
 	}
-	switch (rng.Int(0, 8)) {
+	switch (rng.Int(0, 9)) {
 	case 0:
 	case 1:
 		return rng.Pick(texts) + " " + rng.Pick(compare) + " " + collated_word();
@@ -642,6 +679,9 @@ string RandomFilter(Rng &rng, int depth) {
 		return "TRY_CAST(" + rng.Pick(std::vector<string> {"id", "priority.id", "status.id", "priority.name"}) +
 		       " AS " + rng.Pick(std::vector<string> {"INTEGER", "TINYINT", "DOUBLE", "HUGEINT"}) + ") " +
 		       rng.Pick(compare) + " " + rng.Pick(std::vector<string> {"3", "1", "2.0", "-1", "NULL"});
+	case 8:
+		return "contains('" + rng.Pick(std::vector<string> {"[]", "[NULL]", "[High, low]", "[3, NULL, 1]", "[done]"}) +
+		       "'::VARCHAR[], " + rng.Pick(texts) + rng.Pick(collations) + ")";
 	default:
 		return rng.Pick(texts) + " LIKE " + rng.Pick(std::vector<string> {"'High'", "'3'", "'H%'", "'%o%'"});
 	}

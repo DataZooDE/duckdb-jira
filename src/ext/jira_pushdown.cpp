@@ -235,6 +235,9 @@ Pred Negated(Pred p) {
 	switch (p.op) {
 	case PredOp::EQ:
 	case PredOp::IN:
+		if (p.values.empty()) {
+			return Pred(); // NOT contains([], x) is true, for a NULL too
+		}
 		p.op = PredOp::NOT_IN;
 		return p;
 	case PredOp::NOT_IN:
@@ -329,6 +332,27 @@ struct Reader {
 		return both;
 	}
 
+	//! contains(['1', '2'], id), as DuckDB 1.5 plans id IN getvariable('ids'). Without a value no row
+	//! matches; Negated knows that.
+	Pred InList(const Expression &side, const Value &list) const {
+		const auto target = list.IsNull() ? Target() : ComparedTarget(side, get, metadata);
+		if (!target.column) {
+			return Pred();
+		}
+		auto p = PredOn(target, PredOp::IN);
+		for (auto &value : ListValue::GetChildren(list)) {
+			string literal;
+			if (value.IsNull()) {
+				continue; // equals nothing
+			}
+			if (!Literal(value, target, literal)) {
+				return Pred();
+			}
+			p.values.push_back(literal);
+		}
+		return p;
+	}
+
 	Pred In(const vector<unique_ptr<Expression>> &children, PredOp op) const {
 		const auto target = children.empty() ? Target() : ComparedTarget(*children[0], get, metadata);
 		if (!target.column) {
@@ -354,8 +378,8 @@ struct Reader {
 		return target.column ? PredOn(target, op) : Pred();
 	}
 
-	//! 'leak' IN labels
-	Pred HasElement(const Expression &e) const {
+	//! 'leak' IN labels, or a column in a constant list
+	Pred Contains(const Expression &e) const {
 		auto &f = e.Cast<BoundFunctionExpression>();
 		const auto name = shape::Name(f, 0);
 		const bool contains = name == "list_contains" || name == "array_contains" || name == "list_has" ||
@@ -364,7 +388,8 @@ struct Reader {
 		if (!contains || children.size() != 2 || duckdb_compat::ReturnType(*children[0]).id() != LogicalTypeId::LIST) {
 			return Pred(); // contains also looks for a part of a text
 		}
-		return Compare(*children[0], PredOp::HAS_ELEMENT, *children[1]);
+		const auto list = ConstantOf(*children[0]);
+		return list ? InList(*children[1], *list) : Compare(*children[0], PredOp::HAS_ELEMENT, *children[1]);
 	}
 
 	Pred Read(const Expression &e) const {
@@ -403,7 +428,7 @@ struct Reader {
 			}
 		}
 		case ExpressionClass::BOUND_FUNCTION:
-			return HasElement(e);
+			return Contains(e);
 		default:
 			return Pred();
 		}
