@@ -42,6 +42,7 @@ changelog
 comments
 components
 issues
+links
 projects
 sprints
 statuses
@@ -57,6 +58,7 @@ changelog	BASE TABLE
 comments	BASE TABLE
 components	BASE TABLE
 issues	BASE TABLE
+links	BASE TABLE
 projects	BASE TABLE
 sprints	BASE TABLE
 statuses	BASE TABLE

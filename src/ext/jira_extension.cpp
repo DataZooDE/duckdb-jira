@@ -61,6 +61,7 @@ const vector<TableSpec> &FixedTables() {
 		AddCommentTables(out);
 		AddChangelogTable(out);
 		AddStatusTable(out);
+		AddLinkTable(out);
 		return out;
 	}();
 	return tables;
