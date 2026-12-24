@@ -46,6 +46,10 @@ CASES = [
      "1 with a compared result", True),
     ("a plan", result("EXPLAIN SELECT key FROM j.issues WHERE 'leak' IN labels;",
                       'JQL: labels = "leak" AND project IN (10000)', "<!-- plan -->"), "1 with a compared result", True),
+    # 1.5 ends a JSON plan without a newline: what follows must still be compared
+    ("a wrong result after a plan", result("EXPLAIN SELECT key FROM j.issues WHERE 'leak' IN labels;",
+                                           'JQL: labels = "leak" AND project IN (10000)', "<!-- plan -->")
+     + result("SELECT 1 AS a;", one("2")), "another result", False),
     ("a wrong result", result("SELECT 1 AS a;", one("2")), "another result", False),
     ("a wrong error", result("SELECT key FROM j.issues WHERE labels IS NULL;", "Binder Error: something else"),
      "another error", False),

@@ -113,10 +113,12 @@ class Site:
     def output(self, parts: list[str], where: str) -> list[str]:
         """What each part prints; any error fails the page."""
         r = self.run([f".print @@{n}\n{part}" for n, part in enumerate(parts)])
-        pieces = re.split(r"^@@\d+\n", r.stdout, flags=re.M)[1:]
+        pieces = re.split(r"@@\d+\n", r.stdout)[1:]  # 1.5 ends a JSON plan without a newline
         if r.returncode or re.search(r"\b[A-Za-z]+ Error:", r.stderr):
             failed = parts[max(len(pieces), 1) - 1]
             raise Failure(f"{where}: {r.stderr.strip() or f'exit code {r.returncode}'}\n  in\n{failed}")
+        if len(pieces) != len(parts):
+            raise Failure(f"{where}: {len(parts)} parts, but the output of {len(pieces)} was found")
         return pieces
 
 
@@ -235,12 +237,20 @@ def functions(site, before, rows, where):
     real = dict(query(site, before,
                       "SELECT DISTINCT function_name, array_to_string(parameters, ',') FROM duckdb_functions() "
                       "WHERE starts_with(function_name, 'jira_') AND function_name <> 'jira_mock'", where))
-    listed = {}
+    listed, named = {}, {}
     for cell, *_ in rows:
         for signature in code(cell):
             name, _, rest = signature.partition("(")
-            listed[name] = ",".join(p.replace(":=", "").strip() for p in rest.rstrip(")").split(",") if p.strip())
+            parameters = [p.strip() for p in rest.rstrip(")").split(",") if p.strip()]
+            listed[name] = ",".join(p.removesuffix(":=").strip() for p in parameters)
+            named[name] = [n for n, p in enumerate(parameters) if p.endswith(":=")]
     for name in sorted(real.keys() | listed.keys()):
+        if name in real and name in listed:  # DuckDB 1.5 calls a named parameter col<n> here
+            found = real[name].split(",")
+            for n in named[name]:
+                if n < len(found) and found[n] == f"col{n}":
+                    found[n] = listed[name].split(",")[n]
+            real[name] = ",".join(found)
         if real.get(name) != listed.get(name):
             raise Failure(f"{where}: {name}: the page has ({listed.get(name)}), the extension ({real.get(name)})")
 
