@@ -262,8 +262,8 @@ class Guard:
                 named = [(params[n], want) for n, want in zip(("projectKey", "projectId"), mine) if n in params]
                 return bool(named) and all(got == want for got, want in named)
             if path == f"{API}/project/search":  # the proxy answers with the test project alone
-                takes(*PAGED, "keys", "id", "orderBy", "expand", "query", "action")
-                return True
+                takes(*PAGED, "keys", "id", "orderBy", "expand", "query", "action", "status")
+                return params.get("status", "live") in ("live", "live,archived")
             if m := re.fullmatch(rf"{API}/project/([^/]+)(?:/(versions|version|components|component|statuses))?", path):
                 takes(*PAGED, "orderBy", "expand")
                 return m.group(1) in mine
