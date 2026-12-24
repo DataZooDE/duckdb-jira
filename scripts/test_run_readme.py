@@ -82,18 +82,29 @@ CASES = [
 ]
 
 
+INSTALL = "<!-- not run: needs a repository -->\n```sql\nINSTALL jira FROM community;\nLOAD jira;\n```\n"
+
+#: name, the whole page, words the output must have, whether it passes
+PAGES = [
+    # the released README shows how to install before the line that loads a build
+    ("an install that is not run, before the LOAD", INSTALL + SETUP + GOOD, "1 with a compared result", True),
+    ("an example that runs before the LOAD", "<!-- runs -->\n```sql\nSELECT 1;\n```\n" + SETUP + GOOD,
+     "the first example that runs", False),
+]
+
+
 def main() -> int:
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / "page.md"
-        for name, body, words, passes in CASES:
-            page.write_text(SETUP + body)
+        for name, text, words, passes in [(n, SETUP + b, w, p) for n, b, w, p in CASES] + PAGES:
+            page.write_text(text)
             r = subprocess.run([sys.executable, str(RUNNER), str(page)], text=True, capture_output=True, timeout=120)
             out = r.stdout + r.stderr
             if (r.returncode == 0) != passes or words not in out:
                 failed += 1
                 print(f"FAIL: {name}: expected {'success' if passes else 'failure'} with {words!r}, got {r.returncode}\n{out}")
-    print(f"test_run_readme: {len(CASES) - failed} of {len(CASES)} cases")
+    print(f"test_run_readme: {len(CASES) + len(PAGES) - failed} of {len(CASES) + len(PAGES)} cases")
     return 1 if failed else 0
 
 

@@ -263,8 +263,9 @@ def main() -> int:
     page = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "README.md"
     try:
         examples, tables = parse(page.read_text())
-        if not examples or LOAD not in examples[0]["sql"]:
-            raise Failure(f"the first example must be: {LOAD}")
+        first = next((e for e in examples if e["kind"] != "skip"), None)  # an INSTALL may be shown before it
+        if not first or LOAD not in first["sql"]:
+            raise Failure(f"the first example that runs must be: {LOAD}")
         with tempfile.TemporaryDirectory() as home:
             site = Site(home)
             check_examples(site, examples)
