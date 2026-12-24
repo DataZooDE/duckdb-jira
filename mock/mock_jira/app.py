@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, control, issues, metadata, search
+from . import changes, control, issues, metadata, search, seed, support
 from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
@@ -24,11 +24,14 @@ class Site:
     control: Control = field(default_factory=Control)
 
 
-def create_app() -> Flask:
+DATA = {"default": seed, "support": support}  # the data sets a site can start with
+
+
+def create_app(data: str = "default") -> Flask:
     app = Flask(__name__)
     app.json.sort_keys = False
     app.json.ensure_ascii = False
-    site = Site()
+    site = Site(store=Store(DATA[data]))
 
     @app.before_request
     def before() -> Response | None:

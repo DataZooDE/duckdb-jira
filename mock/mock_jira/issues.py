@@ -257,7 +257,7 @@ def register(app: Flask, site) -> None:
                           "ORDER BY issue_id, created DESC, id DESC",
                           [found])
         wanted = set(sent.get("fieldIds") or [])
-        rows = [r for r in rows if not wanted or wanted & {i["fieldId"] for i in json.loads(r["items"])}]
+        rows = [r for r in rows if not wanted or wanted & {i.get("fieldId") for i in json.loads(r["items"])}]
         def place(r: dict[str, Any]) -> list[int]:
             return [r["issue_id"], -r["us"], -r["id"]]
 
