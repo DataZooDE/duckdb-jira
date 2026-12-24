@@ -70,9 +70,18 @@ Both versions must be the tag without its `v`. Then run the README's first queri
 ## The README
 
 Change it only when the thing it says is true: after "Check the published files", and again after the descriptor is
-merged. In "Install and load", replace the paragraph that begins "The extension is not in an extension repository yet"
-with the text below, and keep what follows it (the build and the `LOAD` of a build, which the README's tests run) under a
-heading "Build it yourself". `make test_readme` accepts the `INSTALL` block: it is marked as not run.
+merged. `make test_readme` accepts the `INSTALL` blocks: they are marked as not run.
+
+- [ ] "Install": replace the paragraph that begins "The extension is not in an extension repository yet" with the text
+      below, and keep what follows it (the build) under its heading "Build it yourself".
+- [ ] "Quick start": replace the first sentence (it begins "The extension is not in an extension repository
+      yet, so first build it") with the `INSTALL` block that applies, followed by "The `LOAD` line below is for your own
+      build; after `INSTALL` write `LOAD jira;`." Keep the block with the `LOAD` of the build: the tests run it. Say that
+      `-unsigned` is needed for get.erpl.io or a build only.
+- [ ] "What it does not do yet": remove "No ready-made download".
+- [ ] The guides in `docs/` say "You need a build of the extension" above their first block: name the installed extension
+      there too.
+- [ ] Badges: add the community extension and release badges once their targets exist.
 
 Until the community pull request is merged, leave out the first block and its sentence.
 

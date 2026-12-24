@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The community descriptor says nothing that the code and the README do not say.
+"""The community descriptor says nothing that the code, the README and the guides do not say.
 
-The README's runner (scripts/run_readme.py) proves the README against the extension; this ties the descriptor to the
-README and to the version in the source. No build needed. Usage: python3 scripts/test_description.py
+The README's runner (scripts/run_readme.py) proves the pages against the extension; this ties the descriptor to them (the
+statements to the README, the lists of tables and functions to the guides) and to the version in the source. No build needed. Usage: python3 scripts/test_description.py
 """
 
 import re
@@ -39,8 +39,8 @@ def statements(sql: str) -> list[str]:
 
 def main() -> int:
     description = read("docs/community/description.yml")
-    examples, tables = parse(read("README.md"))
-    listed = {t["mark"]: t["rows"] for t in tables}
+    examples, _ = parse(read("README.md"))
+    listed = {t["mark"]: t["rows"] for page in ("docs/tables.md", "docs/reference.md") for t in parse(read(page))[1]}
     failures = []
 
     def expect(what: str, is_: object, should: object) -> None:
@@ -50,7 +50,7 @@ def main() -> int:
     version = re.search(r'JIRA_VERSION = "([^"]+)"', read("src/ext/jira_extension.cpp"))[1]
     expect("extension.version", value(description, "version"), version)
 
-    # The page shows these tables and functions; both lists are checked against the extension by the README's runner.
+    # The guides show these tables and functions; both lists are checked against the extension by the README's runner.
     text = block(description, "extended_description")
     names = {"Tables": ["issues"] + [code(row[0])[0] for row in listed["check: columns"]],
              "Functions": [signature.partition("(")[0] for row in listed["check: functions"]
@@ -76,7 +76,7 @@ def main() -> int:
     for failure in failures:
         print(f"FAIL: description.yml, {failure}")
     if not failures:
-        print("test_description: description.yml agrees with the code and the README")
+        print("test_description: description.yml agrees with the code, the README and the guides")
     return 1 if failures else 0
 
 

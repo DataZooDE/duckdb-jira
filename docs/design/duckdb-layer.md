@@ -240,7 +240,7 @@ finds every row, it is not sent.
 - **`EXPLAIN`** shows the JQL, the fields and how the issues are read. If no filter could be sent it says so: `none (reads every issue you can see)`, or
   `none (reads every issue of DEV, SUP)`. It reads no issues, but may ask for the lists of names.
 
-What reads everything, and what to write instead, is a table in the README, one test per row:
+What reads everything, and what to write instead, is a table in `docs/filters.md`, one test per row:
 
 | Asked | Write |
 |---|---|
@@ -251,7 +251,7 @@ What reads everything, and what to write instead, is a table in the README, one 
 | `changelog WHERE field = 'status'` | `field_id = 'status'` |
 | `comments` joined with filtered `issues` | the same variable of ids |
 
-A second table there has "You wrote / DuckDB says / Write", as in ServiceNow's README, also with a test per row: `priority = 'High'`, `labels = 'leak'`,
+A second table, in `docs/tables.md`, has "You wrote / DuckDB says / Write", as in ServiceNow's README, also with a test per row: `priority = 'High'`, `labels = 'leak'`,
 `sprint.state = 'active'`, `components.name = 'API'`, `sprint.id = 12`, `12 IN sprint.id`. And a line on case: Jira finds `'high'`, DuckDB then drops it.
 
 ## 5. Reading issues
