@@ -103,6 +103,7 @@ check_scripts:
 	scripts/test_no_credentials.sh
 	scripts/check_no_credentials.sh
 	scripts/check_duckdb_pin.sh
+	python3 scripts/test_description.py
 
 # SQL tests against a mock instance started on a free loopback port; a skipped test is a failure.
 .PHONY: test_mock

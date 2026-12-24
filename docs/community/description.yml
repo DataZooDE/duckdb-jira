@@ -1,0 +1,57 @@
+# The descriptor for duckdb/community-extensions (extensions/jira/description.yml there). Checked against the code and the
+# README by scripts/test_description.py. Before it is sent: fill in the two refs (docs/release.md).
+extension:
+  name: jira
+  version: 2026.12.23
+  description: Jira Cloud as a SQL catalog -- issues with custom fields as columns, projects, boards, sprints, comments, worklogs and the history of changes; filters run in Jira where that cannot lose rows; read-only
+  language: C++
+  build: cmake
+  license: BSL 1.1
+  # wasm: the HTTP library (datazoo-http) has no Emscripten build.
+  # mingw: vcpkg's OpenSSL port is fragile there; sibling extensions skip it.
+  # osx_amd64: community-extensions no longer builds Intel macOS.
+  excluded_platforms: "osx_amd64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads"
+  # the Makefile asks Python how many compilations fit into the memory; without it, two at a time
+  requires_toolchains: "python3"
+  maintainers:
+    - jrosskopf
+    - sipemu
+
+repo:
+  github: DataZooDE/duckdb-jira
+  # PLACEHOLDER: the full commit of the release tag, the same for both keys.
+  ref: REPLACE_WITH_THE_RELEASE_COMMIT
+  # ref builds against DuckDB 2.0 and variegata against v1.5.6; one commit serves both lines (duckdb-compat).
+  # No andium key: DuckDB 1.4.x is not supported.
+  variegata: REPLACE_WITH_THE_RELEASE_COMMIT
+
+docs:
+  hello_world: |
+    -- An API token of your Atlassian account (https://id.atlassian.com/manage-profile/security/api-tokens), in the
+    -- environment variable JIRA_TOKEN; getenv is a function of the DuckDB CLI.
+    CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
+    ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
+
+    -- The oldest open support issues. The filters are sent to Jira.
+    SELECT key, summary, status.name AS status, assignee.name AS assignee
+    FROM j.issues
+    WHERE project.key = 'SUP' AND status.category <> 'done'
+    ORDER BY created
+    LIMIT 5;
+  extended_description: |
+    The extension attaches a Jira Cloud site as a DuckDB catalog. Each field of the site is a column of `issues`, custom
+    fields under their labels. A filter is sent to Jira only where Jira is sure to return every row that DuckDB would
+    keep, and DuckDB checks every row again; `EXPLAIN` shows the JQL. Large results are read in parallel streams, and the
+    extension backs off when Jira throttles.
+
+    Tables: `issues`, `projects`, `users`, `versions`, `components`, `boards`, `sprints`, `comments`, `worklogs`,
+    `changelog`.
+
+    Functions: `jira_ping`, `jira_query` (your own JQL), `jira_approximate_count`, `jira_describe`,
+    `jira_refresh_metadata`, `jira_request` (the rest of the REST API, reading), `jira_adf_text`,
+    `jira_conversion_failures`, `jira_version`.
+
+    Limits of this version: it only reads; Jira Cloud only, not Server or Data Center; login with an API token only.
+    Built for DuckDB 2.0.1 and 1.5.6.
+
+    Documentation: https://github.com/DataZooDE/duckdb-jira
