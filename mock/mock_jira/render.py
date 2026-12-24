@@ -30,6 +30,12 @@ LINK_TYPES = {
 }
 
 
+def link_change(kind: str, phrase: str, key: str) -> dict[str, Any]:
+    """What the history of one end says about a new link to `key` (J-63); phrase: "outward" at the source, else "inward"."""
+    return {"field": "Link", "fieldtype": "jira", "from": None, "fromString": None, "to": key,
+            "toString": f"This work item {LINK_TYPES[kind][phrase]} {key}"}
+
+
 class Renderer:
     """Looks each referenced record up once, so that a page of issues needs few queries."""
 

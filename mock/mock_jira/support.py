@@ -12,7 +12,7 @@ import datetime as dt
 import json
 import random
 
-from .render import LINK_TYPES
+from .render import link_change
 
 AS_OF = dt.datetime(2026, 6, 30, 12)
 DAY0 = dt.datetime(2026, 1, 5, 8)
@@ -278,9 +278,7 @@ def load(store) -> None:
         author = by_slug[source]["assignee"] or by_slug[target]["assignee"] or ADMIN
         for slug, other, phrase in ((source, target, "outward"), (target, source, "inward")):
             key = by_slug[other]["key"]
-            item = {"field": "Link", "fieldtype": "jira", "from": None, "fromString": None, "to": key,
-                    "toString": f"This issue {LINK_TYPES[kind][phrase]} {key}"}
-            changes.setdefault(slug, []).append((when, author, [item]))
+            changes.setdefault(slug, []).append((when, author, [link_change(kind, phrase, key)]))
 
     said: dict[str, list] = {}
     for slug, when, author, text in data["comments"]:

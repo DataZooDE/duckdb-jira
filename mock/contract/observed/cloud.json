@@ -21,6 +21,12 @@
   "env.team_managed_project": true,
   "id.bound_must_exist": true,
   "id.quoted_bound": true,
+  "links.history_entries_after_the_other_end_is_deleted": 1,
+  "links.move_updated_of_source_and_target": [
+    true,
+    true
+  ],
+  "links.same_in_bulkfetch": true,
   "or.malformed_number_empties_all": true,
   "page.cap_with_all_fields": 100,
   "page.cap_with_one_field": 100,
