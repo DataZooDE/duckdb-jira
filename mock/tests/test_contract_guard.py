@@ -3,6 +3,7 @@
 import pytest
 
 from guard import LABEL, Forbidden, Guard
+from proxy import read_params
 
 API = "/rest/api/3"
 
@@ -179,6 +180,7 @@ STRICT_ALLOWED = [
     ("GET", f"{API}/users/search", {"startAt": "50"}, None),
     ("GET", f"{API}/mypermissions", {"projectKey": "DUCK", "permissions": "BROWSE_PROJECTS"}, None),
     ("GET", f"{API}/project/search", {}, None),
+    ("GET", f"{API}/project/search", read_params("startAt=0&status=live&status=archived&expand=lead"), None),
     ("GET", f"{API}/project/10000/components", {}, None),
     ("GET", "/rest/agile/1.0/board", {"projectKeyOrId": "10000"}, None),
     ("GET", "/rest/agile/1.0/board/7/sprint", {}, None),
@@ -196,6 +198,8 @@ STRICT_REFUSED = [
     ("GET", f"{API}/issue/10003", {}, None),
     ("GET", f"{API}/issue/duck-1", {}, None),
     ("GET", f"{API}/issue/10001", {"jql": "x"}, None),
+    ("GET", f"{API}/project/search", {"status": "deleted"}, None),
+    ("GET", f"{API}/issue/10001", read_params("status=live&status=archived"), None),
     ("GET", f"{API}/issue/10001/watchers", {}, None),
     ("GET", f"{API}/issue/10001/remotelink", {}, None),
     ("GET", f"{API}/project/DUCK/role", {}, None),

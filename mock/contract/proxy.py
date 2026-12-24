@@ -84,9 +84,14 @@ def _unquote(text: str) -> str:
         raise Refused("the query string is not UTF-8") from None
 
 
+#: The one parameter that Jira takes twice; only the list of projects may have it, and the proxy answers that itself.
+TWO_STATES = "status=live&status=archived"
+
+
 def read_params(query: str) -> dict[str, str]:
     """Each parameter once, written plainly: the site must not be able to read them in another way."""
     params: dict[str, str] = {}
+    query = query.replace(TWO_STATES, "status=live,archived")
     for piece in query.split("&") if query else []:
         name, eq, value = piece.partition("=")
         if not eq or not re.fullmatch(r"[A-Za-z]+", name) or ";" in value:
