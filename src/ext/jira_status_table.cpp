@@ -10,7 +10,8 @@ namespace jira {
 
 namespace {
 
-//! A status of a team-managed project names it in scope.project.id; one that company-managed projects share does not.
+//! A status that belongs to one team-managed project names it in scope.project.id. Every other one has no scope:
+//! company-managed projects share it, and team-managed projects can use it too.
 constexpr const char *PROJECT = "scope.project.id";
 
 ListTable Statuses() {

@@ -274,13 +274,19 @@ def test_an_issue_without_any_of_the_fields_has_no_object_for_them(site, run, fe
 
 @pytest.mark.assumption("J-64")
 def test_the_statuses_of_the_project_are_in_the_list_of_statuses(site):
-    """Also those of a team-managed project, each with that project; the statuses of others are shared and name none."""
+    """Also those of a team-managed project: its own name it, the shared ones that it uses name no project."""
+    if site.is_mock:  # its seed has no team-managed project: a status of its own makes it one
+        sent = {"add_status": "Waiting for the customer", "project": site.project}
+        assert site.http.post("/__mock/change", json=sent).status_code == 200
     project = site.get(f"{API}/project/{site.project}").json()
     listed = {s["id"]: s for s in site.get(f"{API}/status").json()}
     own = {s["id"] for t in site.get(f"{API}/project/{site.project}/statuses").json() for s in t["statuses"]}
     assert own and own <= set(listed)
     scopes = {listed[i].get("scope", {}).get("project", {}).get("id") for i in own}
-    assert scopes == ({project["id"]} if project["style"] == "next-gen" else {None})  # next-gen: team-managed
+    if project["style"] == "next-gen":  # team-managed: never another project's id
+        assert scopes <= {None, project["id"]}
+    else:
+        assert scopes == {None}
 
 
 @pytest.mark.assumption("J-68")  # a deleted status is not tried

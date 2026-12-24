@@ -1,13 +1,13 @@
 # Design: the tables `statuses` and `links`
 
-Status: designed 2026-12-24. Slice A (`statuses`) is built and mock-verified, J-64 is open on a real site; `links` is not built. Facts marked J-x are in [assumptions.md](../assumptions.md); J-64 to J-71 are new and
+Status: designed 2026-12-24. Slice A (`statuses`) is built and mock-verified, J-64 is measured on a team-managed project (hidden and company-managed ones are open); `links` is not built. Facts marked J-x are in [assumptions.md](../assumptions.md); J-64 to J-71 are new and
 listed in [§8](#8-assumptions-and-live-checks). *(doc)* is from Atlassian's public documents, read on 2026-12-24, and not measured.
 No Jira site was contacted for this design. It follows [duckdb-layer.md](duckdb-layer.md) and says only what is new.
 
 ## 1. In short
 
-- `statuses`: one row per status of the site, from one request. `project_id` and `project_key` tell the statuses of team-managed projects
-  apart; both are NULL for a status that company-managed projects share.
+- `statuses`: one row per status of the site, from one request. `project_id` and `project_key` tell the own statuses of team-managed
+  projects apart; both are NULL for a status that does not belong to one project.
 - `links`: one row per link **and end**, so a link between two issues you can see is there twice, once from each side, each with its
   own wording ("blocks", "is blocked by"). It joins to `issues` like `comments` does.
 - Links come from the field `issuelinks` of `issue/bulkfetch`. No request per issue and none per link.
@@ -38,9 +38,10 @@ WHERE c.field_id = 'status';
 SELECT s.project_key, s.name FROM j.statuses s ANTI JOIN j.issues i ON i.status.id = s.id;
 ```
 
-- **Join by id, never by name.** Each team-managed project has its own "To Do" with its own id. `GROUP BY name` adds them up, which is
+- **Join by id, never by name.** The same name can occur with several ids, as team-managed projects can make their own "To Do" besides
+  using shared ones. `GROUP BY name` adds them up, which is
   often wanted; `GROUP BY id` does not. The guide says both.
-- **Two project columns.** `versions` has only `project_key`. Here NULL has a meaning ("shared"), so a project whose key is unknown must
+- **Two project columns.** `versions` has only `project_key`. Here NULL has a meaning ("not bound to one project"), so a project whose key is unknown must
   not look like it: then `project_id` is set and `project_key` is NULL. *Rejected:* `project_key` alone, for that reason;
   `project_id` alone, as every other table is read by key.
 - **One row per status, not per project and status.** With a row for each project that uses it, the join above would multiply
@@ -280,7 +281,7 @@ already allows `/status`, `/project/<key>/statuses`, `bulkfetch` and links betwe
 
 | ID | Assumption | Check | Possible |
 |---|---|---|---|
-| J-64 | `/status` holds the statuses of team-managed projects, each with `scope.project.id`; shared ones have no such member. Those of a project that the login cannot see are left out (needs a second user) | every status of `/project/<key>/statuses` of the (team-managed) test project is in `/status` with that project's id | now |
+| J-64 | `/status` holds the statuses of team-managed projects, each with `scope.project.id`; shared ones have no such member. Those of a project that the login cannot see are left out (needs a second user) | every status of `/project/<key>/statuses` of the (team-managed) test project is in `/status` with that project's id. Measured 2026-12-25: all are there, but a team-managed project also uses statuses without a scope | now |
 | J-65 | A link whose other end the login cannot see is left out | a link into a hidden project | second user |
 | J-66 | `bulkfetch` takes `issuelinks` for more than 100 issues | 101 ids, repeated ones count (J-24) | now |
 | J-67 | An issue brings all its links, in `bulkfetch` and in a search | one issue linked to 60 others | now; 2 bulk creates (16 to 23 s each for 50 issues) and 60 requests for the links |

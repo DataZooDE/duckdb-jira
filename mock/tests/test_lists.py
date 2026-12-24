@@ -137,7 +137,10 @@ def test_statuses_of_projects_that_the_login_cannot_see_are_left_out(client, age
 @pytest.mark.assumption("J-64")
 def test_the_statuses_of_one_project_by_issue_type(client, agent, mock):
     change(mock, {"add_status": "Triage", "project": "SUP"})
-    for key, names in (("DEV", ["To Do", "In Progress", "Done"]), ("SUP", ["Triage"])):
+    # measured: a team-managed project uses statuses without a scope besides its own
+    shared = ["To Do", "In Progress", "Done"]
+    assert [client.get(f"{API}/project/{k}").json()["style"] for k in ("DEV", "SUP")] == ["classic", "next-gen"]
+    for key, names in (("DEV", shared), ("SUP", shared + ["Triage"])):
         types = client.get(f"{API}/project/{key}/statuses").json()
         assert [t["name"] for t in types] == ["Task", "Bug", "Story", "Epic", "Sub-task"]
         assert all([s["name"] for s in t["statuses"]] == names for t in types)

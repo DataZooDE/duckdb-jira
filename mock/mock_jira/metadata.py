@@ -99,9 +99,9 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/project/<key>/statuses")
     def project_statuses(key: str) -> Response:
-        """Per issue type; a team-managed project has its own, the others the shared ones."""
-        own = store.rows("SELECT id FROM status WHERE project_id = ? ORDER BY id", [project_of(key)["id"]])
-        rows = own or store.rows("SELECT id FROM status WHERE project_id IS NULL ORDER BY id")
+        """Per issue type: the shared ones, and those that a team-managed project made for itself."""
+        rows = store.rows("SELECT id FROM status WHERE project_id IS NULL OR project_id = ? ORDER BY id",
+                          [project_of(key)["id"]])
         statuses = [g.render.named("status", r["id"]) for r in rows]
         return jsonify([g.render.named("issuetype", t["id"]) | {"statuses": statuses}
                         for t in store.rows("SELECT id FROM issuetype ORDER BY id")])

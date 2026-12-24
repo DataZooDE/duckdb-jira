@@ -42,11 +42,13 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
 - `sprints.board_id` is the board a sprint was made on. A sprint that several boards show is one row. Boards without
   sprints (kanban) have none.
 - With `PROJECTS`, `boards` shows the boards that are located in these projects.
-- `statuses` has one row for each status. `project_id` and `project_key` name the team-managed project of a status; both
-  are NULL for a status that company-managed projects share. A `project_id` without a `project_key` is a project that the
-  list of projects does not show you.
-- **Join statuses by `id`, not by name.** Each team-managed project has its own "To Do" with its own id. `GROUP BY name`
-  adds them up, which is often wanted; `GROUP BY id` does not.
+- `statuses` has one row for each status. `project_id` and `project_key` name the team-managed project that a status
+  belongs to; both are NULL for a status that does not belong to one project. A `project_id` without a `project_key` is a
+  project that the list of projects does not show you.
+- Team-managed projects can use statuses without a project too, besides own ones. So `WHERE project_key = 'X'` does not
+  give all statuses that project `X` uses.
+- **Join statuses by `id`, not by name.** The same name can occur with several ids, as when team-managed projects make
+  their own "To Do". `GROUP BY name` adds them up, which is often wanted; `GROUP BY id` does not.
 - `statuses.category` is Jira's key, as `status.category` of an issue: `new`, `indeterminate`, `done` or `undefined`.
   The words on Jira's screen are refused.
 - With `PROJECTS`, `statuses` shows the statuses of these projects and all shared ones. Jira does not say there which

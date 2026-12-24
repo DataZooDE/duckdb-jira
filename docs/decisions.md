@@ -273,9 +273,10 @@ The search answer can also carry `warnings`, among them that the result was cut 
 
 ## Statuses ([design](design/statuses-and-links.md), slice A)
 
-- **`/status`, not `/statuses/search`:** the latter needs the right to administer. Whether `/status` holds the statuses of
-  team-managed projects is J-64, **not yet checked**; the table is not to be released before.
-- **Two project columns.** NULL means "shared", so a project whose key is unknown must not look like it: `project_id` is
+- **`/status`, not `/statuses/search`:** the latter needs the right to administer. `/status` holds the statuses of
+  team-managed projects (J-64, measured 2026-12-25); those projects also use statuses without a scope. A hidden project
+  and a company-managed one are not checked.
+- **Two project columns.** NULL means "does not belong to one project", so a project whose key is unknown must not look like it: `project_id` is
   set and `project_key` is NULL. The list of projects is read, before the statuses, only if `project_key` is read.
 - **One row per status**, not per project and status: the join with `issues` would multiply.
 - **`category` is flat text**, and the words of Jira's screen are an error, as for `issues`, sent or not.

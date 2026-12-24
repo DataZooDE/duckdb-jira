@@ -49,9 +49,9 @@ class Renderer:
     def lookup(self, table: str, id_: Any, column: str = "id") -> dict[str, Any] | None:
         if id_ is None:
             return None
-        if (table, id_) not in self.known:
-            self.known[table, id_] = self.store.one(f"SELECT * FROM {table} WHERE {column} = ?", [id_])
-        return self.known[table, id_]
+        if (table, id_, column) not in self.known:
+            self.known[table, id_, column] = self.store.one(f"SELECT * FROM {table} WHERE {column} = ?", [id_])
+        return self.known[table, id_, column]
 
     def translated(self, table: str, name: str) -> str:
         return self.translations.get(table, {}).get(name, name)
@@ -76,8 +76,9 @@ class Renderer:
 
     def project(self, id_: int) -> dict[str, Any]:
         p = self.lookup("project", id_)
+        team = self.lookup("status", id_, "project_id") is not None  # it made a status of its own
         return {"self": f"{self.base}/project/{id_}", "id": str(id_), "key": p["key"], "name": p["name"],
-                "projectTypeKey": "software", "simplified": False, "style": "classic"}
+                "projectTypeKey": "software", "simplified": team, "style": "next-gen" if team else "classic"}
 
     def named(self, table: str, id_: int | None) -> dict[str, Any] | None:
         """status, priority, resolution, issuetype, version, component."""
