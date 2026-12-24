@@ -13,7 +13,7 @@ RUNNER = Path(__file__).resolve().parent / "run_readme.py"
 
 SETUP = """<!-- runs -->
 ```sql
-LOAD jira;
+LOAD 'build/release/extension/jira/jira.duckdb_extension';
 CREATE SECRET j (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV']);
 ```
@@ -58,6 +58,7 @@ CASES = [
     ("an example in a fence the runner does not know", "```SQL\nSELECT 1;\n```\n", "fence", False),
     ("an unknown mark", "<!-- run -->\n```sql\nSELECT 1;\n```\n", "unknown mark", False),
     ("a mistake and its remedy", SAYS + f"| `labels IS NULL` | {NEVER_NULL} | `len(labels) = 0` |\n", "1 table rows", True),
+    ("a message written as code", SAYS + f"| `labels IS NULL` | `{NEVER_NULL}` | `len(labels) = 0` |\n", "1 table rows", True),
     ("a mistake that says something else", SAYS + "| `labels IS NULL` | nonsense | `len(labels) = 0` |\n", "labels IS NULL",
      False),
     ("a remedy that finds nothing", SAYS + f"| `labels IS NULL` | {NEVER_NULL} | `len(labels) = 99` |\n", "finds nothing",

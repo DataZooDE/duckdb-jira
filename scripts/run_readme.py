@@ -11,7 +11,7 @@ A table is checked if a <!-- check: ... --> mark stands before it; see CHECKS be
 The examples run top to bottom in one session, as a reader follows the page; an example that ends in an error runs in
 its own session, after the <!-- runs --> blocks before it. The page is written for a reader's site
 (acme.atlassian.net, you@example.com, the token in JIRA_TOKEN): here the build under test is loaded and the mock is the
-site. Usage: CLI=<duckdb> EXT=<jira.duckdb_extension> scripts/with_mock.sh python3 scripts/run_readme.py [page]
+site: the page's LOAD line loads the build under test. Usage: CLI=<duckdb> EXT=<jira.duckdb_extension> scripts/with_mock.sh python3 scripts/run_readme.py [page]
 """
 
 import csv
@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+#: as the page writes it for a reader who built the extension
+LOAD = "LOAD 'build/release/extension/jira/jira.duckdb_extension';"
 ERROR = re.compile(r"^[A-Z][A-Za-z ]* Error: ")
 
 
@@ -95,7 +97,7 @@ class Site:
         self.env = {"PATH": os.environ["PATH"], "HOME": home, "TZ": "UTC", "JIRA_TOKEN": "mock-token",
                     "JIRA_MOCK_URL": url, "DATAZOO_DISABLE_TELEMETRY": "1", "DATAZOO_NO_BANNER": "1"}
         self.substitutions = [
-            ("LOAD jira;", f"LOAD '{os.environ['EXT']}';\nSET jira_allow_insecure_loopback = true;"),
+            (LOAD, f"LOAD '{os.environ['EXT']}';\nSET jira_allow_insecure_loopback = true;"),
             ("SITE 'acme.atlassian.net'", f"SITE '{url}'"),
             ("ATTACH 'acme.atlassian.net'", f"ATTACH '{url.split('://')[1]}'"),
             ("'you@example.com'", "'admin@example.com'"),
@@ -192,7 +194,7 @@ def says(site, before, rows, where):
     count = "SELECT count(*) AS n FROM j.issues WHERE "
     for wrote, message, meant in rows:
         r = site.run(before + [count + code(wrote)[0] + ";"], bail=False)
-        if flat(message) not in flat(r.stderr):
+        if flat(message.strip("`")) not in flat(r.stderr):
             raise Failure(f"{where}: {code(wrote)[0]} says:\n{r.stderr or r.stdout}")
         for condition in code(meant):
             if query(site, before, count + condition, where) == [["0"]]:
@@ -251,8 +253,8 @@ def main() -> int:
     page = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "README.md"
     try:
         examples, tables = parse(page.read_text())
-        if not examples or "LOAD jira;" not in examples[0]["sql"]:
-            raise Failure("the first example must LOAD jira")
+        if not examples or LOAD not in examples[0]["sql"]:
+            raise Failure(f"the first example must be: {LOAD}")
         with tempfile.TemporaryDirectory() as home:
             site = Site(home)
             check_examples(site, examples)
