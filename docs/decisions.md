@@ -291,8 +291,8 @@ The search answer can also carry `warnings`, among them that the result was cut 
 ## Changelog (package 4B)
 
 - **A block of up to 1000 issues is paged by token.** A change is kept once (by issue and change id), so a change that a new one pushed to the next page is not
-  there twice. A token that comes again, a page with nothing new that names another one, and 100 empty pages in a row are errors. **Assumed, not measured:** that a
-  token goes on behind the last change it brought. If it were a position, deleting an issue of the block between two pages would skip changes without an error.
+  there twice. A token that comes again, a page with nothing new that names another one, and 100 empty pages in a row are errors. A token goes on
+  behind the last change it brought (measured, J-62), so an issue deleted between two pages hides no other change.
 - **Key and project** come from a fetch of the issues that have changes, after their changes were read: one request per 1000 issues, and only if `issue_key` or
   `project_key` is read. *Rejected:* from the listing, which then has 100 issues a page instead of 5000. An issue deleted in between has no rows. Issues that a
   filter names are fetched first instead (missing ones, `issueErrors`, `PROJECTS`).

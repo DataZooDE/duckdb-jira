@@ -540,7 +540,7 @@ to_text	3
 # --- broken pages and faults: an error, never fewer rows
 
 statement ok
-SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "times": 100, "set": {"nextPageToken": "MA=="}}]');
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "times": 100, "set": {"nextPageToken": "WzAsIDAsIDBd"}}]');
 
 statement error
 SELECT count(*) FROM j.changelog;
