@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the current commit against DuckDB 1.5.6 in a second checkout and run every offline suite there.
 # Usage: scripts/test_on_1.5.6.sh [checkout_dir]   (default: ../build-1.5.6/jira)
+# TEST_TARGETS: the make targets to run there (default: test).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${1:-$ROOT/../build-1.5.6/jira}"
@@ -27,5 +28,7 @@ git -C extension-ci-tools fetch -q origin v1.5-variegata:refs/remotes/origin/v1.
 git -C extension-ci-tools checkout -q "$CITOOLS"
 unset DUCKDB_VERSION
 [ -z "${SETUP_ONLY:-}" ] || { git submodule status; exit 0; }
-GEN=ninja make test
+GEN=ninja make release # first: the unit tests find Catch2 in what its vcpkg installed
+# shellcheck disable=SC2086
+GEN=ninja make ${TEST_TARGETS:-test}
 echo "DuckDB $DUCKDB: all suites passed at $(git rev-parse --short HEAD)"

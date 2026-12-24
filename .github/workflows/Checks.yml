@@ -1,0 +1,63 @@
+# Linux gates on every push to main and every pull request, against the mock only: no Jira site, no secret. No
+# sanitizers and nothing scheduled: CI minutes cost money. Each suite runs once: what needs no DuckDB build in the first
+# job, the rest in the job of its DuckDB line.
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  fast:
+    name: Credentials, DuckDB pin, generated tests, unit, mock, contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # the unit tests need datazoo-http's sources and DuckDB's yyjson, not a DuckDB build
+      - run: git submodule update -q --init --depth 1 datazoo-http duckdb
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build catch2
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - run: make check_scripts
+      - name: The generated differential test is current
+        run: python3 scripts/gen_differential.py && git diff --exit-code test/sql
+      - run: make unit_test JOBS=4 CMAKE_PREFIX_PATH=/usr
+      - run: make mock_test mock_contract
+
+  build-2-0:
+    name: DuckDB 2.0.1, SQL, stories, README, stock CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/native-setup
+        with:
+          cache-key: release
+      - run: make test_duckdb JOBS=4
+
+  build-1-5:
+    name: DuckDB 1.5.6, unit, SQL, stories, README, stock CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/native-setup
+        with:
+          cache-key: release-1.5.6
+      # unit again: DuckDB's yyjson differs between the lines
+      - run: scripts/test_on_1.5.6.sh "$GITHUB_WORKSPACE/../on-1.5.6"
+        env:
+          TEST_TARGETS: unit_test test_duckdb
+          JOBS: 4

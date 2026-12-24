@@ -1,0 +1,56 @@
+# Downloads the official DuckDB CLI of the version, installs the built artifact into it, loads it and calls a function:
+# what a user does. Every other job tests a shell with the extension linked in, which never loads the shipped file.
+# It runs after the build and before the deploy, so a broken artifact is not published.
+name: Extension Smoke Test
+
+on:
+  workflow_call:
+    inputs:
+      extension_name:
+        required: true
+        type: string
+      duckdb_version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    timeout-minutes: 30
+    name: Smoke test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: linux_amd64
+            runner: ubuntu-24.04
+          - arch: linux_arm64
+            runner: ubuntu-24.04-arm
+          - arch: osx_arm64
+            runner: macos-latest
+          - arch: windows_amd64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Download extension artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.extension_name }}-${{ inputs.duckdb_version }}-extension-${{ matrix.arch }}
+          path: ./extension_artifact
+
+      - name: Smoke test
+        shell: bash
+        env:
+          DATAZOO_DISABLE_TELEMETRY: 1
+          NAME: ${{ inputs.extension_name }}
+          DUCKDB_VERSION: ${{ inputs.duckdb_version }}
+          ARCH: ${{ matrix.arch }}
+        run: python scripts/smoke_test.py "extension_artifact/$NAME.duckdb_extension" "$DUCKDB_VERSION" "$ARCH"

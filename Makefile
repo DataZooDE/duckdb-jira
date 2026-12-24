@@ -22,18 +22,20 @@ endif
 
 include extension-ci-tools/makefiles/duckdb_extension.Makefile
 
-# `make test` must run every offline layer, not just the SQL suite. It builds first (on 1.5 the ci-tools put their SQL
-# suite before our prerequisites). `make test_release` alone must not build: the distribution pipeline runs it outside
+# `make test` must run every offline layer, not just the SQL suite; `make test_duckdb` is the part that needs the DuckDB
+# build (CI runs the rest in a job without one). Both build first (on 1.5 the ci-tools put their SQL suite before our
+# prerequisites). `make test_release` alone must not build: the distribution pipeline runs it outside
 # the build container.
-ifneq ($(filter test,$(MAKECMDGOALS)),)
+ifneq ($(filter test test_duckdb,$(MAKECMDGOALS)),)
 test_release test_release_internal: release
 endif
 # The ci-tools' default is every file under test/. Set after the include: those of DuckDB 1.5 assign it with `=`, and know
 # no T.
 TESTS_BASE_DIRECTORY = test/sql/mock/
 
-.PHONY: test
-test: check_scripts unit_test test_release decode_test site_test mock_test mock_contract test_mock test_stories test_readme smoke_loadable
+.PHONY: test test_duckdb
+test: release check_scripts unit_test test_duckdb mock_test mock_contract
+test_duckdb: release test_release decode_test site_test test_mock test_stories test_readme smoke_loadable
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -100,6 +102,7 @@ mock_test:
 check_scripts:
 	scripts/test_no_credentials.sh
 	scripts/check_no_credentials.sh
+	scripts/check_duckdb_pin.sh
 
 # SQL tests against a mock instance started on a free loopback port; a skipped test is a failure.
 .PHONY: test_mock

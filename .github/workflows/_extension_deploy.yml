@@ -1,0 +1,51 @@
+# Uploads the built artifacts of one DuckDB line to the S3 bucket behind get.erpl.io. It assumes an AWS role through
+# OIDC; the role and the bucket are repository variables (DEPLOY_ROLE_ARN, DEPLOY_S3_BUCKET). No secret is used, and the
+# binaries are not signed: DuckDB loads them with -unsigned.
+name: Extension Deployment
+on:
+  workflow_call:
+    inputs:
+      extension_name:
+        required: true
+        type: string
+      duckdb_version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy (${{ matrix.arch }})
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [linux_amd64, linux_arm64, osx_arm64, windows_amd64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.extension_name }}-${{ inputs.duckdb_version }}-extension-${{ matrix.arch }}
+          path: /tmp/extension
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          role-session-name: GithubOidcDeploy
+          aws-region: eu-west-1
+
+      - name: Deploy
+        env:
+          BUCKET: ${{ vars.DEPLOY_S3_BUCKET }}
+          NAME: ${{ inputs.extension_name }}
+          DUCKDB_VERSION: ${{ inputs.duckdb_version }}
+          ARCH: ${{ matrix.arch }}
+        run: scripts/extension-upload.sh "$NAME" "$GITHUB_REF_NAME" "$DUCKDB_VERSION" "$ARCH" "$BUCKET"

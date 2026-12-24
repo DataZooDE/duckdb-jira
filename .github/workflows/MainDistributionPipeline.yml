@@ -1,0 +1,111 @@
+# Build the extension for both DuckDB lines on Linux (amd64, arm64), macOS (arm64) and Windows (amd64), load every
+# artifact in a stock CLI and, for a tag v* only, publish the binaries to get.erpl.io (docs/release.md). A push to main
+# publishes nothing, and does not run this: Checks.yml covers it, and a published version is never overwritten by a later
+# commit. A pull request runs it when something that is compiled changes.
+#
+# Excluded: osx_amd64 (community-extensions stopped building it), windows_amd64_mingw (OpenSSL port is fragile), wasm
+# (datazoo-http has no Emscripten build).
+name: Main Extension Distribution Pipeline
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'extension_config.cmake'
+      - 'Makefile'
+      - 'vcpkg.json'
+      - '.gitmodules'
+      - 'duckdb'
+      - 'duckdb-compat'
+      - 'datazoo-http'
+      - 'datazoo-banner'
+      - 'posthog-telemetry'
+      - 'extension-ci-tools'
+      - '.github/workflows/**'
+      - 'scripts/smoke_test.py'
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # a run that may be publishing is never cut off
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  # a release must report the version of its tag: jira_version() and the file's metadata come from this literal
+  version-matches-tag:
+    name: Version matches the tag
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          want="${GITHUB_REF_NAME#v}"
+          grep -qF "JIRA_VERSION = \"$want\";" src/ext/jira_extension.cpp ||
+            { echo "src/ext/jira_extension.cpp does not say $want"; exit 1; }
+
+  build-v1-5:
+    name: Build (v1.5.6)
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v1.5-variegata
+    with:
+      duckdb_version: v1.5.6
+      ci_tools_version: v1.5-variegata
+      extension_name: jira
+      # every arch for every run: the smoke test loads all four
+      reduced_ci_mode: disabled
+      exclude_archs: 'osx_amd64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads'
+
+  build-v2-0:
+    name: Build (v2.0.1)
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
+    with:
+      duckdb_version: v2.0.1
+      ci_tools_version: v2.0-cyanoptera
+      reduced_ci_mode: disabled
+      extension_name: jira
+      exclude_archs: 'osx_amd64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads'
+
+  smoke-v1-5:
+    name: Smoke test (v1.5.6)
+    needs: build-v1-5
+    uses: ./.github/workflows/_extension_smoke_test.yml
+    with:
+      duckdb_version: v1.5.6
+      extension_name: jira
+
+  smoke-v2-0:
+    name: Smoke test (v2.0.1)
+    needs: build-v2-0
+    uses: ./.github/workflows/_extension_smoke_test.yml
+    with:
+      duckdb_version: v2.0.1
+      extension_name: jira
+
+  # only for a tag, only after every artifact of the line has loaded, and only if the tag names the version
+  deploy-v1-5:
+    name: Deploy (v1.5.6)
+    needs: [smoke-v1-5, version-matches-tag]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/_extension_deploy.yml
+    with:
+      extension_name: jira
+      duckdb_version: v1.5.6
+
+  deploy-v2-0:
+    name: Deploy (v2.0.1)
+    needs: [smoke-v2-0, version-matches-tag]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/_extension_deploy.yml
+    with:
+      extension_name: jira
+      duckdb_version: v2.0.1
