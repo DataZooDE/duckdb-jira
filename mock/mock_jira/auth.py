@@ -12,14 +12,14 @@ class User:
     name: str  # login, empty for the anonymous user
     account_id: str = ""
     time_zone: str = "UTC"
-    hidden_projects: frozenset[str] = frozenset({"DEV", "SUP", "HR"})
+    hidden_projects: frozenset[str] = frozenset({"DEV", "SUP", "HR", "OLD"})
     sees_restricted: bool = False
     may_delete: bool = False
 
 
 ANONYMOUS = User("")
 ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True, True)
-AGENT = User("agent@example.com", "712020:a0000002", "America/New_York", frozenset({"HR"}))
+AGENT = User("agent@example.com", "712020:a0000002", "America/New_York", frozenset({"HR", "OLD"}))
 
 
 class BadBearer(Exception):

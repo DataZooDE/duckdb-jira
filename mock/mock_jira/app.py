@@ -14,7 +14,7 @@ from .errors import ApiError, error
 from .render import Renderer
 from .store import Store
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "validation", "notifyUsers", "deleteSubtasks", "returnIssue"} | search.MEMBERS
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue"} | search.MEMBERS
 
 
 @dataclass

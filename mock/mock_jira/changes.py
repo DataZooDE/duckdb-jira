@@ -6,6 +6,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_status": "Fertig", "category": "indeterminate", "issues": ["SUP-2"]}      (the issues are moved into it)
 {"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
 {"add_comment": "DEV-1", "count": 30}       {"add_worklog": "DEV-1"}       (count: 1 if not given)
+{"delete_project": "OLD"}                                                (its issues stay)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -27,7 +28,7 @@ from .store import now
 from .write_fields import FieldWriter, change_item
 
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
-         "add_users")
+         "add_users", "delete_project")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
@@ -120,13 +121,13 @@ def add_child(store, what: str, issue_id: int, count: int) -> None:
 def add_projects(store, wanted: int | list[str | dict[str, str]]) -> None:
     for project in [f"P{n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted:
         named = project if isinstance(project, dict) else {"key": project, "name": f"Project {project}"}
-        store.insert("project", key=named["key"], name=named["name"], lead=ADMIN.account_id)
+        store.insert("project", key=named["key"], name=named["name"], lead=ADMIN.account_id, archived=False)
 
 
 def add_users(store, count: int) -> None:
     for n in range(1, count + 1):
         store.insert("person", account_id=f"712020:b{n:07}", display_name=f"User {n:03}", email=None, active=True,
-                     time_zone="UTC")
+                     time_zone="UTC", account_type="atlassian")
 
 
 def check(changes: Any) -> list[dict[str, Any]]:
@@ -167,6 +168,8 @@ def apply(store, changes: Any) -> None:
             add_child(store, "worklog", issue(wanted["add_worklog"])["id"], wanted.get("count", 1))
         elif "add_projects" in wanted:
             add_projects(store, wanted["add_projects"])
+        elif "delete_project" in wanted:
+            store.con.execute("DELETE FROM project WHERE key = ?", [wanted["delete_project"]])
         elif "add_users" in wanted:
             add_users(store, wanted["add_users"])
         else:

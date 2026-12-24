@@ -18,7 +18,9 @@ PEOPLE = [  # account id, name, email (None: hidden by the profile), active, tim
     ("712020:a0000005", "Priya Raman", "priya@example.com", True, "Asia/Kolkata"),
     ("712020:a0000006", "Former Colleague", None, False, "UTC"),
 ]
+APP = ("712020:a0000007", "Build Robot", None, True, "UTC")  # an app is a user too (M-17)
 DEV, SUP, HR = 10000, 10001, 10002
+OLD = 10003  # archived, without issues
 TASK, BUG, STORY, EPIC, SUBTASK = 10001, 10002, 10003, 10004, 10005
 TODO, PROGRESS, DONE = 10010, 10011, 10012
 
@@ -37,10 +39,12 @@ def adf(*paragraphs: str) -> str:
 
 def load(store) -> None:
     rng = random.Random(7)
-    for account_id, name, email, active, zone in PEOPLE:
-        store.insert("person", account_id=account_id, display_name=name, email=email, active=active, time_zone=zone)
+    for account_id, name, email, active, zone in [*PEOPLE, APP]:
+        store.insert("person", account_id=account_id, display_name=name, email=email, active=active, time_zone=zone,
+                     account_type="app" if account_id == APP[0] else "atlassian")
     for id_, key, name in ((DEV, "DEV", "Pump Controller"), (SUP, "SUP", "Kundendienst & Support"), (HR, "HR", "Personal")):
-        store.insert("project", id=id_, key=key, name=name, lead=PEOPLE[0][0])
+        store.insert("project", id=id_, key=key, name=name, lead=PEOPLE[0][0], archived=False)
+    store.insert("project", id=OLD, key="OLD", name="Altanlagen", lead=PEOPLE[2][0], archived=True)
     for id_, name, subtask, level in ((TASK, "Task", False, 0), (BUG, "Bug", False, 0), (STORY, "Story", False, 0),
                                       (EPIC, "Epic", False, 1), (SUBTASK, "Sub-task", True, -1)):
         store.insert("issuetype", id=id_, name=name, subtask=subtask, level=level)
