@@ -24,8 +24,9 @@ def check_document(value: Any) -> str:
 
 
 class FieldWriter:
-    def __init__(self, store, user: User) -> None:
+    def __init__(self, store, user: User, past_sprints: bool = False) -> None:
         self.store, self.user = store, user
+        self.past_sprints = past_sprints  # a control call may set a list: an issue keeps the sprints it was in
 
     def prepare(self, fields: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
         """Stored values and errors by field id. Observed: a field that cannot be set hides all other errors."""
@@ -70,6 +71,8 @@ class FieldWriter:
             case "options":
                 return [self._option(f, v) for v in value]
             case "sprints":
+                if self.past_sprints and isinstance(value, list):
+                    return [int(v) for v in value]
                 if isinstance(value, bool) or not isinstance(value, (int, float)):  # one number, though it reads as a list
                     self._fail("Number value expected as the Sprint id.")
                 return [int(value)]

@@ -152,7 +152,7 @@ def apply(store, changes: Any) -> None:
             delete(store, issue(wanted["delete"])["id"])
         elif "edit" in wanted:
             row = issue(wanted["edit"])
-            values, errors = FieldWriter(store, ADMIN).prepare(wanted.get("fields", {}))
+            values, errors = FieldWriter(store, ADMIN, past_sprints=True).prepare(wanted.get("fields", {}))
             if errors:
                 raise ApiError(400, **errors)
             change(store, render, ADMIN, row, values)

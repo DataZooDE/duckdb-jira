@@ -43,8 +43,8 @@ A query on `j.issues` goes from top to bottom:
 | `test/duckdb` | logins and scans with several threads, and every fault at every request | `make site_test`; `make site_sanitize` |
 | `test/sql/mock` | SQL against the mock | `make test_mock` |
 | `test/sql/stories` | whole sessions of users, in DuckDB's test runner and in a stock CLI with the loadable extension | `make test_stories`; `make cloud_stories` on a real site |
-| `README.md` | its examples and tables, in a stock CLI against the mock | `make test_readme` |
 | the last three again | with DuckDB itself built with AddressSanitizer and UBSan, or with ThreadSanitizer | `make asan`, `make tsan` |
+| `README.md` | its examples and tables, in a stock CLI against the mock | `make test_readme` |
 | `mock/tests`, `mock/contract` | the mock itself; the assumptions about Jira, on the mock and on a real site | `make mock_test`, `make mock_contract`, `make cloud_contract` |
 
 `make test` runs all but the sanitizers and what needs a real site. `scripts/test_on_1.5.6.sh` runs the same on DuckDB 1.5.6.
