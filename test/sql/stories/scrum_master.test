@@ -2,8 +2,8 @@
 # description: STORY: a scrum master reports a sprint: what was planned, what is done, what moved over from the sprint before
 # group: [jira_stories]
 # Holds on any site: answers are compared with the same question asked another way.
-# Needs a board with sprints. JIRA_STORY_POINTS_FIELD is the number field of the points, such as customfield_10016: its label differs
-# from site to site. If spike S-1 fails, it is the column that jira_describe names for that field.
+# JIRA_STORY_SPRINT_PROJECT is a project that has a board with sprints, and epics; the mock's support project has neither.
+# JIRA_STORY_POINTS_FIELD is the number field of the points, such as customfield_10016: its label differs from site to site. If spike S-1 fails, it is the column that jira_describe names for that field.
 
 #= from slice 3
 require jira
@@ -16,7 +16,7 @@ require-env JIRA_STORY_EMAIL
 
 require-env JIRA_STORY_API_TOKEN
 
-require-env JIRA_STORY_PROJECT
+require-env JIRA_STORY_SPRINT_PROJECT
 
 require-env JIRA_STORY_POINTS_FIELD
 
@@ -27,11 +27,11 @@ statement ok
 CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
 
 statement ok
-ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_SPRINT_PROJECT}']);
 
 # the board and its sprints
 statement ok
-SET VARIABLE board = (SELECT min(id::BIGINT)::VARCHAR FROM j.boards WHERE type IN ('scrum', 'simple') AND project_key = '${JIRA_STORY_PROJECT}');
+SET VARIABLE board = (SELECT min(id::BIGINT)::VARCHAR FROM j.boards WHERE type IN ('scrum', 'simple') AND project_key = '${JIRA_STORY_SPRINT_PROJECT}');
 
 query I
 SELECT count(*) > 0 AND count(*) = count(DISTINCT id) AND bool_and(state IN ('closed', 'active', 'future'))
@@ -88,7 +88,7 @@ true
 
 # the release plan
 query I
-SELECT count(*) = (SELECT count(DISTINCT id) FROM j.versions) AND bool_and(project_key = '${JIRA_STORY_PROJECT}') IS NOT FALSE FROM j.versions;
+SELECT count(*) = (SELECT count(DISTINCT id) FROM j.versions) AND bool_and(project_key = '${JIRA_STORY_SPRINT_PROJECT}') IS NOT FALSE FROM j.versions;
 ----
 true
 

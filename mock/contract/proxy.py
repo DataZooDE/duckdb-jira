@@ -193,7 +193,8 @@ class Proxy:
     def env(self) -> dict[str, str]:
         """What the SQL tests are given. No secret is in it."""
         env = {"JIRA_STORY_URL": self.url, "JIRA_STORY_HOST": urlsplit(self.url).netloc, "JIRA_STORY_EMAIL": STORY_EMAIL,
-               "JIRA_STORY_API_TOKEN": PLACEHOLDER, "JIRA_STORY_PROJECT": self.project, "JIRA_STORY_LABEL": self.run_label}
+               "JIRA_STORY_API_TOKEN": PLACEHOLDER, "JIRA_STORY_PROJECT": self.project,
+               "JIRA_STORY_SPRINT_PROJECT": self.project, "JIRA_STORY_LABEL": self.run_label}
         return env | ({"JIRA_STORY_POINTS_FIELD": self.points_field} if self.points_field else {})
 
     # ---------------------------------------------------------------- one request

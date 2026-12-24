@@ -489,6 +489,7 @@ def test_the_command_gets_the_proxy_and_never_the_token(base_url, search, monkey
     env = json.loads(out.read_text())
     assert status == 7
     assert env["JIRA_STORY_API_TOKEN"] == PLACEHOLDER and env["JIRA_STORY_PROJECT"] == "SUP"
+    assert env["JIRA_STORY_SPRINT_PROJECT"] == "SUP"  # there is one test project on a site
     assert env["JIRA_STORY_URL"].startswith("http://127.0.0.1:") and env["JIRA_STORY_URL"].endswith(env["JIRA_STORY_HOST"])
     assert env["JIRA_STORY_LABEL"].startswith("duckdb-jira-run-") and env["JIRA_STORY_EMAIL"] == "story@example.com"
     assert env["JIRA_STORY_POINTS_FIELD"].startswith("customfield_")

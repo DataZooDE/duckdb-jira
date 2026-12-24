@@ -74,7 +74,7 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['NOSUCHPROJECT']);
 statement ok
 ATTACH '${JIRA_STORY_HOST}' AS j (TYPE jira, PROJECTS ['${JIRA_STORY_PROJECT}']);
 
-#= only slice 1-2
+#= only slice 3
 query I
 SHOW TABLES FROM j;
 ----
@@ -87,19 +87,6 @@ sprints
 users
 versions
 worklogs
-
-#= end
-#= only slice 3
-query I
-SHOW TABLES FROM j;
-----
-boards
-components
-issues
-projects
-sprints
-users
-versions
 
 #= end
 #= from slice 4
