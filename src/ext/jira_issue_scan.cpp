@@ -308,11 +308,6 @@ std::chrono::steady_clock::time_point Now() {
 	return std::chrono::steady_clock::now() + std::chrono::seconds(names_seconds_ahead.load());
 }
 
-bool PushdownIsOn(ClientContext &context) {
-	Value on;
-	return !duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) || on.IsNull() || BooleanValue::Get(on);
-}
-
 //! Error 8, for each status column under its own name.
 void RefuseMistakes(const Pred &pred, const Metadata &metadata) {
 	for (auto &child : pred.children) {
@@ -606,6 +601,11 @@ struct NoCopy<RESULT (*)(ARGS...)> {
 
 } // namespace
 
+bool PushdownIsOn(ClientContext &context) {
+	Value on;
+	return !duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) || on.IsNull() || BooleanValue::Get(on);
+}
+
 void ChooseIssues(ClientContext &context, IssueScanBind &bind, const vector<unique_ptr<Expression>> &filters,
                   const std::function<Pred(const Expression &filter)> &read) {
 	bool any = false;
@@ -650,21 +650,26 @@ string DescribeJql(const IssueScanBind &bind) {
 	return bind.jql.order_by.empty() ? all : all + " ORDER BY " + bind.jql.order_by;
 }
 
+void ListIssues(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
+                std::vector<std::string> fields, IssueListing::MakeRange make) {
+	SearchRequest search;
+	search.jql = JqlOf(bind, sent, LISTING_ORDER);
+	search.fields = std::move(fields);
+	search.max = MOST_IDS;
+	options.listing = std::make_shared<IssueListing>(scan.site, std::move(search), scan.scope, scan.rule, std::move(make));
+}
+
 void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
                 const MakeBlock &make) {
 	auto &names = sent.ids_or_keys;
 	if (names.empty()) {
-		SearchRequest search;
-		search.jql = JqlOf(bind, sent, LISTING_ORDER);
-		search.max = MOST_IDS;
-		options.listing = std::make_shared<IssueListing>(scan.site, std::move(search), scan.scope, scan.rule,
-		                                                 [make](std::vector<IssueListing::Listed> block) {
-			                                                 std::vector<std::string> ids;
-			                                                 for (auto &issue : block) {
-				                                                 ids.push_back(std::move(issue.id));
-			                                                 }
-			                                                 return make(std::move(ids));
-		                                                 });
+		ListIssues(options, scan, bind, sent, {}, [make](std::vector<IssueListing::Listed> block) {
+			std::vector<std::string> ids;
+			for (auto &issue : block) {
+				ids.push_back(std::move(issue.id));
+			}
+			return make(std::move(ids));
+		});
 		return;
 	}
 	const auto size = scan.rule.first;

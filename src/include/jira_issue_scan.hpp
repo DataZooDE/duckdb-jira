@@ -15,6 +15,7 @@
 #include "jira_filter.hpp"
 #include "jira_issue_fetch.hpp"
 #include "jira_jql.hpp"
+#include "jira_listing.hpp"
 #include "jira_metadata.hpp"
 
 namespace duckdb {
@@ -60,6 +61,7 @@ void SetScanHints(LogicalOperator &plan);
 // ---- for comments, worklogs and changelog: an IssueScanBind as a member of their own bind data says which issues they
 // read. As a member, because LIMIT and count(*) are about other rows than issues.
 
+bool PushdownIsOn(ClientContext &context); //!< jira_pushdown
 //! All filters stay with DuckDB, which also removes what Jira finds by an old key or in another case. They can come in
 //! more than one call, and DuckDB 1.5 hands over the same ones again: they need no second decision. `read`: what a
 //! filter says about the issue, OTHER for nothing.
@@ -71,6 +73,10 @@ SentFilters SentNow(ClientContext &context, Site &site, const IssueScanBind &bin
 string DescribeJql(const IssueScanBind &bind);
 
 using MakeBlock = std::function<std::unique_ptr<datazoo::http::PageSource>(std::vector<std::string> ids_or_keys)>;
+//! The issues that a search lists, in blocks of scan.rule, for a sent that names none. `fields`: project, if the blocks
+//! need the key and project of each.
+void ListIssues(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
+                std::vector<std::string> fields, IssueListing::MakeRange make);
 //! The issues that `sent` names, or else those that a search lists, in blocks of scan.rule.
 void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
                 const MakeBlock &make);
