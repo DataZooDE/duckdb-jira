@@ -172,6 +172,8 @@ def register(app: Flask, site) -> None:
         if kind not in LINK_TYPES:
             raise ApiError(404, f"Mock: no issue link type with name '{kind}' found.")
         source, target = (issue_of(str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
+        if source["id"] == target["id"]:  # J-69, not measured; the text is invented
+            raise ApiError(400, "Mock: an issue cannot be linked to itself.")
         store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
         for row, other, phrase in ((source, target, "outward"), (target, source, "inward")):
             store.insert("changelog", issue_id=row["id"], author=g.user.account_id, created=now(),
@@ -235,7 +237,8 @@ def register(app: Flask, site) -> None:
         ids, names = [str(i) for i in sent.get("issueIdsOrKeys", [])], sent.get("fields") or []
         known_fields(names)
         eligible = (0 < len(names) <= 100 and not any(n.startswith(("*", "-")) or n in MULTI_VALUED for n in names)
-                    and not SLOW_EXPANDS & set(sent.get("expand") or []))
+                    and not SLOW_EXPANDS & set(sent.get("expand") or [])
+                    and not (site.control.links_multi_valued and "issuelinks" in names))
         limit = 1000 if eligible else 100
         if not 0 < len(ids) <= limit:
             raise BareError(400, f"You are requesting to load too many issues. You may only load a maximum of {limit:,} issues by ID "

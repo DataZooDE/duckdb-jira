@@ -45,6 +45,9 @@ class Renderer:
         self.known: dict[tuple[str, Any], Any] = {}
         self.translations = TRANSLATIONS[locale]
         self.inside = dict(zip(("comment", "worklog"), inside))  # how many come inside an issue
+        self.user = None  # who asks; None: everything is seen
+        self.hidden_ends = "left_out"  # of a link to an issue that the user cannot see: see Control
+        self.linking = True
 
     def lookup(self, table: str, id_: Any, column: str = "id") -> dict[str, Any] | None:
         if id_ is None:
@@ -161,15 +164,23 @@ class Renderer:
             "priority": self.named("priority", r["priority"]), "issuetype": self.named("issuetype", r["issuetype"])}}
 
     def links(self, issue_id: int) -> list[dict[str, Any]]:
-        """A link names the other end only (J-53): outwards from the source (the one that blocks), inwards from the target."""
+        """A link names the other end only (J-53): outwards from the source (the one that blocks), inwards from the target.
+        One of an issue to itself is there with both."""
         out = []
         for r in self.store.rows("SELECT * FROM issuelink WHERE $1 IN (blocker, blocked) ORDER BY id", [issue_id]):
-            end, other = ("outwardIssue", r["blocked"]) if r["blocker"] == issue_id else ("inwardIssue", r["blocker"])
             name = r["kind"] or "Blocks"
             number = LINK_TYPES[name]["id"]
             kind = {"id": number, "name": name, "inward": LINK_TYPES[name]["inward"], "outward": LINK_TYPES[name]["outward"],
                     "self": f"{self.base}/issueLinkType/{number}"}
-            out.append({"id": str(r["id"]), "self": f"{self.base}/issueLink/{r['id']}", "type": kind, end: self.stub(other)})
+            ends = [("outwardIssue", r["blocked"])] if r["blocker"] == issue_id else []
+            ends += [("inwardIssue", r["blocker"])] if r["blocked"] == issue_id else []
+            for end, other in ends:
+                entry = {"id": str(r["id"]), "self": f"{self.base}/issueLink/{r['id']}", "type": kind}
+                hidden = self.user and self.hidden_ends != "shown" and self.store.issue(self.user, str(other)) is None
+                if not hidden:
+                    out.append(entry | {end: self.stub(other)})
+                elif self.hidden_ends == "bare":
+                    out.append(entry)
         return out
 
     def option(self, field: Field, id_: str) -> dict[str, str]:
@@ -177,7 +188,8 @@ class Renderer:
 
     def issue(self, row: dict[str, Any], wanted: list[str] | None = None) -> dict[str, Any]:
         """wanted: field ids; None for all of them."""
-        fields = {f.id: self.value(f, row) for f in FIELDS if f.id != "issuekey" and (wanted is None or f.id in wanted)}
+        fields = {f.id: self.value(f, row) for f in FIELDS
+                  if f.id != "issuekey" and (wanted is None or f.id in wanted) and (self.linking or f.id != "issuelinks")}
         if fields.get("parent", 0) is None:
             del fields["parent"]  # J-31: an issue without a parent has no such member
         out = {"expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields", "id": str(row["id"]),

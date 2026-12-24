@@ -45,7 +45,7 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/field")
     def fields() -> Response:
-        return jsonify([f.describe() for f in store.fields()])
+        return jsonify([f.describe() for f in store.fields() if site.control.linking or f.id != "issuelinks"])
 
     @app.get(f"{API}/<any(status, priority, resolution, issuetype):table>")
     def names(table: str) -> Response:

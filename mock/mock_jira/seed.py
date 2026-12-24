@@ -156,6 +156,11 @@ def load(store) -> None:
     ids = {r["key"]: r["id"] for r in store.rows("SELECT id, key FROM issue")}
     for blocker, blocked in (("DEV-4", "DEV-6"), ("DEV-7", "SUP-2")):
         store.insert("issuelink", blocker=ids[blocker], blocked=ids[blocked])
+    # One that somebody still waits for: an open story of the development blocks an open issue of the support.
+    still_open = [store.one("SELECT i.id FROM issue i JOIN issuetype t ON t.id = i.issuetype WHERE i.project = ? AND "
+                            "t.level = 0 AND i.status <> ? AND NOT i.restricted ORDER BY i.id", [p, DONE])["id"]
+                  for p in (DEV, SUP)]
+    store.insert("issuelink", blocker=still_open[0], blocked=still_open[1])
     # One comment that a role alone may read, edited by somebody else a day later.
     store.con.execute("UPDATE comment SET update_author = ?, updated = updated + INTERVAL 1 DAY, visibility = ? WHERE id = "
                       "(SELECT c.id FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'DEV-5' ORDER BY c.id "
