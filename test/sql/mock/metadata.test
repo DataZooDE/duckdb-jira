@@ -37,16 +37,20 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 query I
 SHOW TABLES FROM j;
 ----
+comments
 issues
+worklogs
 
 query II
-SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'j';
+SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'j' ORDER BY table_name;
 ----
+comments	BASE TABLE
 issues	BASE TABLE
+worklogs	BASE TABLE
 
 query III
 SELECT column_name, ordinal_position, data_type FROM information_schema.columns
-WHERE table_catalog = 'j' AND ordinal_position <= 4 ORDER BY ordinal_position;
+WHERE table_catalog = 'j' AND table_name = 'issues' AND ordinal_position <= 4 ORDER BY ordinal_position;
 ----
 id	1	VARCHAR
 key	2	VARCHAR
@@ -100,7 +104,7 @@ severity_10036	Severity	DOUBLE
 # the same columns in the same order as the table has
 query I
 SELECT (SELECT list(column_name) FROM jira_describe('j', 'issues'))
-     = (SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'j');
+     = (SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'j' AND table_name = 'issues');
 ----
 true
 
@@ -138,7 +142,7 @@ summary	false
 statement error
 SELECT * FROM jira_describe('j', 'isues');
 ----
-Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues
+Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, comments, worklogs
 
 statement error
 SELECT * FROM jira_describe('memory', 'issues');

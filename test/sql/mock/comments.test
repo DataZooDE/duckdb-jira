@@ -1,0 +1,747 @@
+# name: test/sql/mock/comments.test
+# description: comments and worklogs: every one once or an error, whatever changes or fails between the requests; the requests; what WHERE sends
+# group: [jira]
+# JIRA_MOCK_URL2: a pause is remembered per site for the whole process, and some faults ask for one.
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL2
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+# One line per request, without our own order: of a search its fields and JQL, of a fetch the number of issues and the fields.
+statement ok
+CREATE VIEW asked AS
+SELECT replace(CASE r->>'$.path'
+    WHEN '/rest/api/3/search/jql' THEN concat('search ', r->>'$.body.fields', ' ', r->>'$.body.jql')
+    WHEN '/rest/api/3/issue/bulkfetch' THEN concat('fetch ', json_array_length(r->'$.body.issueIdsOrKeys'), ' ', r->>'$.body.fields')
+    ELSE concat(replace(r->>'$.path', '/rest/api/3/', ''), ' ' || (r->>'$.args.startAt')) END, ' ORDER BY created ASC, key ASC', '') AS request
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r);
+
+# --- the columns
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE j.comments);
+----
+id	VARCHAR
+issue_id	VARCHAR
+issue_key	VARCHAR
+project_key	VARCHAR
+author	STRUCT(id VARCHAR, "name" VARCHAR)
+update_author	STRUCT(id VARCHAR, "name" VARCHAR)
+body	VARCHAR
+created	TIMESTAMP WITH TIME ZONE
+updated	TIMESTAMP WITH TIME ZONE
+visibility	STRUCT("type" VARCHAR, "value" VARCHAR)
+
+query TT
+SELECT column_name, duckdb_type FROM jira_describe('j', 'worklogs');
+----
+id	VARCHAR
+issue_id	VARCHAR
+issue_key	VARCHAR
+project_key	VARCHAR
+author	STRUCT(id VARCHAR, "name" VARCHAR)
+update_author	STRUCT(id VARCHAR, "name" VARCHAR)
+comment	VARCHAR
+started	TIMESTAMP WITH TIME ZONE
+time_spent_seconds	BIGINT
+created	TIMESTAMP WITH TIME ZONE
+updated	TIMESTAMP WITH TIME ZONE
+
+# --- the rows are those of Jira, value by value
+
+statement ok
+CREATE TABLE raw AS
+SELECT i->>'id' AS issue_id, i->>'key' AS issue_key, i->'fields' AS f
+FROM (SELECT unnest(from_json(body->'$.issues', '["JSON"]')) AS i FROM jira_request('j', 'POST', '/rest/api/3/search/jql',
+  body := '{"jql": "project IS NOT EMPTY", "maxResults": 100, "fields": ["project", "comment", "worklog"]}'));
+
+statement ok
+CREATE TABLE raw_comments AS
+SELECT c->>'id' AS id, issue_id, issue_key, f->>'$.project.key' AS project_key, c->>'$.author.accountId' AS author,
+  c->>'$.updateAuthor.displayName' AS editor, jira_adf_text(c->'body') AS body, (c->>'created')::TIMESTAMPTZ AS created,
+  (c->>'updated')::TIMESTAMPTZ AS updated, c->>'$.visibility.value' AS visible_to
+FROM (SELECT issue_id, issue_key, f, unnest(from_json(f->'$.comment.comments', '["JSON"]')) AS c FROM raw);
+
+statement ok
+CREATE TABLE raw_worklogs AS
+SELECT w->>'id' AS id, issue_id, issue_key, f->>'$.project.key' AS project_key, w->>'$.author.accountId' AS author,
+  w->>'$.updateAuthor.displayName' AS editor, jira_adf_text(w->'comment') AS comment, (w->>'started')::TIMESTAMPTZ AS started,
+  (w->>'timeSpentSeconds')::BIGINT AS seconds, (w->>'created')::TIMESTAMPTZ AS created, (w->>'updated')::TIMESTAMPTZ AS updated
+FROM (SELECT issue_id, issue_key, f, unnest(from_json(f->'$.worklog.worklogs', '["JSON"]')) AS w FROM raw);
+
+query II
+SELECT (SELECT count(*) FROM raw_comments), (SELECT count(*) FROM raw_worklogs);
+----
+55	17
+
+query I
+SELECT count(*) FROM ((SELECT id, issue_id, issue_key, project_key, author.id, update_author.name, body, created, updated, visibility.value FROM j.comments)
+  EXCEPT ALL FROM raw_comments);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM raw_comments EXCEPT ALL
+  (SELECT id, issue_id, issue_key, project_key, author.id, update_author.name, body, created, updated, visibility.value FROM j.comments));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT id, issue_id, issue_key, project_key, author.id, update_author.name, comment, started, time_spent_seconds, created, updated FROM j.worklogs)
+  EXCEPT ALL FROM raw_worklogs);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM raw_worklogs EXCEPT ALL
+  (SELECT id, issue_id, issue_key, project_key, author.id, update_author.name, comment, started, time_spent_seconds, created, updated FROM j.worklogs));
+----
+0
+
+query TTTT
+SELECT issue_key, visibility, author.name <> update_author.name, updated > created FROM j.comments WHERE visibility IS NOT NULL;
+----
+DEV-5	{'type': role, 'value': Developers}	true	true
+
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0
+
+# counted without a column, and a column twice
+query II
+SELECT (SELECT count(*) FROM j.comments), (SELECT count(*) FROM (SELECT id, id AS again FROM j.worklogs WHERE id = again));
+----
+55	17
+
+# --- the requests: ids, then blocks of 100 issues, and no more if nothing is missing
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT body FROM j.comments;
+
+statement ok
+SELECT time_spent_seconds FROM dev.worklogs;
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","comment"]
+search ["id"] project IN (10000)
+fetch 39 ["project","worklog"]
+
+# --- more than an issue brings: all of them from its own list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "DEV-4", "count": 250}, {"add_comment": "DEV-7", "count": 21}, {"add_comment": "DEV-10", "count": 20}, {"add_worklog": "DEV-4", "count": 25}, {"add_worklog": "DEV-10", "count": 20}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query III
+SELECT count(*), count(DISTINCT id), count(*) FILTER (issue_key = 'DEV-4' AND project_key = 'DEV') FROM j.comments;
+----
+346	346	250
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.worklogs;
+----
+62	62
+
+# each page of a list begins with the last comment of the one before
+query T
+SELECT regexp_replace(request, '\d{5}', 'N') FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","comment"]
+issue/N/comment 0
+issue/N/comment 99
+issue/N/comment 198
+issue/N/comment 0
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","worklog"]
+issue/N/worklog 0
+
+# with PROJECTS these issues are looked at once more, as a list does not say where its issue is now
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM dev.comments;
+----
+298	298
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE '%/comment%';
+----
+search ["id"] project IN (10000)
+fetch 39 ["project","comment"]
+fetch 2 ["project"]
+
+# short pages, blocks of a page of ids, and one or many streams
+foreach streams 1 4 16
+
+statement ok
+SET jira_max_streams = ${streams};
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 7, "max_id_page": 9, "comments_inside": 1, "worklogs_inside": 1}');
+
+foreach catalog j dev
+
+query I
+SELECT (SELECT count(*) FROM ${catalog}.comments) = (SELECT count(DISTINCT id) FROM ${catalog}.comments);
+----
+true
+
+endloop
+
+query IIII
+SELECT count(*), count(DISTINCT id), (SELECT count(*) FROM dev.comments), (SELECT count(*) FROM j.worklogs) FROM j.comments;
+----
+346	346	298	62
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 5000, "max_id_page": 5000, "comments_inside": 20, "worklogs_inside": 20}');
+
+endloop
+
+statement ok
+RESET jira_max_streams;
+
+# LIMIT is about comments, not about issues
+query I
+SELECT count(id) FROM (SELECT id FROM j.comments LIMIT 100);
+----
+100
+
+query I
+SELECT count(id) FROM (SELECT id FROM j.comments WHERE issue_key = 'DEV-4' LIMIT 1);
+----
+1
+
+# --- something changes between the requests
+
+# one more, written after the issue was read, is there once
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "do": {"add_comment": "DEV-7"}}]');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.comments WHERE issue_key = 'DEV-7';
+----
+22	22
+
+# and between two pages of its list
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-4/comment", "skip": 1, "do": {"add_comment": "DEV-4", "count": 60}}]');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.comments WHERE issue_key = 'DEV-4';
+----
+310	310
+
+# an issue is deleted after it was read, and between two pages of its list: none of the others is missing
+foreach catalog j dev
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-4/comment", "skip": ${skip}, "do": {"delete": "DEV-4"}}]');
+
+query II
+SELECT count(*) FILTER (issue_key = 'DEV-7'), count(*) FILTER (issue_key NOT IN ('DEV-4', 'DEV-7') AND project_key = 'DEV') FROM ${catalog}.comments;
+----
+22	27
+
+query I
+SELECT count(*) FROM ${catalog}.issues WHERE key = 'DEV-4';
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "DEV-4", "count": 250}, {"add_comment": "DEV-7", "count": 22}, {"add_comment": "DEV-10", "count": 20}]');
+
+endloop
+
+endloop
+
+# a list that is not found although its issue is there: an error, not an issue without comments
+foreach catalog j dev
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "status": 404, "message": "No such list."}]');
+
+statement error
+SELECT id FROM ${catalog}.comments;
+----
+<REGEX>:.*Jira 404 on GET /rest/api/3/issue/\d+/comment.*: No such list\..*
+
+endloop
+
+# a comment is deleted between two pages: the last one read is no longer where it was, so the list begins again
+statement ok
+CREATE TABLE seven AS SELECT id FROM j.comments WHERE issue_key = 'DEV-7';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 10}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "skip": 1, "set": {"comments": [{"id": "99999"}, {"id": "99998"}], "total": 21}}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.comments WHERE issue_key = 'DEV-7' AND id IN (FROM seven);
+----
+22	22
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'issue/%/comment 0';
+----
+2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "skip": 1, "times": 100, "set": {"comments": [{"id": "99999"}, {"id": "99998"}], "total": 21}}]');
+
+statement error
+SELECT id FROM j.comments WHERE issue_key = 'DEV-7';
+----
+The comments of issue DEV-7 changed each time while they were read, so some could be missing. Run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 5000}');
+
+# --- an answer that says itself that something is missing
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "set": {"comments": []}}]');
+
+statement error
+SELECT id FROM j.comments;
+----
+Jira's comments of issue DEV-7 ended early: 0 of 22 came; the result would be incomplete
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "set": {"total": null}}]');
+
+statement error
+SELECT id FROM j.comments;
+----
+<REGEX>:.*Jira's comments of issue \d+ came without a list or its total, so some could be missing.*
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "set": {"comments": [{"id": "5"}, {"id": "5"}], "total": 2}}]');
+
+statement error
+SELECT id FROM j.comments;
+----
+<REGEX>:.*Jira's comments of issue \d+ came with 5 twice, so another could be missing.*
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7/comment", "set": {"comments": [{"body": null}], "total": 1}}]');
+
+statement error
+SELECT id FROM j.comments;
+----
+<REGEX>:.*Jira's comments of issue \d+ came with one that has no usable id.*
+
+# an issue that comes without the field: its list decides
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}}}]}}]');
+
+query II
+SELECT count(*), min(issue_key) FROM j.comments WHERE issue_id = '10001';
+----
+2	DEV-1
+
+# --- values that do not fit are NULL, and are listed
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "worklog": {"total": 1, "worklogs": [{"id": "7", "timeSpentSeconds": "long", "started": "soon"}]}}}]}}]');
+
+query TTTT
+SELECT id, time_spent_seconds, started, author FROM j.worklogs WHERE issue_id = '10001';
+----
+7	NULL	NULL	NULL
+
+query TTTTT
+FROM jira_conversion_failures() ORDER BY column_name;
+----
+worklogs	started	7	"soon"	TIMESTAMP WITH TIME ZONE
+worklogs	time_spent_seconds	7	"long"	BIGINT
+
+# --- issues that Jira cannot deliver
+
+foreach table comments worklogs
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+CREATE OR REPLACE TABLE whole AS SELECT id FROM j.${table};
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 2, "issue_errors": ["DEV-2", "SUP-3"], "message": "Try again."}]');
+
+query II
+SELECT count(*) = (SELECT count(*) FROM whole), count(*) = count(DISTINCT id) FROM j.${table};
+----
+true	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 100, "issue_errors": ["DEV-2"], "message": "Try again."}]');
+
+statement error
+SELECT id FROM j.${table};
+----
+Jira could not deliver issue 10002, although asked several times: Try again. Without it the result would be incomplete. Run the statement again later
+
+endloop
+
+# also when they are looked at again
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "times": 2, "issue_errors": ["DEV-4"], "message": "Try again."}]');
+
+query I
+SELECT count(*) FROM dev.comments WHERE issue_key = 'DEV-4';
+----
+250
+
+# --- whatever goes wrong at whichever request: one more try brings all rows, or it is an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+CREATE OR REPLACE TABLE whole AS SELECT id FROM dev.comments;
+
+foreach path search/jql issue/bulkfetch issue/DEV-4/comment
+
+foreach skip 0 1 2
+
+foreach fault "status":429,"headers":{"Retry-After":"0"} "status":503,"headers":{"Retry-After":"0"} "status":504,"headers":{"Retry-After":"0"} "drop":"before" "drop":"after"
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "skip": ${skip}, ${fault}}]');
+
+query II
+SELECT count(*) = (SELECT count(*) FROM whole), count(*) = count(DISTINCT id) FROM dev.comments;
+----
+true	true
+
+endloop
+
+endloop
+
+endloop
+
+# the requests in their order: search, fetch, three pages and one, the second look
+foreach skip 0 1 2 3 4 5 6
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "status": 500}]');
+
+statement error
+SELECT id FROM dev.comments;
+----
+Jira 500 on
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "cut": 40}]');
+
+statement error
+SELECT id FROM dev.comments;
+----
+the answer is not valid JSON
+
+# the token is revoked: Jira answers as to nobody from then on
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "revoke": true}]');
+
+statement error
+SELECT id FROM dev.comments;
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "DEV-4", "count": 250}, {"add_comment": "DEV-7", "count": 22}]');
+
+endloop
+
+# also before the first rows of a LIMIT
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "revoke": true}]');
+
+statement error
+SELECT id FROM j.comments LIMIT 1;
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- PROJECTS
+
+query T
+SELECT DISTINCT project_key FROM dev.comments;
+----
+DEV
+
+query II
+SELECT (SELECT count(*) FROM dev.comments) + (SELECT count(*) FROM sup.comments), (SELECT count(*) FROM dev.worklogs) + (SELECT count(*) FROM sup.worklogs);
+----
+55	17
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "HR-1", "count": 30}, {"add_worklog": "HR-1"}, {"add_comment": "SUP-2", "count": 30}]');
+
+query III
+SELECT (SELECT count(*) FROM dev.comments WHERE issue_key = 'HR-1'), (SELECT count(*) FROM dev.worklogs WHERE issue_key = 'HR-1'),
+  (SELECT count(*) FROM j.comments WHERE issue_key = 'HR-1');
+----
+0	0	30
+
+query I
+SELECT count(*) FROM dev.comments WHERE issue_id = (SELECT id FROM j.issues WHERE key = 'HR-1');
+----
+0
+
+query T
+SELECT DISTINCT issue_key FROM dev.comments WHERE issue_key IN ('HR-1', 'SUP-2', 'DEV-1');
+----
+DEV-1
+
+# no list is asked for of an issue that is outside
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM dev.comments WHERE issue_key = 'HR-1';
+----
+0
+
+query T
+FROM asked;
+----
+fetch 1 ["project","comment"]
+
+# an issue moves to another project after it was listed, and after it was read
+statement ok
+SET VARIABLE moved = (SELECT id FROM j.issues WHERE key = 'SUP-2');
+
+foreach path issue/bulkfetch issue/SUP-2/comment
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", "do": {"move": "SUP-2", "to": "HR"}}]');
+
+query II
+SELECT count(*) FILTER (issue_id = getvariable('moved')), count(*) > 20 FROM sup.comments;
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2", "count": 30}]');
+
+endloop
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- what WHERE sends: which issues
+
+statement ok
+CREATE OR REPLACE TABLE raw_comments AS FROM j.comments;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM raw_comments WHERE issue_key IN ('DEV-1', 'SUP-3')) AND count(*) > 0 FROM j.comments WHERE issue_key IN ('DEV-1', 'SUP-3');
+----
+true
+
+query I
+SELECT count(*) FROM j.comments WHERE issue_id = 10001;
+----
+2
+
+query I
+SELECT count(*) FROM j.comments WHERE issue_key = 'no key';
+----
+0
+
+query T
+FROM asked;
+----
+fetch 2 ["project","comment"]
+fetch 1 ["project","comment"]
+
+statement ok
+SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE key IN ('DEV-1', 'DEV-2', 'DEV-3'));
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.comments WHERE issue_id IN getvariable('ids');
+----
+3
+
+query I
+SELECT count(*) = (SELECT count(*) FROM raw_comments WHERE project_key = 'DEV') AND count(*) > 0 FROM j.comments WHERE project_key = 'DEV';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'project/search%';
+----
+fetch 3 ["project","comment"]
+search ["id"] project IN (10000)
+fetch 39 ["project","comment"]
+
+# a new comment moves `updated` of its issue, so a lower bound for `created` chooses issues
+foreach op > >=
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM raw_comments WHERE created ${op} TIMESTAMPTZ '2026-01-20') AND count(*) > 0 FROM j.comments WHERE created ${op} TIMESTAMPTZ '2026-01-20';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request LIKE 'search%';
+----
+<REGEX>:search \["id"\] updated >= "2026-01-(19|20) \d\d:\d\d"
+
+endloop
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.comments WHERE created BETWEEN TIMESTAMPTZ '2026-01-20' AND TIMESTAMPTZ '2026-02-20' AND body LIKE '%x%';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "updated >= [^<]*",\s*"Reads": "ids from the search, then comments: a request per 100 issues, and more for each issue that has many",\s*"Checked by DuckDB Alone": .*
+
+# nothing else about a comment says something about its issue
+foreach where created<TIMESTAMPTZ'2026-01-20' created=TIMESTAMPTZ'2026-01-20' updated>=TIMESTAMPTZ'2026-01-20' id='10001' author.id='x' (issue_key='DEV-1'OR"body"='x') issue_key<>'DEV-1' project_key<>'DEV'
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.comments WHERE ${where};
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)".*"Checked by DuckDB Alone": .*
+
+query I
+SELECT (SELECT count(*) FROM j.comments WHERE ${where}) = (SELECT count(*) FROM raw_comments WHERE ${where});
+----
+true
+
+endloop
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM dev.worklogs WHERE issue_key IN ('DEV-1', 'DEV-2');
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads 2 issues by key\)",\s*"Reads": "worklogs: a request per 100 issues, and more for each issue that has many".*
+
+# with pushdown off all issues are read
+statement ok
+SET jira_pushdown = false;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.comments WHERE issue_key = 'DEV-1';
+----
+2
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","comment"]
+
+statement ok
+RESET jira_pushdown;
+
+# a prepared statement asks anew
+statement ok
+PREPARE of_issue AS SELECT count(*) FROM j.comments WHERE issue_key = $1;
+
+query I
+EXECUTE of_issue('DEV-1');
+----
+2
+
+query I
+EXECUTE of_issue('DEV-5');
+----
+3
+
+# two scans that differ only in PROJECTS or in the table stay two scans
+query III
+SELECT (SELECT count(*) FROM dev.comments), (SELECT count(*) FROM sup.comments), (SELECT count(*) FROM sup.worklogs);
+----
+7	48	12
+
+# --- rich text as documents
+
+statement ok
+ATTACH '' AS doc (TYPE jira, SECRET j, RICH_TEXT 'adf');
+
+query I
+SELECT count(*) FROM (SELECT id, jira_adf_text(body) FROM doc.comments EXCEPT SELECT id, body FROM raw_comments);
+----
+0
+
+query I
+SELECT DISTINCT body->>'$.type' FROM doc.comments;
+----
+doc
+
+# --- read-only
+
+statement error
+INSERT INTO j.comments (issue_key, body) VALUES ('DEV-1', 'x');
+----
+'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
