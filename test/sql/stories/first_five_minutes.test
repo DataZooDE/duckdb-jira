@@ -78,9 +78,11 @@ ATTACH '${JIRA_STORY_HOST}' AS j (TYPE jira, PROJECTS ['${JIRA_STORY_PROJECT}'])
 query I
 SHOW TABLES FROM j;
 ----
+components
 issues
 projects
 users
+versions
 
 #= end
 #= only slice 3

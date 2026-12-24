@@ -33,9 +33,11 @@ ATTACH '' AS a (TYPE jira, SECRET agent);
 query I
 SHOW TABLES FROM j;
 ----
+components
 issues
 projects
 users
+versions
 
 # --- the rows
 
