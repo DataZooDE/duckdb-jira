@@ -253,6 +253,14 @@ The search answer can also carry `warnings`, among them that the result was cut 
   null is not empty" for each kind of field; the mock cannot tell the two apart. The real site agrees for the kinds in J-57.
 - **A long `IN` list is sent as it is**: 20 000 values are fine (J-58).
 
+## Lists that are paged by a number (package 3A)
+
+- **A list ends only at an empty page.** A short one need not be the last.
+- **The page after a full one repeats its last row.** If nothing on it was seen before, rows were removed meanwhile, others can have moved to a page that was
+  read already, and the scan fails. It costs a row per page. **Not noticed:** a row removed after a short page, and a project that is renamed so that it moves
+  in front of the place where the scan reads; Jira has no order that does not change.
+- **A row that is in two lists, or comes twice as others moved, is shown once.**
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

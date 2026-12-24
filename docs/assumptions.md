@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-58: what has been checked
+# API assumptions J-1 … J-59: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -86,7 +86,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-44 | The bulk changelog takes at most 10 field ids; the error text is invented. | 10 are accepted, 11 are 400 (measured); the text is not recorded | `test_children.py` |
 | J-45 | Every answer to a logged-in request has `X-AACCOUNTID`, the account id of `/myself`, also an empty search; with a wrong token or without login it is missing (M-12). | Measured: search, `bulkfetch`, `/field`, `/jql/parse`, `/issue/<id>`. "Wrong" was a wrong token with an e-mail address that is no user's | `test_every_answer_of_a_login…` |
 | J-46 | Everybody an issue shows is in `/users/search`, with the same `displayName` (M-22). | Measured for **one person** only (assignee, reporter and creator of all test issues). Inactive users and customers **not checked** | none |
-| J-47 | A new comment, a new worklog, a transition and an edit move `updated`; an edit that stores the same value does not; a child that gets a parent or is edited leaves the parent's `updated` (M-9). | Measured. Editing or deleting a comment or worklog, links, attachments, versions and sprints are **not checked** | `test_what_moves_updated` |
+| J-47 | A new comment, a new worklog, a transition and an edit move `updated`; an edit that stores the same value does not; a child that gets a parent or is edited leaves the parent's `updated` (M-9). | Measured. The new `updated` is exactly the `created` of a comment, and 5 to 9 ms after that of a worklog (8 of each), never before it. Editing or deleting a comment or worklog, links, attachments, versions and sprints are **not checked** | `test_what_moves_updated`, `test_an_issue_is_never_older…` |
 | J-48 | `PUT /issue/<id>?returnIssue=true` answers 200 with an issue that has only the edited fields (all of them for an empty edit), as they are stored; `returnIssue=false` is 204 (M-7). | Measured | `test_return_issue_answers…` |
 | J-49 | `properties` can be set with a create, an edit, a comment and a worklog. A search and `bulkfetch` return those named in `properties`; comments and worklogs only with `expand=properties`, never inside an issue (M-5). A search shows a new issue with its marker after about a second. | Measured (6 creates, 1.1 to 1.2 s) | `test_a_marker_in_the_properties` |
 | J-50 | `resolution IS EMPTY` is true exactly where `resolution` is null, also after a transition to Done and back (M-4). | Measured (team); depends on the workflow | `test_status_category_by_id…` |
@@ -98,6 +98,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-56 | A number or key in JQL can also mean the *name* of another project: `project IN (10000)` finds a project named `10000` too. For a status the id wins. The scan relies on neither: a name or id that is ambiguous is not sent, or stays checked by DuckDB. | **Not checked** (the mock takes the reading that finds the most) | `test_a_name_that_is_the_id_or_key…` |
 | J-57 | `IS EMPTY` is true exactly where the field comes as `null` (labels: as an empty list), `IS NOT EMPTY` everywhere else: resolution, duedate, a number field, assignee, reporter, priority, labels, parent, description, status, issuetype, created. | Measured (team). **Not checked**: users who are inactive or deleted, option fields, other custom fields | `test_empty_means_without_a_value` |
 | J-58 | A list in `IN` may have 20 000 values (180 kB of JQL), and all of them count. | Measured (team), on `id` | `test_a_long_list_of_values` |
+| J-59 | `/project/search` lists only live projects unless `status` names others; an archived one carries `archived: true`. | Measured: `status=live&status=archived` is accepted, and without `status` the live ones come. **Not checked**: an archived project (the site has none), and a user who is no admin | `test_lists.py` |
 
 ## Measured times (M-2)
 

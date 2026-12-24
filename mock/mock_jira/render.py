@@ -56,7 +56,7 @@ class Renderer:
         p = self.lookup("person", account_id, "account_id")
         if p is None:
             return None
-        out = {"self": f"{self.base}/user?accountId={account_id}", "accountId": account_id, "accountType": "atlassian",
+        out = {"self": f"{self.base}/user?accountId={account_id}", "accountId": account_id, "accountType": p["account_type"],
                "displayName": p["display_name"], "active": p["active"], "timeZone": p["time_zone"]}
         return out | ({"emailAddress": p["email"]} if p["email"] else {})
 

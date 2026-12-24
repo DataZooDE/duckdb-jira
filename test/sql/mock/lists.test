@@ -1,0 +1,295 @@
+# name: test/sql/mock/lists.test
+# description: the paged lists, on the tables projects and users: every row once or an error, and no request more than
+# needed. A list ends at an empty page.
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS a (TYPE jira, SECRET agent);
+
+query I
+SHOW TABLES FROM j;
+----
+issues
+projects
+users
+
+# --- the rows
+
+query IIIIIII
+SELECT id, key, name, type, style, lead, archived FROM j.projects ORDER BY key;
+----
+10000	DEV	Pump Controller	software	classic	{'id': '712020:a0000001', 'name': Mara Lindqvist}	false
+10002	HR	Personal	software	classic	{'id': '712020:a0000001', 'name': Mara Lindqvist}	false
+9000	OLD	Altanlagen	software	classic	{'id': '712020:a0000003', 'name': Jürgen Weiß}	true
+10001	SUP	Kundendienst & Support	software	classic	{'id': '712020:a0000001', 'name': Mara Lindqvist}	false
+
+query IIIIII
+SELECT * FROM j.users ORDER BY id;
+----
+712020:a0000001	Mara Lindqvist	admin@example.com	true	atlassian	Europe/Berlin
+712020:a0000002	Tomasz Wrona	agent@example.com	true	atlassian	America/New_York
+712020:a0000003	Jürgen Weiß	NULL	true	atlassian	Europe/Berlin
+712020:a0000004	Zoë 🚀 Ngata	zoe@example.com	true	atlassian	Pacific/Auckland
+712020:a0000005	Priya Raman	priya@example.com	true	atlassian	Asia/Kolkata
+712020:a0000006	Former Colleague	NULL	false	atlassian	UTC
+712020:a0000007	Build Robot	NULL	true	app	UTC
+
+# only some columns, in another order, and none at all
+query TIT
+SELECT name, active, id FROM j.users WHERE type = 'app';
+----
+Build Robot	true	712020:a0000007
+
+query I
+SELECT count(*) FROM j.projects;
+----
+4
+
+# what the user sees, and PROJECTS; users are not bound by it
+query I
+SELECT key FROM a.projects ORDER BY key;
+----
+DEV
+SUP
+
+query I
+SELECT key FROM dev.projects;
+----
+DEV
+
+query I
+SELECT count(*) FROM dev.users;
+----
+7
+
+query IIII
+SELECT column_name, field_id, duckdb_type, custom FROM jira_describe('j', 'projects');
+----
+id	NULL	VARCHAR	false
+key	NULL	VARCHAR	false
+name	NULL	VARCHAR	false
+type	NULL	VARCHAR	false
+style	NULL	VARCHAR	false
+lead	NULL	STRUCT(id VARCHAR, "name" VARCHAR)	false
+archived	NULL	BOOLEAN	false
+
+query II
+SELECT column_name, duckdb_type FROM jira_describe('j', 'users');
+----
+id	VARCHAR
+name	VARCHAR
+email	VARCHAR
+active	BOOLEAN
+type	VARCHAR
+time_zone	VARCHAR
+
+# --- requests: the rows, and one empty page
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT * FROM j.users;
+
+query I
+SELECT json_extract_string(r, '$.args.startAt') FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) r);
+----
+0
+7
+
+# more rows than a page. A full page is followed by one that repeats its last row, to notice removed rows.
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_projects": 120}, {"add_users": 120}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.projects;
+----
+124	124
+
+query I
+SELECT json_extract_string(r, '$.args.startAt') FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) r);
+----
+0
+99
+124
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.users;
+----
+127	127
+
+# the users' pages are shorter than asked for: nothing says whether one is full
+query I
+SELECT json_extract_string(r, '$.args.startAt') FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) r);
+----
+0
+100
+127
+
+# a short page is not the last
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.users;
+----
+7	7
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.projects;
+----
+4	4
+
+# --- a row that moves to another page is there once
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "skip": 1, "do": {"add_projects": ["AAA"]}}]');
+
+query I
+SELECT key FROM j.projects ORDER BY key;
+----
+DEV
+HR
+OLD
+SUP
+
+# --- a row that is removed before the next page would take another one with it: an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "skip": 1, "do": {"delete_project": "DEV"}}]');
+
+statement error
+SELECT key FROM j.projects;
+----
+IO Error: Rows were removed from GET /rest/api/3/project/search while it was read, so others could be missing. Run the statement again
+
+# --- answers that cannot be a list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "times": 10, "set": {"values": [{"id": "10000", "key": "DEV"}]}}]');
+
+statement error
+SELECT key FROM j.projects;
+----
+IO Error: Jira brought the same rows twice for GET /rest/api/3/project/search
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": null}}]');
+
+statement error
+SELECT key FROM j.projects;
+----
+IO Error: Jira answered GET /rest/api/3/project/search without a list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": [{"key": "DEV"}]}}]');
+
+statement error
+SELECT key FROM j.projects;
+----
+IO Error: Jira answered GET /rest/api/3/project/search with a row without its id
+
+# --- one more try brings all rows; a fault that stays is an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/users/search", "status": 503, "headers": {"Retry-After": "0"}}]');
+
+query I
+SELECT count(*) FROM j.users;
+----
+7
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/users/search", "skip": 1, "status": 500}]');
+
+statement error
+SELECT id FROM j.users;
+----
+Jira 500 on GET /rest/api/3/users/search
+
+# --- may not browse users
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"browse_users": false}');
+
+statement error
+SELECT id FROM j.users;
+----
+IO Error: Jira 403 on GET /rest/api/3/users/search: Mock: you may not browse users and groups. The user of secret 'j' may not do this
+
+# --- a login that stops working between two pages
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "skip": 1, "revoke": true}]');
+
+statement error
+SELECT key FROM j.projects;
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/users/search", "skip": 1, "revoke": true}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+statement error
+SELECT id FROM j.users;
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

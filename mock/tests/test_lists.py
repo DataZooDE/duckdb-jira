@@ -48,7 +48,7 @@ def test_more_projects_and_users_than_one_page(client, mock):
     assert (len(found), len(keys), len(set(keys))) == (3, 123, 123)
     found = list(pages(client, f"{API}/users/search"))
     ids = [u["accountId"] for page in found for u in page]
-    assert (len(found), len(ids), len(set(ids))) == (3, 126, 126)
+    assert (len(found), len(ids), len(set(ids))) == (3, 127, 127)
     r = client.post(f"{API}/jql/parse", json={"queries": ["project = P120"]}).json()
     assert "errors" not in r["queries"][0]
 
@@ -78,7 +78,7 @@ def test_odd_pages_of_users(client):
 def test_a_short_page_is_not_the_last(client, mock):
     mock.post("/config", json={"max_list_page": 2}).raise_for_status()
     found = list(pages(client, f"{API}/users/search", maxResults=100))
-    assert [len(page) for page in found] == [2, 2, 2]
+    assert [len(page) for page in found] == [2, 2, 2, 1]
     r = client.get(f"{API}/project/search", params={"maxResults": 100}).json()
     assert (r["maxResults"], len(r["values"]), r["isLast"]) == (2, 2, False)
 
@@ -91,3 +91,24 @@ def test_the_lead_of_a_project_comes_only_if_asked(client):
     assert [p["lead"]["displayName"] for p in asked] == ["Mara Lindqvist"] * 3
     r = client.get(f"{API}/project/search", params={"expand": "leed"})
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown expand 'leed'"])
+
+
+@pytest.mark.assumption("J-59")  # assumed, not checked on a site: without status only live projects are listed
+def test_archived_projects_come_only_if_asked(client, mock):
+    plain = client.get(f"{API}/project/search").json()["values"]
+    assert [p["key"] for p in plain] == ["DEV", "HR", "SUP"] and not any("archived" in p for p in plain)
+    both = client.get(f"{API}/project/search", params={"status": ["live", "archived"]}).json()["values"]
+    assert [(p["key"], p.get("archived", False)) for p in both] == [("DEV", False), ("HR", False), ("OLD", True), ("SUP", False)]
+    r = client.get(f"{API}/project/search", params={"status": "gone"})
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown status 'gone'"])
+
+
+def test_an_app_is_a_user_too(client):
+    users = client.get(f"{API}/users/search").json()
+    assert [u["accountType"] for u in users] == ["atlassian"] * 6 + ["app"]
+
+
+def test_a_project_can_be_removed(client, mock):
+    change(mock, {"delete_project": "OLD"})
+    r = client.get(f"{API}/project/search", params={"status": ["live", "archived"]}).json()
+    assert [p["key"] for p in r["values"]] == ["DEV", "HR", "SUP"]

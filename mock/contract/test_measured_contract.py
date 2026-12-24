@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 from jira_site import API, LABEL, STABLE, settle
@@ -153,6 +155,21 @@ def test_what_moves_updated(site, few):
     assert not moves(edit)  # the same value again
     assert moves(lambda: site.post(f"{url}/comment", {"body": doc("moves")}))
     assert moves(lambda: site.post(f"{url}/worklog", {"timeSpentSeconds": 60}, notifyUsers="false"))
+
+
+@pytest.mark.assumption("J-47")
+def test_an_issue_is_never_older_than_its_newest_comment(site, few):
+    """A filter on `created` of comments asks for issues that were updated then or later."""
+    url = f"{API}/issue/{few[4]}"
+    early = {}
+    for what, body, params in (("comment", {"body": doc("time")}, {}), ("worklog", {"timeSpentSeconds": 60}, {"notifyUsers": "false"})):
+        early[what] = []
+        for _ in range(8):
+            made = datetime.fromisoformat(site.post(f"{url}/{what}", body, **params).json()["created"])
+            issue = datetime.fromisoformat(site.get(url, fields="updated").json()["fields"]["updated"])
+            early[what].append(round((made - issue).total_seconds() * 1000))
+    print("the comment is younger than its issue by ms:", early)
+    assert max(early["comment"] + early["worklog"]) <= 0, early
 
 
 @pytest.mark.assumption("J-48")

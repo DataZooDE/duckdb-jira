@@ -29,8 +29,9 @@ def register(app: Flask, site) -> None:
             raise ApiError(404, f"No project could be found with key '{key}'.")
         return found
 
-    def projects() -> list[dict[str, Any]]:
-        return [p for p in store.rows("SELECT * FROM project ORDER BY key") if p["key"] not in g.user.hidden_projects]
+    def projects(status: tuple[str, ...] = ("live",)) -> list[dict[str, Any]]:
+        return [p for p in store.rows("SELECT * FROM project ORDER BY key")
+                if p["key"] not in g.user.hidden_projects and ("archived" if p["archived"] else "live") in status]
 
     @app.get(f"{API}/myself")
     def myself() -> Response:
@@ -63,8 +64,12 @@ def register(app: Flask, site) -> None:
         asked = [e for e in request.args.get("expand", "").split(",") if e]
         if g.strict and set(asked) - {"lead"}:
             raise ApiError(400, f"mock strict mode: unknown expand '{sorted(set(asked) - {'lead'})[0]}'")
-        return jsonify(page([g.render.project(p["id"]) | ({"lead": g.render.person(p["lead"])} if "lead" in asked else {})
-                             for p in projects()]))
+        status = request.args.getlist("status") or ["live"]
+        if g.strict and set(status) - {"live", "archived"}:
+            raise ApiError(400, f"mock strict mode: unknown status '{sorted(set(status) - {'live', 'archived'})[0]}'")
+        return jsonify(page([g.render.project(p["id"]) | ({"archived": True} if p["archived"] else {})
+                             | ({"lead": g.render.person(p["lead"])} if "lead" in asked else {})
+                             for p in projects(tuple(status))]))
 
     @app.get(f"{API}/project/<key>")
     def project(key: str) -> Response:
