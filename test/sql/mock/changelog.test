@@ -1,0 +1,665 @@
+# name: test/sql/mock/changelog.test
+# description: changelog: a row per changed field, every change once or an error; pages that split an issue; the requests; what WHERE sends
+# group: [jira]
+# JIRA_MOCK_URL2: a pause is remembered per site for the whole process, and some faults ask for one.
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL2
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# several fields in one change, and an issue with several changes
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "DEV-1", "fields": {"summary": "one"}}, {"edit": "DEV-1", "fields": {"summary": "two", "priority": {"id": "1"}}}, {"edit": "DEV-1", "fields": {"summary": "three"}}, {"edit": "DEV-2", "fields": {"labels": ["leak"]}}, {"edit": "DEV-2", "fields": {"labels": []}}, {"move": "SUP-2", "to": "DEV"}]');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+# One line per request: of a search its fields and JQL, of a fetch the number of issues and the fields, of a changelog
+# the number of issues, the field ids and the token.
+statement ok
+CREATE VIEW asked AS
+SELECT replace(CASE r->>'$.path'
+    WHEN '/rest/api/3/search/jql' THEN concat('search ', r->>'$.body.fields', ' ', r->>'$.body.jql')
+    WHEN '/rest/api/3/issue/bulkfetch' THEN concat('fetch ', json_array_length(r->'$.body.issueIdsOrKeys'), ' ', r->>'$.body.fields')
+    WHEN '/rest/api/3/changelog/bulkfetch' THEN concat('changelog ', json_array_length(r->'$.body.issueIdsOrKeys'),
+        ' ' || (r->>'$.body.fieldIds'), ' after ' || (r->>'$.body.nextPageToken'))
+    ELSE replace(r->>'$.path', '/rest/api/3/', '') END, ' ORDER BY created ASC, key ASC', '') AS request
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r);
+
+# --- the columns
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE j.changelog);
+----
+id	VARCHAR
+issue_id	VARCHAR
+issue_key	VARCHAR
+project_key	VARCHAR
+author	STRUCT(id VARCHAR, "name" VARCHAR)
+created	TIMESTAMP WITH TIME ZONE
+field_id	VARCHAR
+field	VARCHAR
+from_id	VARCHAR
+from_text	VARCHAR
+to_id	VARCHAR
+to_text	VARCHAR
+
+query TT
+SELECT column_name, duckdb_type FROM jira_describe('j', 'changelog') WHERE column_name IN ('author', 'created');
+----
+author	STRUCT(id VARCHAR, "name" VARCHAR)
+created	TIMESTAMP WITH TIME ZONE
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'j' AND table_name = 'changelog';
+----
+12
+
+# --- the rows are those of Jira, value by value. The oracle reads every issue's history from its own list (J-22), which
+# has ISO texts and nulls; the table reads the bulk shape, with milliseconds and without null members
+
+statement ok
+CREATE TABLE issues_raw AS
+SELECT i->>'id' AS issue_id, i->>'key' AS issue_key, i->>'$.fields.project.key' AS project_key
+FROM (SELECT unnest(from_json(body->'$.issues', '["JSON"]')) AS i FROM jira_request('j', 'POST', '/rest/api/3/search/jql',
+  body := '{"jql": "project IS NOT EMPTY", "maxResults": 100, "fields": ["project"]}'));
+
+statement ok
+CREATE TABLE raw (id VARCHAR, issue_id VARCHAR, issue_key VARCHAR, project_key VARCHAR, author VARCHAR, author_name VARCHAR,
+  created TIMESTAMPTZ, field_id VARCHAR, field VARCHAR, from_id VARCHAR, from_text VARCHAR, to_id VARCHAR, to_text VARCHAR);
+
+# every issue with a history has its own list; one request each
+statement ok
+SET VARIABLE body = (SELECT json_object('issueIdsOrKeys', list(issue_id))::VARCHAR FROM issues_raw);
+
+statement ok
+SET VARIABLE histories = (SELECT list(body->'$.issueChangeLogs') FROM jira_request('j', 'POST', '/rest/api/3/changelog/bulkfetch',
+  body := getvariable('body')));
+
+statement ok
+CREATE TABLE with_history AS
+SELECT h->>'issueId' AS issue_id FROM (SELECT unnest(from_json(getvariable('histories')[1], '["JSON"]')) AS h);
+
+foreach key DEV-1 DEV-2 SUP-2
+
+statement ok
+INSERT INTO raw
+WITH c AS (SELECT unnest(from_json(body->'$.values', '["JSON"]')) AS c FROM jira_request('j', 'GET', '/rest/api/3/issue/${key}/changelog')),
+items AS (SELECT c, unnest(from_json(c->'items', '["JSON"]')) AS i FROM c)
+SELECT c->>'id', r.issue_id, r.issue_key, r.project_key, c->>'$.author.accountId', c->>'$.author.displayName', (c->>'created')::TIMESTAMPTZ,
+  i->>'fieldId', i->>'field', i->>'from', i->>'fromString', i->>'to', i->>'toString'
+FROM items, issues_raw r WHERE r.issue_key = (SELECT key FROM jira_query('j', 'key = ${key}'));
+
+endloop
+
+query II
+SELECT count(*) > 8, count(DISTINCT issue_key) FROM raw;
+----
+true	3
+
+statement ok
+CREATE VIEW read AS
+SELECT id, issue_id, issue_key, project_key, author.id, author.name, created, field_id, field, from_id, from_text, to_id, to_text
+FROM j.changelog;
+
+query I
+SELECT count(*) FROM (FROM raw EXCEPT ALL FROM read);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM read WHERE issue_id IN (SELECT issue_id FROM raw) EXCEPT ALL FROM raw);
+----
+0
+
+query I
+SELECT count(DISTINCT issue_id) = (SELECT count(*) FROM with_history) FROM j.changelog;
+----
+true
+
+# a change with several fields is a row per field; a value that is none is NULL, an empty one stays ''
+query TT
+SELECT field_id, to_id FROM j.changelog WHERE issue_key = 'DEV-1' AND to_text = 'two' OR issue_key = 'DEV-1' AND field_id = 'priority' ORDER BY field_id;
+----
+priority	1
+summary	NULL
+
+query I
+SELECT count(*) = count(DISTINCT (id, field_id)) FROM j.changelog;
+----
+true
+
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0
+
+statement ok
+CREATE TABLE expected AS FROM read;
+
+# the same with the author as in the table, for filters
+statement ok
+CREATE TABLE old AS FROM j.changelog;
+
+# --- the requests: ids alone are listed 5000 at a time and asked for 1000 at a time
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM expected) FROM j.changelog;
+----
+true
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+changelog 81
+
+# key and project come with the listing
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(DISTINCT issue_key) > 3 FROM j.changelog;
+----
+true
+
+query T
+FROM asked;
+----
+search ["project"] project IS NOT EMPTY
+changelog 81
+
+# --- an issue whose history is spread over pages, and issues in no order within a page
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+query I
+SELECT count(*) FROM (FROM expected EXCEPT ALL FROM read);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM read EXCEPT ALL FROM expected);
+----
+0
+
+# 2 changes a page: the history of DEV-1 comes in two, and each names the token of the page before
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.changelog WHERE issue_key = 'DEV-1';
+----
+5
+
+query T
+SELECT regexp_replace(request, 'after .*', 'after a token') FROM asked;
+----
+fetch 1 ["project"]
+changelog 1
+changelog 1 after a token
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 5000}');
+
+# several blocks, in parallel
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 9, "max_list_page": 3}');
+
+query I
+SELECT count(*) FROM (FROM expected EXCEPT ALL FROM read);
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM expected) FROM j.changelog;
+----
+true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 5000, "max_list_page": 5000}');
+
+# --- field_id is sent; DuckDB checks again
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE field_id = 'status') AND count(*) > 0 FROM j.changelog WHERE field_id = 'status';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request LIKE 'changelog%';
+----
+changelog 81 ["status"]
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE field_id IN ('summary', 'labels')) FROM j.changelog WHERE field_id IN ('summary', 'labels', NULL, 'summary');
+----
+true
+
+query T
+SELECT request FROM asked WHERE request LIKE 'changelog%';
+----
+changelog 81 ["summary","labels"]
+
+# an OR of the same column is an IN
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE field_id IN ('priority', 'labels')) FROM j.changelog WHERE field_id = 'priority' OR field_id = 'labels';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request LIKE 'changelog%';
+----
+changelog 81 ["priority","labels"]
+
+statement ok
+SET VARIABLE fields = ['resolution', NULL];
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE field_id = 'resolution') FROM j.changelog WHERE field_id IN getvariable('fields');
+----
+true
+
+query T
+SELECT request FROM asked WHERE request LIKE 'changelog%';
+----
+changelog 81 ["resolution"]
+
+# two contradicting filters: one is sent, DuckDB applies both
+query I
+SELECT count(*) FROM j.changelog WHERE field_id = 'status' AND field_id = 'summary';
+----
+0
+
+# nothing has a field of an empty list
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET VARIABLE fields = []::VARCHAR[];
+
+query I
+SELECT count(*) FROM j.changelog WHERE field_id IN getvariable('fields');
+----
+0
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'changelog%';
+----
+0
+
+# what is not sent: more than 10 values, a field that the site does not list, the display name, times, other comparisons
+foreach where field_id<>'status' field_id='Status' field_id='nonsense' field_id='issuekey' field_id='status'OR("field"='Key') field_id='summary'OR(field_id='nope') field_id~~'stat%' field='Status' field_id='status'OR(issue_key='DEV-1') created>=TIMESTAMPTZ'2026-02-01' created<TIMESTAMPTZ'2026-02-01' id>'0' author.id='712020:a0000001' from_text=''
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT (SELECT count(*) FROM j.changelog WHERE ${where}) = (SELECT count(*) FROM old WHERE ${where});
+----
+true
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'changelog%[%';
+----
+0
+
+endloop
+
+foreach column from_id field_id
+
+query I
+SELECT (SELECT count(*) FROM j.changelog WHERE ${column} IS NULL) = (SELECT count(*) FROM old WHERE ${column} IS NULL);
+----
+true
+
+endloop
+
+# more than 10 values are not sent
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE field_id IN ('status', 'summary', 'labels', 'priority', 'resolution')) FROM j.changelog WHERE field_id IN ('status', 'summary', 'labels', 'priority', 'resolution', 'components', 'versions', 'fixVersions', 'duedate', 'assignee', 'reporter');
+----
+true
+
+query I
+SELECT count(*) FROM asked WHERE request LIKE 'changelog%[%';
+----
+0
+
+# and one of two filters can be
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE field_id IN ('status', 'summary', 'labels')) FROM j.changelog WHERE field_id IN ('status', 'summary', 'labels', 'priority', 'resolution', 'components', 'versions', 'fixVersions', 'duedate', 'assignee', 'reporter') AND field_id IN ('status', 'summary', 'labels');
+----
+true
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.changelog WHERE field_id = 'status' AND field = 'x';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)",\s*"Field Ids": "status",\s*"Reads": "ids from the search, then changelog: a request per 1000 issues and page of changes",\s*"Checked by DuckDB Alone": "[^"]*field[^_][^"]*".*
+
+query II
+EXPLAIN (FORMAT json) SELECT id, issue_key FROM dev.changelog WHERE issue_key IN ('DEV-1', 'DEV-2');
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads 2 issues by key\)",\s*"Reads": "changelog: a request per 1000 issues and page of changes.*
+
+# --- which issues
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM old WHERE issue_key = 'DEV-1') FROM j.changelog WHERE issue_key IN ('DEV-1', 'dev-2', 'DEV-9999', 'no key');
+----
+true
+
+query T
+FROM asked;
+----
+fetch 3 ["project"]
+changelog 2
+
+# the old key of a moved issue brings the issue under its new key, which DuckDB does not let through
+statement ok
+SET VARIABLE moved = (SELECT key FROM jira_query('j', 'key = SUP-2'));
+
+query I
+SELECT count(*) FROM j.changelog WHERE issue_key = 'SUP-2';
+----
+0
+
+query I
+SELECT count(*) > 0 FROM j.changelog WHERE issue_key = getvariable('moved') AND field_id = 'project';
+----
+true
+
+statement ok
+SET VARIABLE ids = (SELECT list(issue_id) FROM issues_raw WHERE issue_key IN ('DEV-1', 'DEV-2'));
+
+statement ok
+SET VARIABLE ids = list_append(getvariable('ids'), NULL);
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.changelog WHERE issue_id IN getvariable('ids');
+----
+8
+
+query T
+FROM asked;
+----
+fetch 2 ["project"]
+changelog 2
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.changelog WHERE issue_id IN (NULL);
+----
+0
+
+query I
+SELECT count(*) FROM j.changelog WHERE issue_key = 'DEV-1' AND issue_key = 'DEV-2';
+----
+0
+
+# PROJECTS: named and listed issues of other projects have no rows
+query III
+SELECT count(*) = (SELECT count(*) FROM expected WHERE project_key = 'DEV'), bool_and(project_key = 'DEV'), bool_and(issue_key LIKE 'DEV-%') FROM dev.changelog;
+----
+true	true	true
+
+query I
+SELECT count(*) = (SELECT count(*) FROM expected WHERE project_key = 'SUP') AND count(*) > 0 FROM sup.changelog;
+----
+true
+
+query I
+SELECT count(*) FROM sup.changelog WHERE issue_key = 'DEV-1';
+----
+0
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM dev.changelog WHERE issue_key = 'DEV-1';
+----
+5
+
+# with PROJECTS the issues are looked at once more after their changes were read: they can have moved meanwhile
+query T
+FROM asked;
+----
+fetch 1 ["project"]
+changelog 1
+fetch 1 ["project"]
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM expected WHERE project_key = 'DEV') FROM dev.changelog;
+----
+true
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'project/search%';
+----
+search ["id"] project IN (10000)
+changelog 40
+fetch 20 ["project"]
+
+query I
+SELECT count(*) = (SELECT count(*) FROM expected WHERE project_key = 'DEV') AND count(*) > 0 FROM j.changelog WHERE project_key = 'DEV';
+----
+true
+
+# the projects view of a moved issue: it leaves between the listing and the look after its changes
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "do": {"move": "DEV-2", "to": "HR"}}]');
+
+query II
+SELECT count(*) FILTER (issue_key LIKE 'HR-%' OR issue_key = 'DEV-2'), count(*) > 0 FROM dev.changelog;
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "DEV-1", "fields": {"summary": "one"}}, {"edit": "DEV-1", "fields": {"summary": "two"}}, {"edit": "DEV-1", "fields": {"summary": "three"}}]');
+
+# --- a deleted or anonymous author, two changes in one millisecond, empty sides, and values that do not fit
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "set": {"issueChangeLogs": [{"issueId": "10001", "changeHistories": [
+  {"id": "1", "created": 1767598212345, "items": [{"field": "status", "fieldId": "status", "fromString": "", "to": "1", "toString": "A"}]},
+  {"id": "2", "created": 1767598212345, "author": {"accountId": "712020:gone"}, "items": [{"field": "Link"}]},
+  {"id": "3", "created": "soon", "author": null, "items": [{"field": 7, "fieldId": "x", "toString": {"a": 1}}]},
+  {"id": "4", "created": 99999999999999999999, "author": "somebody", "items": []}]}]}}]');
+
+query TTTTTTTT
+SELECT id, issue_id, author, epoch_ms(created), field_id, field, from_text, to_text FROM j.changelog WHERE issue_id = 10001 ORDER BY id;
+----
+1	10001	NULL	1767598212345	status	status	(empty)	A
+2	10001	{'id': '712020:gone', 'name': NULL}	1767598212345	NULL	Link	NULL	NULL
+3	10001	NULL	NULL	x	NULL	NULL	NULL
+
+query TT
+SELECT column_name, id FROM jira_conversion_failures() WHERE table_name = 'changelog' ORDER BY ALL;
+----
+created	3
+field	3
+to_text	3
+
+# --- broken pages and faults: an error, never fewer rows
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "times": 100, "set": {"nextPageToken": "MA=="}}]');
+
+statement error
+SELECT count(*) FROM j.changelog;
+----
+Jira's changelog runs in a loop
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "set": {"issueChangeLogs": [{"issueId": "99999", "changeHistories": [{"id": "1", "items": []}]}]}}]');
+
+statement error
+SELECT count(*) FROM j.changelog;
+----
+Jira's changelog/bulkfetch: the answer has changes of issue 99999, which was not asked for
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "set": {"issueChangeLogs": null}}]');
+
+statement error
+SELECT count(*) FROM j.changelog;
+----
+Jira's changelog/bulkfetch: the answer has no list 'issueChangeLogs'
+
+# issues that could not be delivered are asked for again; if they never are, it is an error
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 2, "issue_errors": ["DEV-1"], "message": "Try again."}]');
+
+query I
+SELECT count(*) FROM j.changelog WHERE issue_key = 'DEV-1';
+----
+4
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 100, "issue_errors": ["DEV-1"], "message": "Try again."}]');
+
+statement error
+SELECT count(*) FROM j.changelog WHERE issue_key = 'DEV-1';
+----
+Jira could not deliver issue
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+# at the listing, at a later page of changes, and at the look after them
+foreach skip 0 1 2 3
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "times": 100, "status": 500}]');
+
+statement error
+SELECT count(issue_key) FROM dev.changelog;
+----
+500
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "times": 100, "cut": 40}]');
+
+statement error
+SELECT count(issue_key) FROM dev.changelog;
+----
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "revoke": true}]');
+
+statement error
+SELECT count(issue_key) FROM dev.changelog;
+----
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+endloop
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- pushdown off, and prepared statements
+
+statement ok
+SET jira_pushdown = false;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) > 0 FROM j.changelog WHERE field_id = 'status';
+----
+true
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+changelog 81
+
+statement ok
+RESET jira_pushdown;
+
+statement ok
+PREPARE of_issue AS SELECT count(*) FROM j.changelog WHERE issue_key = $1 AND field_id = 'status';
+
+query I
+EXECUTE of_issue('DEV-4');
+----
+1
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+EXECUTE of_issue('DEV-5');
+----
+0
+
+query T
+SELECT request FROM asked WHERE request LIKE 'changelog%';
+----
+changelog 1 ["status"]

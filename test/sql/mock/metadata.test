@@ -38,6 +38,7 @@ query I
 SHOW TABLES FROM j;
 ----
 boards
+changelog
 comments
 components
 issues
@@ -51,6 +52,7 @@ query II
 SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'j' ORDER BY ALL;
 ----
 boards	BASE TABLE
+changelog	BASE TABLE
 comments	BASE TABLE
 components	BASE TABLE
 issues	BASE TABLE
@@ -154,7 +156,7 @@ summary	false
 statement error
 SELECT * FROM jira_describe('j', 'isues');
 ----
-Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, projects, users, versions, components, boards, sprints, comments, worklogs
+Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, projects, users, versions, components, boards, sprints, comments, worklogs, changelog
 
 statement error
 SELECT * FROM jira_describe('memory', 'issues');
