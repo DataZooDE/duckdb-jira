@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-63: what has been checked
+# API assumptions J-1 … J-68: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -103,6 +103,8 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused, and the text for it, are **not checked** | `test_story_issues_are_put_into_a_sprint…` |
 | J-62 | A page token of the bulk changelog goes on behind the last change it brought; it is no position. A new change, or an issue deleted between two pages, moves no other change. `fieldIds` with an unknown id answers 200. | Tested (team), on issues of the run; `fieldIds` probed (team) | `test_a_page_token_of_the_changelog…` |
 | J-63 | A new link is in the history of both ends, as `field` `Link` without a field id, the other key in `to` and a phrase in `toString` ("This work item blocks …"). It moves `updated` of both, and stays in the history when the other end is deleted. | Measured in one team-managed project. Removing a link is **not checked** | `test_links_contract.py` |
+| J-64 | `GET /status` holds the statuses of team-managed projects, each with `scope.project.id`; shared ones have no such member. Those of a project that the login cannot see are left out. | **Not checked** on a real site; the shape follows the OpenAPI document. If it fails, `statuses` is not to be released as it is. Hidden projects need a second user | `test_the_statuses_of_the_project_are_in_the_list…` (not yet run on a site), `test_lists.py`, `statuses.test` |
+| J-68 | Every status that an issue shows, and each `to_id` of its history, is in `/status`. A deleted status is not. | **Not checked** on a real site | `test_every_status_of_an_issue_and_of_its_history…` (not yet run on a site) |
 
 ## Measured times (M-2)
 

@@ -270,3 +270,27 @@ def test_an_issue_without_any_of_the_fields_has_no_object_for_them(site, run, fe
     stable(site, lambda: brought("resolution") == [{"resolution": None}] * 2)
     assert brought("customfield_99999999") == ["none"] * 2
     assert brought("customfield_99999999", "resolution") == [{"resolution": None}] * 2
+
+
+@pytest.mark.assumption("J-64")
+def test_the_statuses_of_the_project_are_in_the_list_of_statuses(site):
+    """Also those of a team-managed project, each with that project; the statuses of others are shared and name none."""
+    project = site.get(f"{API}/project/{site.project}").json()
+    listed = {s["id"]: s for s in site.get(f"{API}/status").json()}
+    own = {s["id"] for t in site.get(f"{API}/project/{site.project}/statuses").json() for s in t["statuses"]}
+    assert own and own <= set(listed)
+    scopes = {listed[i].get("scope", {}).get("project", {}).get("id") for i in own}
+    assert scopes == ({project["id"]} if project["style"] == "next-gen" else {None})  # next-gen: team-managed
+
+
+@pytest.mark.assumption("J-68")  # a deleted status is not tried
+def test_every_status_of_an_issue_and_of_its_history_is_in_the_list_of_statuses(site, few):
+    issue = few[5]
+    move(site, issue, "indeterminate")
+    move(site, issue, "done")
+    listed = {s["id"] for s in site.get(f"{API}/status").json()}
+    shown = {site.get(f"{API}/issue/{i}", fields="status").json()["fields"]["status"]["id"] for i in few[2:]}
+    r = site.post(f"{API}/changelog/bulkfetch", {"issueIdsOrKeys": [issue], "fieldIds": ["status"]}).json()
+    entered = {item["to"] for log in r["issueChangeLogs"] for h in log["changeHistories"] for item in h["items"]
+               if item.get("fieldId") == "status"}
+    assert len(entered) >= 2 and shown | entered <= listed
