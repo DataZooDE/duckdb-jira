@@ -31,12 +31,11 @@ namespace http = datazoo::http;
 using http::PageSource;
 using http::PageStep;
 
-namespace {
-
-//! A text, or a whole number as one. Empty for anything else.
 string IdText(yyjson_val *value) {
 	return yyjson_is_uint(value) ? std::to_string(yyjson_get_uint(value)) : JsonText(value);
 }
+
+namespace {
 
 // ------------------------------------------------------------------ paging
 

@@ -62,6 +62,9 @@ struct ListTable {
 
 TableSpec ListSpec(ListTable table);
 
+//! A text, or a whole number as one, as an ID column shows it. Empty for anything else.
+string IdText(duckdb_yyjson::yyjson_val *value);
+
 //! Every row of one list, each once, in the order of the pages, after the login is proven; for `ranges`. `array` and
 //! `id` as in ListTable. The row lives only during the call.
 void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array, const string &id,
