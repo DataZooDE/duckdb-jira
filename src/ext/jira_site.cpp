@@ -145,7 +145,7 @@ std::shared_ptr<http::Transport> OpenTransport(ClientContext &context, const Ori
 	}
 	if (!path.empty()) {
 		try {
-			auto file = FileSystem::GetFileSystem(context).OpenFile(path, FileFlags::FILE_FLAGS_READ);
+			auto file = FileSystem::GetFileSystem(context).OpenFile(path, FileOpenFlags::FILE_FLAGS_READ);
 			pem.resize(static_cast<size_t>(file->GetFileSize()));
 			file->Read(&pem[0], pem.size());
 		} catch (std::exception &e) {
