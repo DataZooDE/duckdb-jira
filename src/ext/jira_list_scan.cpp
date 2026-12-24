@@ -8,6 +8,7 @@
 #include "jira_json.hpp"
 #include "jira_login_proof.hpp"
 #include "jira_expression.hpp"
+#include "jira_pushdown.hpp"
 
 #include "datazoo/http_duckdb/paged_scan.hpp"
 
@@ -33,6 +34,15 @@ using http::PageStep;
 
 string IdText(yyjson_val *value) {
 	return yyjson_is_uint(value) ? std::to_string(yyjson_get_uint(value)) : JsonText(value);
+}
+
+yyjson_val *MemberAt(yyjson_val *row, const string &member) {
+	size_t from = 0;
+	for (auto dot = member.find('.'); dot != string::npos; dot = member.find('.', from)) {
+		row = JsonMember(row, member.substr(from, dot - from).c_str());
+		from = dot + 1;
+	}
+	return JsonMember(row, member.c_str() + from);
 }
 
 namespace {
@@ -170,12 +180,6 @@ LogicalType TypeOfColumn(ListKind kind) {
 	}
 }
 
-yyjson_val *MemberAt(yyjson_val *row, const string &member) {
-	const auto dot = member.find('.');
-	return dot == string::npos ? JsonMember(row, member.c_str())
-	                           : JsonMember(JsonMember(row, member.substr(0, dot).c_str()), member.c_str() + dot + 1);
-}
-
 //! False: the value did not fit; it is NULL then.
 bool DecodeColumn(yyjson_val *value, ListKind kind, const string &of, Vector &out, idx_t row) {
 	const bool absent = !value || yyjson_is_null(value);
@@ -219,6 +223,7 @@ struct Reading {
 	const shared_ptr<const ListTable> table;
 	const Attached attached;
 	const vector<column_t> columns; //!< of the output
+	const std::map<string, string> looked_up; //!< for the LOOKUP columns
 	std::mutex lock;
 	std::unordered_set<std::string> shown; //!< ids of all lists
 
@@ -236,6 +241,11 @@ struct Reading {
 			}
 			auto &column = table->columns[columns[i]];
 			const auto value = MemberAt(row, column.member);
+			if (column.kind == ListKind::LOOKUP) { // a value that is no id is noted at the column that shows the id
+				const auto found = looked_up.find(IdText(value));
+				out.SetValue(at, found == looked_up.end() ? Value(LogicalType::VARCHAR) : Value(found->second));
+				continue;
+			}
 			if (!DecodeColumn(value, column.kind, of, out, at)) {
 				RecordConversionFailure(context, table->name, column.name, IdText(JsonMember(row, table->id.c_str())),
 				                        value, out.GetType());
@@ -365,10 +375,44 @@ bool ValuesOf(const Expression &e, const LogicalGet &get, const ListTable &table
 	return false;
 }
 
+void Refuse(Pred pred, const ListTable &table) {
+	for (auto &child : pred.children) {
+		Refuse(child, table);
+	}
+	for (auto &column : table.columns) {
+		if (column.kind != ListKind::CATEGORY || !pred.children.empty() || pred.field_id != column.name) {
+			continue;
+		}
+		pred.kind = FieldKind::STATUS;
+		pred.part = FieldPart::CATEGORY;
+		const auto mistake = FindMistake(pred, table.name + "." + column.name);
+		if (!mistake.empty()) {
+			throw BinderException(mistake);
+		}
+	}
+}
+
+//! Error 8 for a CATEGORY column, as for issues: `category <> 'Done'` would silently keep the closed ones. The filters
+//! are read as those of issues are, so each column is described as a text field of its own name.
+void RefuseMistakes(const LogicalGet &get, const ListTable &table, const vector<unique_ptr<Expression>> &filters) {
+	if (std::none_of(table.columns.begin(), table.columns.end(),
+	                 [](const ListColumn &column) { return column.kind == ListKind::CATEGORY; })) {
+		return;
+	}
+	Metadata described;
+	for (auto &column : table.columns) {
+		described.columns.push_back({column.name, column.name, column.name, FieldKind::TEXT});
+	}
+	for (auto &filter : filters) {
+		Refuse(ToPred(*filter, get, described), table);
+	}
+}
+
 //! The filters stay with DuckDB; they only choose which lists are read.
 void PushFilters(ClientContext &context, LogicalGet &get, FunctionData *bind_data,
                  vector<unique_ptr<Expression>> &filters) {
 	auto &bind = bind_data->Cast<ListBind>();
+	RefuseMistakes(get, *bind.table, filters); // sent or not: it does not mean what its author thinks
 	Value on;
 	if (bind.table->filter.empty() || (duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) &&
 	                                   !on.IsNull() && !BooleanValue::Get(on))) {
@@ -410,12 +454,19 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto attached = bind.attached;
 	attached.site = PresentSite(context, *attached.site); // the statement can be an old, prepared one
 	attached.site->Me(context);                           // LoginProof compares with it
+	std::map<string, string> looked_up;
+	if (std::any_of(input.column_ids.begin(), input.column_ids.end(), [&](column_t id) {
+		    return id < bind.table->columns.size() && bind.table->columns[id].kind == ListKind::LOOKUP;
+	    })) {
+		looked_up = bind.table->lookup(context, attached);
+	}
 	auto ranges = make_shared_ptr<vector<ListRange>>(
 	    bind.table->ranges(context, attached, vector<string>(bind.only.begin(), bind.only.end())));
 	if (ranges->empty()) {
 		return std::move(state);
 	}
-	const auto scan = shared_ptr<Reading>(new Reading {context, bind.table, attached, input.column_ids, {}, {}});
+	const auto scan = shared_ptr<Reading>(new Reading {context, bind.table, attached, input.column_ids,
+	                                                    std::move(looked_up), {}, {}});
 	auto options = attached.site->ScanOptions(context);
 	options.ranges = ranges->size();
 	options.open = [scan, ranges](size_t range) {

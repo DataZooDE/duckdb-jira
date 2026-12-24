@@ -8,6 +8,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
 {"add_comment": "DEV-1", "count": 30}       {"add_worklog": "DEV-1"}       (count: 1 if not given)
 {"delete_project": "OLD"}                                                (its issues stay)
+{"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -29,7 +30,8 @@ from .store import now
 from .write_fields import FieldWriter, change_item
 
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
-         "add_users", "delete_project")
+         "add_users", "delete_project",
+         "rename_project")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
@@ -177,6 +179,8 @@ def apply(store, changes: Any) -> None:
             add_projects(store, wanted["add_projects"])
         elif "delete_project" in wanted:
             store.con.execute("DELETE FROM project WHERE key = ?", [wanted["delete_project"]])
+        elif "rename_project" in wanted:
+            store.con.execute("UPDATE project SET key = ? WHERE key = ?", [wanted["to"], wanted["rename_project"]])
         elif "add_users" in wanted:
             add_users(store, wanted["add_users"])
         else:

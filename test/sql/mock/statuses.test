@@ -1,0 +1,350 @@
+# name: test/sql/mock/statuses.test
+# description: the table statuses: one list for the whole site, and the list of projects only for project_key
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+statement ok
+ATTACH '' AS a (TYPE jira, SECRET agent);
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT json_extract_string(r, '$.path') AS path, json_extract_string(r, '$.args.startAt') AS start_at
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+query IIIIII
+SELECT * FROM j.statuses ORDER BY id;
+----
+10010	To Do	new	NULL	NULL	NULL
+10011	In Progress	indeterminate	NULL	NULL	NULL
+10012	Done	done	NULL	NULL	NULL
+
+query II
+SELECT column_name, duckdb_type FROM jira_describe('j', 'statuses');
+----
+id	VARCHAR
+name	VARCHAR
+category	VARCHAR
+description	VARCHAR
+project_id	VARCHAR
+project_key	VARCHAR
+
+# --- statuses of team-managed projects: the same name in two of them, one in an archived one, one in one that the agent
+# does not see
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_status": "In Progress", "category": "indeterminate", "project": "SUP", "description": "Being worked on", "issues": ["SUP-2"]}, {"add_status": "In Progress", "category": "indeterminate", "project": "DEV", "issues": ["DEV-1"]}, {"add_status": "Waiting", "project": "HR"}, {"add_status": "Stillgelegt", "category": "done", "project": "OLD"}]');
+
+query IIIIII
+SELECT * FROM j.statuses WHERE project_id IS NOT NULL ORDER BY id;
+----
+10013	In Progress	indeterminate	Being worked on	10001	SUP
+10014	In Progress	indeterminate	NULL	10000	DEV
+10015	Waiting	new	NULL	10002	HR
+10016	Stillgelegt	done	NULL	9000	OLD
+
+# every value is that of Jira's answer
+statement ok
+CREATE TABLE raw AS
+SELECT s->>'id' AS id, s->>'name' AS name, s->>'$.statusCategory.key' AS category, s->>'description' AS description,
+       s->>'$.scope.project.id' AS project_id
+FROM (SELECT unnest(body::JSON::JSON[]) AS s FROM jira_request('j', 'GET', '/rest/api/3/status'));
+
+query I
+SELECT count(*) FROM (
+  (SELECT id, name, category, description, project_id FROM j.statuses EXCEPT ALL FROM raw)
+  UNION ALL (FROM raw EXCEPT ALL SELECT id, name, category, description, project_id FROM j.statuses));
+----
+0
+
+query III
+SELECT count(*), count(DISTINCT id), count(project_key) FROM j.statuses;
+----
+7	7	4
+
+query II
+SELECT name, name FROM j.statuses WHERE id = '10010';
+----
+To Do	To Do
+
+# an issue and its status: the join by id does not multiply, whatever two projects call theirs
+query II
+SELECT count(*) = (SELECT count(*) FROM j.issues), count(*) FILTER (s.category <> i.status.category)
+FROM j.issues i JOIN j.statuses s ON s.id = i.status.id;
+----
+true	0
+
+query II
+SELECT i.key, s.project_key FROM j.issues i JOIN j.statuses s ON s.id = i.status.id WHERE i.key IN ('DEV-1', 'SUP-2') ORDER BY ALL;
+----
+DEV-1	DEV
+SUP-2	SUP
+
+# --- PROJECTS: its own statuses and the shared ones
+
+query II
+SELECT id, project_key FROM sup.statuses ORDER BY id;
+----
+10010	NULL
+10011	NULL
+10012	NULL
+10013	SUP
+
+# what the user does not see is not listed
+query II
+SELECT id, project_key FROM a.statuses WHERE project_id IS NOT NULL ORDER BY id;
+----
+10013	SUP
+10014	DEV
+
+# --- requests: one for the statuses, and the list of projects, read first, only for project_key
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT id, name, category, description, project_id FROM j.statuses;
+
+query II
+SELECT * FROM asked();
+----
+/rest/api/3/status	NULL
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.statuses;
+----
+7
+
+query II
+SELECT * FROM asked();
+----
+/rest/api/3/status	NULL
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT name FROM j.statuses WHERE project_key = 'DEV';
+----
+In Progress
+
+query II
+SELECT * FROM asked();
+----
+/rest/api/3/project/search	0
+/rest/api/3/project/search	4
+/rest/api/3/status	NULL
+
+# the same without pushdown, and prepared
+statement ok
+SET jira_pushdown = false;
+
+query I
+SELECT name FROM j.statuses WHERE project_key = 'DEV';
+----
+In Progress
+
+statement ok
+RESET jira_pushdown;
+
+statement ok
+PREPARE of_project AS SELECT count(*) FROM j.statuses WHERE project_key = $1;
+
+query I
+EXECUTE of_project('SUP');
+----
+1
+
+query I
+EXECUTE of_project('NONE');
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM j.statuses LIMIT 1);
+----
+1
+
+statement ok
+EXPLAIN SELECT * FROM j.statuses WHERE category = 'done';
+
+# --- a renamed project has its new key; a project made after the list of projects was read has an id and no key
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_project": "SUP", "to": "KUN"}');
+
+query II
+SELECT id, project_key FROM sup.statuses WHERE project_id IS NOT NULL;
+----
+10013	KUN
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/status", "do": [{"add_projects": ["NEW"]}, {"add_status": "Fresh", "project": "NEW"}]}]');
+
+query III
+SELECT name, project_id IS NOT NULL, project_key FROM j.statuses WHERE name = 'Fresh';
+----
+Fresh	true	NULL
+
+# --- the category is Jira's key; the words of the screen are refused
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+query I
+SELECT name FROM j.statuses WHERE category <> 'done' ORDER BY id;
+----
+To Do
+In Progress
+
+query I
+SELECT name FROM j.statuses WHERE category IN ('new', 'undefined');
+----
+To Do
+
+statement error
+SELECT name FROM j.statuses WHERE category = 'Done';
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category = 'done'
+
+statement error
+SELECT name FROM j.statuses WHERE category != 'Done';
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category <> 'done'
+
+statement error
+SELECT name FROM j.statuses WHERE NOT category = 'In Progress';
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'In Progress'. Write category <> 'indeterminate'
+
+statement error
+SELECT name FROM j.statuses WHERE category IN ('new', 'To Do', 'In Progress');
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'To Do'. Write category IN ('new', 'indeterminate')
+
+statement error
+SELECT name FROM j.statuses WHERE category NOT IN ('Done', 'To Do');
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category NOT IN ('done', 'new')
+
+statement error
+SELECT name FROM j.statuses WHERE name = 'Done' OR category = 'Done';
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category = 'done'
+
+statement error
+SELECT name FROM j.statuses WHERE category = 'Closed';
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Closed'
+
+statement ok
+SET VARIABLE words = ['done', 'Done'];
+
+statement error
+SELECT name FROM j.statuses WHERE category IN getvariable('words');
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category IN ('done')
+
+# it does not depend on what is sent
+statement ok
+SET jira_pushdown = false;
+
+statement error
+SELECT name FROM j.statuses WHERE category = 'Done';
+----
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category = 'done'
+
+statement ok
+RESET jira_pushdown;
+
+# nothing was asked for a mistake; a column of another table that is called category is left alone
+query I
+SELECT count(*) FROM (SELECT 'Done' AS category) WHERE category = 'Done';
+----
+1
+
+# --- answers, faults, a login that stops working
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/status", "status": 429}]');
+
+query I
+SELECT count(*) FROM j.statuses;
+----
+3
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/status", "status": 500}]');
+
+statement error
+SELECT id FROM j.statuses;
+----
+Jira 500 on GET /rest/api/3/status
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/status", "revoke": true}]');
+
+statement error
+SELECT id FROM j.statuses;
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "skip": 1, "revoke": true}]');
+
+statement error
+SELECT project_key FROM j.statuses;
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- no writes, and nothing is sent without external access
+
+statement error
+INSERT INTO j.statuses (name) VALUES ('x');
+----
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT * FROM j.statuses;
+----
+Permission Error: Jira cannot be reached: enable_external_access is false in this session

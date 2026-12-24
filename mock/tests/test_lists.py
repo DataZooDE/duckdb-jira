@@ -147,3 +147,9 @@ def test_the_statuses_of_one_project_by_issue_type(client, agent, mock):
 def test_a_status_cannot_be_added_to_a_project_that_is_not_there(mock):
     r = mock.post("/change", json={"add_status": "Triage", "project": "NONE"})
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["no project 'NONE'"])
+
+
+def test_a_project_can_be_renamed(client, mock):
+    change(mock, {"rename_project": "SUP", "to": "KUN"})
+    r = client.get(f"{API}/project/search").json()
+    assert [(p["id"], p["key"]) for p in r["values"]] == [("10000", "DEV"), ("10002", "HR"), ("10001", "KUN")]
