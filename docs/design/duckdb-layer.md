@@ -248,7 +248,7 @@ What reads everything, and what to write instead, is a table in the README, one 
 | `assignee.name = 'Mara Lindqvist'` (until M-22) | `assignee.id = '<id>'`; the ids are in `users` |
 | `'active' IN sprint.state` (until M-16) | `jira_query('j', 'sprint in openSprints()')` |
 | `changelog WHERE created >= ...` | choose the issues by `updated`, then `issue_id IN getvariable('ids')` |
-| `changelog WHERE field = 'Status'` | `field_id = 'status'` |
+| `changelog WHERE field = 'status'` | `field_id = 'status'` |
 | `comments` joined with filtered `issues` | the same variable of ids |
 
 A second table there has "You wrote / DuckDB says / Write", as in ServiceNow's README, also with a test per row: `priority = 'High'`, `labels = 'leak'`,

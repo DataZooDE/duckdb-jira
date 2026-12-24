@@ -1,6 +1,5 @@
 // The table changelog: a row per changed field. changelog/bulkfetch takes a block of issues and pages over their
-// changes; its answer names the issues by id alone, so their key and project come from the listing, or from a fetch of
-// the block.
+// changes; its answer names the issues by id alone, so their key and project come from a fetch of those that have changes.
 #include "jira_register.hpp"
 
 #include "jira_changelog.hpp"
@@ -290,23 +289,20 @@ private:
 };
 
 //! The changes of one block of issues: for issues that a filter names, first their id, key and project; then the pages of
-//! changelog/bulkfetch; with PROJECTS a second look at the issues that have changes, as one can have moved out since it
-//! was listed; at last the proof of the login, if an answer lacked it.
+//! changelog/bulkfetch; then a second look at the issues that have changes, with PROJECTS, as one can have moved out since
+//! it was listed, and for the key and project of listed ones (a listing that brings them has 100 issues a page, not 5000);
+//! at last the proof of the login, if an answer lacked it.
 class ChangelogBlock : public PageSource {
 public:
-	//! Of issues that a filter names by id or key.
-	ChangelogBlock(shared_ptr<Reading> scan_p, std::vector<std::string> ids_or_keys)
-	    : scan(std::move(scan_p)), proof(scan->site), named(new IssueFetch(scan, std::move(ids_or_keys))) {
-	}
-	//! Of listed issues.
-	ChangelogBlock(shared_ptr<Reading> scan_p, std::vector<IssueListing::Listed> block)
-	    : scan(std::move(scan_p)), proof(scan->site) {
-		const bool from_listing = scan->names && !IsLimited(scan->scope); // else the second look brings them
-		for (auto &listed : block) {
-			if (from_listing && (listed.key.empty() || listed.project_key.empty())) {
-				throw IOException("Jira's search: issue " + listed.id + " came without its key or project");
-			}
-			Add(listed.id, listed.key, listed.project_key);
+	//! `are_named`: ids or keys from a filter, else the ids of listed issues.
+	ChangelogBlock(shared_ptr<Reading> scan_p, std::vector<std::string> issues_p, bool are_named)
+	    : scan(std::move(scan_p)), proof(scan->site), look_again(IsLimited(scan->scope) || (scan->names && !are_named)) {
+		if (are_named) {
+			named.reset(new IssueFetch(scan, std::move(issues_p)));
+			return;
+		}
+		for (auto &id : issues_p) {
+			Add(id, "", "");
 		}
 	}
 
@@ -349,7 +345,7 @@ public:
 		}
 		const bool done = !named && (ids.empty() || read_all) && !second_look;
 		// no row before the proof: with a LIMIT nobody would ask for it
-		if (!proof.IsOpen() && (done || !IsLimited(scan->scope))) {
+		if (!proof.IsOpen() && (done || !look_again)) {
 			ready = std::move(held);
 			held = Batch();
 		}
@@ -424,7 +420,7 @@ private:
 		}
 		held.docs.push_back(std::move(page.doc));
 		read_all = state == ChangelogCursor::State::DONE;
-		if (read_all && IsLimited(scan->scope) && !held.rows.empty()) {
+		if (read_all && look_again && !held.rows.empty()) {
 			std::set<string> changed;
 			for (auto &row : held.rows) {
 				changed.insert(row.issue->id);
@@ -453,6 +449,7 @@ private:
 
 	const shared_ptr<Reading> scan;
 	LoginProof proof;
+	const bool look_again;             //!< no row is shown before the second look
 	std::unique_ptr<IssueFetch> named; //!< until the named issues are found
 	std::vector<std::string> ids;      //!< whose changes are asked for
 	std::unordered_map<string, shared_ptr<Issue>> issues;
@@ -495,21 +492,10 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
-	if (!sent.ids_or_keys.empty()) {
-		ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids_or_keys) {
-			return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(ids_or_keys)));
-		});
-	} else {
-		// Without PROJECTS the listing brings key and project, 100 issues a page instead of 5000.
-		std::vector<std::string> listed;
-		if (scan->names && !IsLimited(scan->scope)) {
-			listed = {"project"};
-		}
-		ListIssues(options, *scan, bind.issues, sent, std::move(listed),
-		           [scan](std::vector<IssueListing::Listed> block) {
-			           return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(block)));
-		           });
-	}
+	const bool are_named = !sent.ids_or_keys.empty();
+	ReadBlocks(options, *scan, bind.issues, sent, [scan, are_named](std::vector<std::string> issues) {
+		return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(issues), are_named));
+	});
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");
 	return std::move(state);
 }

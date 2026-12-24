@@ -1,7 +1,7 @@
 # DuckDB Jira
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
-boards, sprints, comments and worklogs are tables. You filter, join and aggregate them with DuckDB, and filters are sent
+boards, sprints, comments, worklogs and the history of changes are tables. You filter, join and aggregate them with DuckDB, and filters are sent
 to Jira where that cannot lose rows.
 
 What this version does **not** do:
@@ -170,11 +170,13 @@ The catalog has one schema, `main`.
 | `sprints` | `id`, `board_id`, `name`, `state`, `goal`, `start_date`, `end_date`, `complete_date` |
 | `comments` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `body`, `created`, `updated`, `visibility` |
 | `worklogs` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `comment`, `started`, `time_spent_seconds`, `created`, `updated` |
+| `changelog` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `created`, `field_id`, `field`, `from_id`, `from_text`, `to_id`, `to_text` |
 
 A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the account id. E-mail addresses are in
 `users`, if a profile shows them.
 
 - `users` needs the Jira permission to browse users.
+- In `changelog`, `field_id`, `field`, `from_id`, `from_text`, `to_id` and `to_text` are about one changed field.
 - `versions` and `components` of archived projects are not listed. `projects.archived` says which projects these are.
 - `sprints.board_id` is the board a sprint was made on. A sprint that several boards show is one row. Boards without
   sprints (kanban) have none.
@@ -320,6 +322,8 @@ Some queries read every issue although Jira could answer them with less. Write t
 | `SELECT key FROM j.issues WHERE assignee.name = 'Jürgen Weiß'` | `SELECT key FROM j.issues WHERE assignee.id = '712020:a0000003'` |
 | `SELECT key FROM j.issues WHERE 'active' IN sprint.state` | `SELECT key FROM jira_query('j', 'sprint in openSprints()')` |
 | `SELECT c.id FROM j.comments c JOIN j.issues i ON c.issue_id = i.id WHERE i.priority.name = 'High'` | `SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE priority.name = 'High'); SELECT id FROM j.comments WHERE issue_id IN getvariable('ids')` |
+| `SELECT id FROM j.changelog WHERE field = 'status'` | `SELECT id FROM j.changelog WHERE field_id = 'status'` |
+| `SELECT id FROM j.changelog WHERE created >= TIMESTAMPTZ '2026-01-10'` | `SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE updated >= TIMESTAMPTZ '2026-01-10'); SELECT id FROM j.changelog WHERE issue_id IN getvariable('ids') AND created >= TIMESTAMPTZ '2026-01-10'` |
 
 The account ids are in `users`.
 
@@ -414,6 +418,87 @@ A filter on a comment's or worklog's own `updated` is not sent, so it reads ever
 
 If Jira delivers fewer comments than it counts, the query fails; the result is never shortened silently. One possible
 reason is a comment that your login may not see.
+
+## The history of changes
+
+`changelog` has one row for each changed field. `id` is the id of the change: several rows share it if one edit changed
+several fields. `field_id` is stable (`status`, `resolution`, `customfield_10016`); `field` is the name as Jira shows it.
+`from_text` and `to_text` are the texts, `from_id` and `to_id` the ids.
+
+Choose the issues with `issue_id`, `issue_key` or `project_key`, and the fields with `field_id` (`=` or `IN`, at most 10
+values). Filters on `created` are not sent: a link writes into the history of both issues and may move the `updated` of
+only one.
+
+```sql
+SELECT field_id, from_text, to_text, created
+FROM j.changelog
+WHERE issue_key = 'DEV-1'
+ORDER BY created, id::BIGINT;
+```
+
+```text
+┌──────────┬───────────┬─────────────┬────────────────────────────┐
+│ field_id │ from_text │   to_text   │          created           │
+├──────────┼───────────┼─────────────┼────────────────────────────┤
+│ status   │ To Do     │ In Progress │ 2026-01-05 09:30:17.345+00 │
+└──────────┴───────────┴─────────────┴────────────────────────────┘
+
+```
+
+### Time in status
+
+The history alone is not enough. Creating an issue is no change, so the first status is not in it, and the status that an
+issue has now has no end. The first stay begins with the issue and has the `from_text` of the first change, or the present
+status if there is no change. The last stay is open: `until` is NULL.
+
+<!-- runs -->
+```sql
+SET VARIABLE ids = (SELECT list(id) FROM j.issues WHERE project.key = 'DEV');
+
+CREATE TABLE stays AS
+WITH chosen AS (
+  SELECT id, key, created, status.name AS status_now FROM j.issues WHERE id IN getvariable('ids')),
+changes AS (
+  SELECT issue_id, created AS since, from_text, to_text,
+         row_number() OVER (PARTITION BY issue_id ORDER BY created, id::BIGINT) AS step
+  FROM j.changelog
+  WHERE issue_id IN getvariable('ids') AND field_id = 'status'),
+all_stays AS (
+  SELECT c.id AS issue_id, c.key AS issue_key, 0 AS step, c.created AS since,
+         coalesce(f.from_text, c.status_now) AS status
+  FROM chosen c LEFT JOIN changes f ON f.issue_id = c.id AND f.step = 1
+  UNION ALL
+  SELECT c.id, c.key, m.step, m.since, m.to_text
+  FROM changes m JOIN chosen c ON c.id = m.issue_id)
+SELECT issue_id, issue_key, step, status, since,
+       lead(since) OVER (PARTITION BY issue_id ORDER BY step) AS until
+FROM all_stays;
+```
+
+```sql
+SELECT status, since, until FROM stays WHERE issue_key = 'DEV-1' ORDER BY since, step;
+```
+
+```text
+┌─────────────┬────────────────────────────┬────────────────────────────┐
+│   status    │           since            │           until            │
+├─────────────┼────────────────────────────┼────────────────────────────┤
+│ To Do       │ 2026-01-05 07:30:12.345+00 │ 2026-01-05 09:30:17.345+00 │
+│ In Progress │ 2026-01-05 09:30:17.345+00 │ NULL                       │
+└─────────────┴────────────────────────────┴────────────────────────────┘
+
+```
+
+For the time spent per status, count an open stay up to now:
+
+```text
+SELECT status, round(sum(epoch(coalesce(until, now()) - since)) / 86400, 1) AS days
+FROM stays GROUP BY ALL ORDER BY status;
+```
+
+(That one is in a `text` block on purpose: its numbers change every day.)
+
+An issue without any change appears with one open stay.
 
 ## Rich text
 
@@ -591,6 +676,7 @@ With `enable_external_access = false` no request is sent to Jira; see the last e
 - `count(*)` without a filter counts the ids of Jira's search. An issue deleted or moved just now can still be counted,
   mostly for seconds, rarely for minutes.
 - Comments and worklogs cost requests for each 100 issues; a site with 100,000 issues needs at least 1000 of them.
+- The history of changes costs requests for each 1000 issues, and one more if you read `issue_key` or `project_key`.
 - `SELECT *` costs more than naming columns. With rich text the requests are smaller, and with `attachment`, or more than
   100 fields, Jira gives 100 issues per request instead of 1000.
 - `LIMIT` without `ORDER BY` stops early. `ORDER BY ... LIMIT` reads every matching issue; see `jira_query` above.

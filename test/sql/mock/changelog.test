@@ -179,7 +179,7 @@ FROM asked;
 search ["id"] project IS NOT EMPTY
 changelog 81
 
-# key and project come with the listing
+# key and project are asked for after the changes, and only of the issues that have some: a listing with them has 100 a page
 statement ok
 SELECT jira_mock('DELETE', '/__mock/requests');
 
@@ -191,8 +191,9 @@ true
 query T
 FROM asked;
 ----
-search ["project"] project IS NOT EMPTY
+search ["id"] project IS NOT EMPTY
 changelog 81
+fetch 43 ["project"]
 
 # --- an issue whose history is spread over pages, and issues in no order within a page
 
@@ -562,14 +563,20 @@ SELECT count(*) FROM j.changelog;
 ----
 Jira's changelog/bulkfetch: the answer has no list 'issueChangeLogs'
 
-# a listing that was asked for key and project and brings none
+# an issue that is deleted between its changes and the look for its key
 statement ok
-SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"issues": [{"id": "10001", "fields": {}}]}}]');
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "do": {"delete": "DEV-2"}}]');
 
-statement error
-SELECT count(issue_key) FROM j.changelog;
+query II
+SELECT count(*) FILTER (issue_key IS NULL OR issue_key = 'DEV-2'), count(*) > 0 FROM j.changelog;
 ----
-Jira's search: issue 10001 came without its key or project
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "DEV-1", "fields": {"summary": "one"}}, {"edit": "DEV-1", "fields": {"summary": "two"}}, {"edit": "DEV-1", "fields": {"summary": "three"}}]');
 
 # issues that could not be delivered are asked for again; if they never are, it is an error
 statement ok
