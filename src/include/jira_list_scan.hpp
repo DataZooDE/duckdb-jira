@@ -52,6 +52,8 @@ struct ListTable {
 	string array = "values"; //!< the member that holds the rows; empty: the answer is the array
 	string id = "id";        //!< the member that tells rows apart: a row that is in two lists is there once
 	string filter;           //!< the column whose =, IN choose `only`
+	//! True: the list has no pages, one answer holds all of it (components of a project).
+	bool whole = false;
 	//! False: the row is not shown (PROJECTS).
 	std::function<bool(const Attached &, duckdb_yyjson::yyjson_val *row)> keep;
 	//! A 400 for the first page of a list that says this: the list has no rows (boards without sprints).
