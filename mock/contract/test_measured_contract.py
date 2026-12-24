@@ -227,6 +227,37 @@ def test_pages_of_the_bulk_changelog_count_changes(site, few):
     assert times == sorted(times, reverse=True)
 
 
+@pytest.mark.assumption("J-62")
+@pytest.mark.parametrize("meanwhile", ["another change", "deleted"])
+def test_a_page_token_of_the_changelog_goes_on_behind_the_last_change(site, writable, meanwhile):
+    """It is no position: neither a new change nor an issue that is gone moves the changes of the pages to come."""
+    first, second = (writable.own(site.post(f"{API}/issue", writable.fields("paged")).json())["id"] for _ in range(2))
+    for issue in (first, second):
+        for n in range(4):
+            site.edit(issue, summary=f"changed {n}")
+    body = {"issueIdsOrKeys": [first, second], "fieldIds": ["summary"]}
+
+    def ids(answer: dict) -> list[tuple[str, str]]:
+        return [(log["issueId"], h["id"]) for log in answer["issueChangeLogs"] for h in log["changeHistories"]]
+
+    every = ids(site.post(f"{API}/changelog/bulkfetch", body).json())
+    page = site.post(f"{API}/changelog/bulkfetch", body | {"maxResults": 3}).json()
+    got = ids(page)
+    assert (len(every), {i for i, _ in got}) == (8, {first})
+    if meanwhile == "deleted":
+        assert writable.delete(first) == 204
+        every = [c for c in every if c[0] == second]
+        got = []
+    else:
+        site.edit(first, summary="changed once more")
+    while token := page.get("nextPageToken"):
+        page = site.post(f"{API}/changelog/bulkfetch", body | {"maxResults": 3, "nextPageToken": token}).json()
+        got += ids(page)
+    left = [second] if meanwhile == "deleted" else [first, second]  # other tests count the issues of the run
+    assert [writable.delete(issue) for issue in left] == [204] * len(left)
+    assert sorted(got) == sorted(every)
+
+
 @pytest.mark.assumption("J-54")
 def test_an_issue_without_any_of_the_fields_has_no_object_for_them(site, run, few):
     """It is not broken: its row has NULL. An empty value of a field that the issue does have comes as null."""
