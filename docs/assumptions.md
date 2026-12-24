@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-59: what has been checked
+# API assumptions J-1 … J-60: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -99,6 +99,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-57 | `IS EMPTY` is true exactly where the field comes as `null` (labels: as an empty list), `IS NOT EMPTY` everywhere else: resolution, duedate, a number field, assignee, reporter, priority, labels, parent, description, status, issuetype, created. | Measured (team). **Not checked**: users who are inactive or deleted, option fields, other custom fields | `test_empty_means_without_a_value` |
 | J-58 | A list in `IN` may have 20 000 values (180 kB of JQL), and all of them count. | Measured (team), on `id` | `test_a_long_list_of_values` |
 | J-59 | `/project/search` lists only live projects unless `status` names others; an archived one carries `archived: true`. | Measured: `status=live&status=archived` is accepted, and without `status` the live ones come. **Not checked**: an archived project (the site has none), and a user who is no admin | `test_lists.py` |
+| J-60 | A board shows every sprint that was made on it. | **Not checked**. If it does not, `sprints` with a filter on `board_id` misses a sprint that is there without the filter | `boards.test` |
 
 ## Measured times (M-2)
 

@@ -261,6 +261,16 @@ The search answer can also carry `warnings`, among them that the result was cut 
   in front of the place where the scan reads; Jira has no order that does not change.
 - **A row that is in two lists, or comes twice as others moved, is shown once.**
 
+## Versions, components, boards and sprints (packages 3B, 3C)
+
+- **Components come from `project/<id>/components`, the list without pages.** One answer, so nothing can move between pages.
+- **The list of projects is read for every scan of versions and components**, also with `PROJECTS`, so that `project_key` is right after a rename. Archived
+  projects are not asked: their versions and components are missing, without an error. `projects.archived` says which ones these are.
+- **`board_id` is the board a sprint was made on.** A filter on it asks only the boards it names, if all of them are in the list of boards. If one is not (deleted,
+  hidden, outside `PROJECTS`), all boards are asked, as another one can show its sprints. This relies on J-60.
+- **With `PROJECTS`, a board that is located in another project, or in none, is not shown.** A sprint made there and shown by a board inside is.
+- **Only the refusal "The board does not support sprints" is skipped.** Any other text is an error, so that no rows are missing without one.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

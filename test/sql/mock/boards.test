@@ -1,0 +1,369 @@
+# name: test/sql/mock/boards.test
+# description: boards and sprints: a board without sprints is skipped, a sprint on two boards is one row, and a filter on
+# board_id asks only those boards if no row can be lost by it
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS two (TYPE jira, SECRET j, PROJECTS ['DEV', 'SUP']);
+
+statement ok
+ATTACH '' AS a (TYPE jira, SECRET agent);
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT json_extract_string(r, '$.path') AS path, json_extract_string(r, '$.args.projectKeyOrId') AS project
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+# --- the rows; the kanban board has no sprints and is no error
+
+query IIII
+SELECT * FROM j.boards ORDER BY id;
+----
+1	DEV Scrum	scrum	DEV
+2	SUP Kanban	kanban	SUP
+
+query IIIIIIII
+SELECT * FROM j.sprints ORDER BY id;
+----
+1	1	DEV Sprint 1	closed	Remote access works	2026-01-12 08:00:00+00	2026-01-26 08:00:00+00	2026-01-26 08:00:00+00
+2	1	DEV Sprint 2	active	(empty)	2026-01-26 08:00:00+00	2026-02-09 08:00:00+00	NULL
+3	1	DEV Sprint 3 🎯	future	(empty)	NULL	NULL	NULL
+
+query IIII
+SELECT column_name, field_id, duckdb_type, custom FROM jira_describe('j', 'boards');
+----
+id	NULL	VARCHAR	false
+name	NULL	VARCHAR	false
+type	NULL	VARCHAR	false
+project_key	NULL	VARCHAR	false
+
+query II
+SELECT column_name, duckdb_type FROM jira_describe('j', 'sprints');
+----
+id	VARCHAR
+board_id	VARCHAR
+name	VARCHAR
+state	VARCHAR
+goal	VARCHAR
+start_date	TIMESTAMP WITH TIME ZONE
+end_date	TIMESTAMP WITH TIME ZONE
+complete_date	TIMESTAMP WITH TIME ZONE
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.sprints;
+----
+3
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board
+/rest/agile/1.0/board
+/rest/agile/1.0/board/1/sprint
+/rest/agile/1.0/board/1/sprint
+/rest/agile/1.0/board/2/sprint
+
+# --- a sprint that two boards show is one row
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_board": "DEV", "type": "simple", "sprints": ["Cycle 1"], "shows": [1]}');
+
+query III
+SELECT id, board_id, name FROM j.sprints ORDER BY id;
+----
+1	1	DEV Sprint 1
+2	1	DEV Sprint 2
+3	1	DEV Sprint 3 🎯
+4	3	Cycle 1
+
+# --- board_id =, IN, OR, as a number and as a text: only those boards
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.sprints WHERE board_id = 1;
+----
+3
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board
+/rest/agile/1.0/board
+/rest/agile/1.0/board/1/sprint
+/rest/agile/1.0/board/1/sprint
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT name FROM j.sprints WHERE board_id = '3';
+----
+Cycle 1
+
+query I
+SELECT DISTINCT path FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board
+/rest/agile/1.0/board/3/sprint
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.sprints WHERE board_id IN (2, 3);
+----
+1
+
+query I
+SELECT DISTINCT path FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board
+/rest/agile/1.0/board/2/sprint
+/rest/agile/1.0/board/3/sprint
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.sprints WHERE board_id = 1 OR board_id = '3';
+----
+4
+
+query I
+SELECT DISTINCT path FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board
+/rest/agile/1.0/board/1/sprint
+/rest/agile/1.0/board/3/sprint
+
+# from a variable, as the stories ask
+statement ok
+SET VARIABLE board = (SELECT min(id::BIGINT)::VARCHAR FROM j.boards WHERE type = 'scrum');
+
+query I
+SELECT count(*) FROM j.sprints WHERE board_id = getvariable('board');
+----
+3
+
+# A board that is not in the list can still be the one a shown sprint was made on: then all boards are asked. A value
+# never goes into a path.
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.sprints WHERE board_id IN ('999', '1/../../myself');
+----
+0
+
+query I
+SELECT DISTINCT path FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board
+/rest/agile/1.0/board/1/sprint
+/rest/agile/1.0/board/2/sprint
+/rest/agile/1.0/board/3/sprint
+
+statement ok
+SET jira_pushdown = false;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.sprints WHERE board_id = 3;
+----
+1
+
+query I
+SELECT count(DISTINCT path) FROM asked();
+----
+4
+
+statement ok
+RESET jira_pushdown;
+
+# --- PROJECTS: the boards of each project are asked for, and their sprints only
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT id FROM dev.boards;
+----
+1
+
+query II
+SELECT DISTINCT path, project FROM asked();
+----
+/rest/agile/1.0/board	10000
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM dev.sprints;
+----
+3
+
+query II
+SELECT DISTINCT path, project FROM asked() ORDER BY path;
+----
+/rest/agile/1.0/board	10000
+/rest/agile/1.0/board/1/sprint	NULL
+
+query I
+SELECT id FROM two.boards ORDER BY id;
+----
+1
+2
+
+query I
+SELECT count(*) FROM two.sprints;
+----
+3
+
+# a board of another project in the answer is not shown, and not asked for sprints
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/agile/1.0/board", "exact": true, "set": {"values": [{"id": 1, "name": "DEV Scrum", "type": "scrum", "location": {"projectId": 10000, "projectKey": "DEV"}}, {"id": 2, "name": "SUP Kanban", "type": "kanban", "location": {"projectId": 10001, "projectKey": "SUP"}}]}}]');
+
+query I
+SELECT id FROM dev.boards;
+----
+1
+
+# a board that is in no project
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/agile/1.0/board", "exact": true, "set": {"values": [{"id": 1, "name": "Also mine", "type": "scrum"}, {"id": 7, "name": "Mine", "type": "scrum"}]}}]');
+
+query II
+SELECT id, project_key FROM j.boards ORDER BY id;
+----
+1	NULL
+7	NULL
+
+# a sprint made on a board outside PROJECTS, shown by one inside: a filter on its board_id finds it too
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_board": "SUP", "sprints": ["Support 1"]}, {"add_board": "DEV", "type": "simple", "shows": [4]}]');
+
+query II
+SELECT id, board_id FROM dev.sprints ORDER BY id;
+----
+1	1
+2	1
+3	1
+4	3
+
+query I
+SELECT name FROM dev.sprints WHERE board_id = 3;
+----
+Support 1
+
+# what the user sees
+query I
+SELECT id FROM a.boards ORDER BY id;
+----
+1
+2
+3
+4
+
+# --- short pages are not the last
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 1}');
+
+query II
+SELECT (SELECT count(*) FROM j.boards), (SELECT count(*) FROM j.sprints);
+----
+2	3
+
+# --- only the refusal of a board without sprints is skipped, and only for its first page
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/agile/1.0/board/1/sprint", "status": 400, "message": "The filter of the board is broken"}]');
+
+statement error
+SELECT id FROM j.sprints;
+----
+Jira 400 on GET /rest/agile/1.0/board/1/sprint: The filter of the board is broken
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/agile/1.0/board/1/sprint", "skip": 1, "status": 400, "message": "The board does not support sprints"}]');
+
+statement error
+SELECT id FROM j.sprints;
+----
+Jira 400 on GET /rest/agile/1.0/board/1/sprint: The board does not support sprints
+
+# a board that is gone meanwhile
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/agile/1.0/board/1/sprint", "status": 404, "message": "Requested board cannot be viewed"}]');
+
+statement error
+SELECT id FROM j.sprints;
+----
+Jira 404 on GET /rest/agile/1.0/board/1/sprint
+
+# the login stops working at a board without sprints
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/agile/1.0/board/2/sprint", "revoke": true}]');
+
+statement error
+SELECT id FROM j.sprints;
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

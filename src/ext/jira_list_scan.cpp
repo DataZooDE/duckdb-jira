@@ -31,21 +31,20 @@ namespace http = datazoo::http;
 using http::PageSource;
 using http::PageStep;
 
-namespace {
-
-//! A text, or a whole number as one. Empty for anything else.
 string IdText(yyjson_val *value) {
 	return yyjson_is_uint(value) ? std::to_string(yyjson_get_uint(value)) : JsonText(value);
 }
+
+namespace {
 
 // ------------------------------------------------------------------ paging
 
 //! The pages of one list, one after another.
 class Pager {
 public:
-	Pager(shared_ptr<Site> site_p, ListPages pages_p, string array_p, string id_p, string skip_refusal_p)
+	Pager(shared_ptr<Site> site_p, ListPages pages_p, string array_p, string id_p, string skip_refusal_p, bool whole_p)
 	    : site(std::move(site_p)), pages(std::move(pages_p)), array(std::move(array_p)), id(std::move(id_p)),
-	      skip_refusal(std::move(skip_refusal_p)), proof(site) {
+	      skip_refusal(std::move(skip_refusal_p)), whole(whole_p), proof(site) {
 	}
 
 	Request Next() {
@@ -124,7 +123,7 @@ private:
 			throw IOException("Rows were removed from GET " + Path() +
 			                  " while it was read, so others could be missing. Run the statement again");
 		}
-		if (count == 0) {
+		if (count == 0 || whole) {
 			ended = true;
 			return;
 		}
@@ -143,6 +142,7 @@ private:
 	const shared_ptr<Site> site;
 	const ListPages pages;
 	const string array, id, skip_refusal;
+	const bool whole;
 	Request request; //!< sent last
 	LoginProof proof;
 	JsonDoc doc {nullptr, yyjson_doc_free};
@@ -248,7 +248,7 @@ class ListSource : public PageSource {
 public:
 	ListSource(shared_ptr<Reading> scan_p, const ListRange &range)
 	    : scan(std::move(scan_p)), of(range.of), pager(scan->attached.site, range.pages, scan->table->array,
-	                                                  scan->table->id, scan->table->skip_refusal) {
+	                                                  scan->table->id, scan->table->skip_refusal, scan->table->whole) {
 	}
 
 	Request Next() override {
@@ -484,7 +484,7 @@ TableSpec ListSpec(ListTable table) {
 
 void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array, const string &id,
               const std::function<void(yyjson_val *row)> &each) {
-	Pager pager(site, pages, array, id, string());
+	Pager pager(site, pages, array, id, string(), false);
 	std::vector<yyjson_val *> rows;
 	for (bool ended = false; !ended;) {
 		auto answer = site->Ask(context, pager.Next());

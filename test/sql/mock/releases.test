@@ -1,0 +1,324 @@
+# name: test/sql/mock/releases.test
+# description: versions and components: one list per project, and a filter on project_key asks only those projects
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+statement ok
+ATTACH '' AS a (TYPE jira, SECRET agent);
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT json_extract_string(r, '$.path') AS path FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+# --- the rows
+
+query IIIIIIII
+SELECT * FROM j.versions ORDER BY id;
+----
+10001	DEV	2.0	Remote access	true	false	2025-11-03	2026-02-27
+10002	DEV	2.1	NULL	false	false	2026-03-02	2026-05-29
+10003	DEV	3.0 Größe	NULL	false	false	NULL	NULL
+
+query IIIII
+SELECT * FROM j.components ORDER BY id;
+----
+10001	DEV	API	NULL	NULL
+10002	DEV	Firmware	Everything on the controller	{'id': '712020:a0000003', 'name': Jürgen Weiß}
+10003	DEV	Web-Oberfläche	NULL	NULL
+
+query II
+SELECT name, release_date FROM j.versions WHERE released;
+----
+2.0	2026-02-27
+
+query II
+SELECT (SELECT count(*) FROM j.versions), (SELECT count(*) FROM j.components);
+----
+3	3
+
+query IIII
+SELECT column_name, field_id, duckdb_type, custom FROM jira_describe('j', 'versions');
+----
+id	NULL	VARCHAR	false
+project_key	NULL	VARCHAR	false
+name	NULL	VARCHAR	false
+description	NULL	VARCHAR	false
+released	NULL	BOOLEAN	false
+archived	NULL	BOOLEAN	false
+start_date	NULL	DATE	false
+release_date	NULL	DATE	false
+
+query II
+SELECT column_name, duckdb_type FROM jira_describe('j', 'components');
+----
+id	VARCHAR
+project_key	VARCHAR
+name	VARCHAR
+description	VARCHAR
+lead	STRUCT(id VARCHAR, "name" VARCHAR)
+
+# --- requests: the projects, then one list for each; the archived one is not asked
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT * FROM j.components;
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/10000/components
+/rest/api/3/project/10001/components
+/rest/api/3/project/10002/components
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT * FROM j.versions;
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/10000/version
+/rest/api/3/project/10000/version
+/rest/api/3/project/10001/version
+/rest/api/3/project/10002/version
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+# --- project_key =, IN, OR ask only those projects
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.versions WHERE project_key = 'DEV';
+----
+3
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/10000/version
+/rest/api/3/project/10000/version
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.components WHERE project_key IN ('DEV', 'SUP');
+----
+3
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/10000/components
+/rest/api/3/project/10001/components
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.components WHERE project_key = 'SUP' OR project_key = 'HR';
+----
+0
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/10001/components
+/rest/api/3/project/10002/components
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+# a key that no project has, also one that would be dangerous in a path: no request with it
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.versions WHERE project_key IN ('NOPE', '../../myself', 'dev');
+----
+0
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.components WHERE project_key = NULL;
+----
+0
+
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# from a variable and as a parameter
+statement ok
+SET VARIABLE p = 'DEV';
+
+query I
+SELECT count(*) FROM j.versions WHERE project_key = getvariable('p');
+----
+3
+
+statement ok
+PREPARE of_project AS SELECT count(*) FROM j.components WHERE project_key = $1;
+
+query I
+EXECUTE of_project('DEV');
+----
+3
+
+query I
+EXECUTE of_project('SUP');
+----
+0
+
+# a filter that is more than these forms stays with DuckDB
+query I
+SELECT count(*) FROM j.versions WHERE project_key = 'SUP' OR released;
+----
+1
+
+statement ok
+SET jira_pushdown = false;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.components WHERE project_key = 'DEV';
+----
+3
+
+query I
+SELECT count(*) FROM asked() WHERE path LIKE '%/components';
+----
+3
+
+statement ok
+RESET jira_pushdown;
+
+# --- PROJECTS, and what the user sees
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*), min(project_key) FROM dev.versions;
+----
+3	DEV
+
+query I
+SELECT path FROM asked() ORDER BY path;
+----
+/rest/api/3/project/10000/version
+/rest/api/3/project/10000/version
+/rest/api/3/project/search
+/rest/api/3/project/search
+
+query II
+SELECT (SELECT count(*) FROM sup.versions), (SELECT count(*) FROM sup.components WHERE project_key = 'DEV');
+----
+0	0
+
+query II
+SELECT (SELECT count(*) FROM a.versions), (SELECT count(*) FROM a.components);
+----
+3	3
+
+# the key is that of the list's project
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/10001/version", "set": {"values": [{"id": "20001", "name": "Support 1"}]}}]');
+
+query III
+SELECT id, project_key, name FROM j.versions ORDER BY id;
+----
+10001	DEV	2.0
+10002	DEV	2.1
+10003	DEV	3.0 Größe
+20001	SUP	Support 1
+
+# short pages are not the last
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 2}');
+
+query I
+SELECT count(DISTINCT id) FROM j.versions;
+----
+3
+
+# --- an error, never fewer rows
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/10001/version", "status": 404, "message": "No project could be found"}]');
+
+statement error
+SELECT id FROM j.versions;
+----
+Jira 404 on GET /rest/api/3/project/10001/version
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/10000/components", "status": 500}]');
+
+statement error
+SELECT id FROM j.components;
+----
+Jira 500 on GET /rest/api/3/project/10000/components
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/10000/components", "revoke": true}]');
+
+statement error
+SELECT id FROM j.components;
+----
+The site rejected the login of secret 'j'
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

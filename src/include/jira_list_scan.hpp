@@ -52,6 +52,8 @@ struct ListTable {
 	string array = "values"; //!< the member that holds the rows; empty: the answer is the array
 	string id = "id";        //!< the member that tells rows apart: a row that is in two lists is there once
 	string filter;           //!< the column whose =, IN choose `only`
+	//! True: the list has no pages, one answer holds all of it (components of a project).
+	bool whole = false;
 	//! False: the row is not shown (PROJECTS).
 	std::function<bool(const Attached &, duckdb_yyjson::yyjson_val *row)> keep;
 	//! A 400 for the first page of a list that says this: the list has no rows (boards without sprints).
@@ -59,6 +61,9 @@ struct ListTable {
 };
 
 TableSpec ListSpec(ListTable table);
+
+//! A text, or a whole number as one, as an ID column shows it. Empty for anything else.
+string IdText(duckdb_yyjson::yyjson_val *value);
 
 //! Every row of one list, each once, in the order of the pages, after the login is proven; for `ranges`. `array` and
 //! `id` as in ListTable. The row lives only during the call.
