@@ -480,6 +480,22 @@ def test_the_issues_that_the_reading_stories_need(start, client, search):
     assert p.cleanup() == 0 and left(search) == []
 
 
+def test_story_issues_are_put_into_a_sprint_of_the_project(start, mock, client, search, lines):
+    mock.post("/change", json={"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"]}).raise_for_status()
+    p = start(seed=True)
+    keys = search(f'labels = "{p.run_label}"')
+    sprints = [client.get(f"{API}/issue/{k}").json()["fields"]["customfield_10020"] for k in keys]
+    assert [s[0]["name"] for s in sprints if s] == ["Sprint 1"] * 3, lines[-4:]
+    # a client still may not: the guard does not know whose sprint a number is
+    assert httpx.put(f"{p.url}{API}/issue/{keys[0]}", auth=STORY, params={"notifyUsers": "false"},
+                     json={"fields": {"customfield_10020": 1}}).status_code == 403
+
+
+def test_a_project_without_a_sprint_is_no_reason_to_stop(start, lines):
+    start(seed=True)  # SUP has a kanban board only
+    assert "no sprint for the story issues" in lines
+
+
 def test_the_command_gets_the_proxy_and_never_the_token(base_url, search, monkeypatch, tmp_path):
     monkeypatch.setenv("JIRA_TEST_API_TOKEN", "must-not-be-inherited")
     out = tmp_path / "env.json"

@@ -100,6 +100,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-58 | A list in `IN` may have 20 000 values (180 kB of JQL), and all of them count. | Measured (team), on `id` | `test_a_long_list_of_values` |
 | J-59 | `/project/search` lists only live projects unless `status` names others; an archived one carries `archived: true`. | Measured: `status=live&status=archived` is accepted, and without `status` the live ones come. **Not checked**: an archived project (the site has none), and a user who is no admin | `test_lists.py` |
 | J-60 | A board shows every sprint that was made on it. | **Not checked**. If it does not, `sprints` with a filter on `board_id` misses a sprint that is there without the filter | `boards.test` |
+| J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused, and the text for it, are **not checked** | `test_story_issues_are_put_into_a_sprint…` |
 
 ## Measured times (M-2)
 

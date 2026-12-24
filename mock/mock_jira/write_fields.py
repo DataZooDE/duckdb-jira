@@ -10,7 +10,7 @@ from .auth import User
 from .fields import BY_ID, Field
 from .textsearch import plain
 
-LIST_KINDS = ("labels", "names", "options", "sprints")
+LIST_KINDS = ("labels", "names", "options")
 
 
 class FieldError(Exception):
@@ -42,7 +42,7 @@ class FieldWriter:
 
     def stored(self, f: Field, value: Any) -> Any:
         if value is None:
-            return [] if f.kind in LIST_KINDS else None
+            return [] if f.kind in LIST_KINDS or f.kind == "sprints" else None
         if f.kind in LIST_KINDS and not isinstance(value, list):
             raise FieldError("Operation value must be an array")
         match f.kind:
@@ -70,7 +70,9 @@ class FieldWriter:
             case "options":
                 return [self._option(f, v) for v in value]
             case "sprints":
-                return [int(v) for v in value]
+                if isinstance(value, bool) or not isinstance(value, (int, float)):  # one number, though it reads as a list
+                    self._fail("Number value expected as the Sprint id.")
+                return [int(value)]
             case "user":
                 return self._user(value)
             case "issue":
