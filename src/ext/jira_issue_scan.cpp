@@ -1,9 +1,9 @@
 #include "jira_issue_scan.hpp"
 
-#include "jira_blocks.hpp"
 #include "jira_decode.hpp"
 #include "jira_expression.hpp"
 #include "jira_ids.hpp"
+#include "jira_issue_fetch.hpp"
 #include "jira_json.hpp"
 #include "jira_listing.hpp"
 #include "jira_login_proof.hpp"
@@ -30,15 +30,10 @@ extern std::atomic<int64_t> names_seconds_ahead; // jira_names.cpp: the clock of
 
 namespace {
 
-constexpr std::chrono::seconds READ_TIMEOUT {60};             // the transport's: without a byte
 constexpr const char *LISTING_ORDER = "created ASC, key ASC"; // neither an edit nor a move shifts an issue in it
 constexpr size_t MOST_WHOLE = 100;                            // issues on a page that has more than their ids (J-2)
 constexpr size_t MOST_IDS = 5000;                             // and on one of ids alone
 constexpr int64_t SENT_HOLDS_SECONDS = 5; // a statement that starts later (a prepared one) looks at the filters again
-
-bool IsLimited(const ProjectScope &scope) {
-	return !scope.ids.empty() || !scope.keys.empty();
-}
 
 // ------------------------------------------------------------------ columns
 
@@ -68,61 +63,14 @@ Output OutputOf(const Metadata &metadata, const ColumnIndex &index) {
 	return out;
 }
 
-// ------------------------------------------------------------------ requests that are too heavy
-
-bool IsTooSlow(const http::Attempt &attempt) {
-	return attempt.failure == http::Failure::RECEIVE && attempt.took >= READ_TIMEOUT - std::chrono::seconds(1); // a timer can be early
-}
-
-bool IsTooHeavy(const http::Attempt &attempt) {
-	return attempt.Answered() ? attempt.response.status == 504 : IsTooSlow(attempt);
-}
-
-//! A block, or a page of whole issues, that can be halved: repeated as it is, it would only take as long again. A page
-//! of bare ids is light, so it is repeated.
-bool CanBeHalved(const Request &request) {
-	const bool block = StringUtil::EndsWith(request.target, "/issue/bulkfetch");
-	if (!block && !StringUtil::EndsWith(request.target, "/search/jql")) {
-		return false;
-	}
-	const auto doc = ReadJson(request.body);
-	const auto root = JsonRoot(doc);
-	if (block) {
-		return yyjson_arr_size(JsonMember(root, "issueIdsOrKeys")) > 1;
-	}
-	const auto fields = JsonMember(root, "fields");
-	const bool ids = yyjson_arr_size(fields) == 1 && JsonText(yyjson_arr_get_first(fields)) == "id";
-	return !ids && yyjson_get_uint(JsonMember(root, "maxResults")) > 1;
-}
-
-//! The library asks give_up without the request, but calls observe with it right before, on the same thread.
-bool &ToBeHalved() {
-	static thread_local bool to_be_halved = false;
-	return to_be_halved;
-}
-
-void GiveUpHeavyBlocks(http::Policy &policy) {
-	const auto observe = policy.observe;
-	const auto give_up = policy.give_up;
-	policy.observe = [observe](const Request &request, const http::Attempt &attempt) {
-		ToBeHalved() = IsTooHeavy(attempt) && CanBeHalved(request);
-		if (observe) {
-			observe(request, attempt);
-		}
-	};
-	policy.give_up = [give_up](const http::Attempt &attempt, int number) {
-		return ToBeHalved() || (give_up && give_up(attempt, number));
-	};
-}
-
 // ------------------------------------------------------------------ reading blocks of issues
 
 //! What the blocks of one scan share.
-struct Reading {
+struct Reading : public Fetching {
 	Reading(ClientContext &context, shared_ptr<Site> site, const IssueScanBind &bind, Asked asked,
 	        const vector<ColumnIndex> &indexes)
-	    : context(context), site(std::move(site)), metadata(bind.metadata), rich_text(bind.attached.options.rich_text),
-	      scope(bind.attached.options.projects), asked(asked), keep_order(bind.keep_order), counts(bind.counts) {
+	    : Fetching(std::move(site), bind.attached.options.projects, asked), context(context), metadata(bind.metadata),
+	      rich_text(bind.attached.options.rich_text), keep_order(bind.keep_order), counts(bind.counts) {
 		std::set<string> asked_for;
 		vector<FieldColumn> columns;
 		for (auto &index : indexes) {
@@ -144,41 +92,11 @@ struct Reading {
 	}
 
 	ClientContext &context; //!< for Decode, which runs only while the query does
-	const shared_ptr<Site> site;
 	const shared_ptr<const Metadata> metadata;
 	const RichText rich_text;
-	const ProjectScope scope;
-	const Asked asked;
 	const bool keep_order; //!< the rows of a block come in the order it was given in
 	bool counts;           //!< rows without values: nothing of the issues is read
 	vector<Output> outputs;
-	vector<string> fields;
-	BlockRule rule;
-
-	//! How many issues a block asks for at a time, by the weight of those seen so far.
-	size_t AtATime() {
-		lock_guard<mutex> guard(lock);
-		return NextBlock({MinValue(rule.first, most), MinValue(rule.most, most)}, issues, bytes);
-	}
-	void Weigh(size_t more_issues, size_t more_bytes) {
-		lock_guard<mutex> guard(lock);
-		issues += more_issues;
-		bytes += more_issues > 0 ? more_bytes : 0;
-	}
-	//! So many at a time were too much: the blocks that begin from now on ask for fewer.
-	void TooMany(size_t count) {
-		lock_guard<mutex> guard(lock);
-		most = MinValue(most, MaxValue<size_t>(1, count / 2));
-	}
-	//! False: another answer brought the issue already. Two keys can lead to one issue.
-	bool IsNew(const string &id) {
-		uint64_t number;
-		if (!ParseIssueId(id, number)) {
-			throw InternalException("jira: an issue without a usable id was read");
-		}
-		lock_guard<mutex> guard(lock);
-		return seen.Insert(number);
-	}
 
 	void Decode(yyjson_val *issue, DataChunk &output, idx_t row) const {
 		const auto fields = JsonMember(issue, "fields");
@@ -207,11 +125,6 @@ struct Reading {
 			}
 		}
 	}
-
-private:
-	mutex lock;
-	IdSet seen;
-	size_t issues = 0, bytes = 0, most = 1000;
 };
 
 //! Issues that were read, and how many of them DuckDB has.
@@ -231,67 +144,42 @@ struct Rows {
 	}
 };
 
-//! Reads the issues of one block, in as many requests as it takes until each is brought or known to be gone.
+//! The issues of one block as rows.
 class IssueBlock : public PageSource {
 public:
-	IssueBlock(shared_ptr<Reading> scan_p, std::vector<std::string> ids_p)
-	    : scan(std::move(scan_p)), ids(std::move(ids_p)), proof(scan->site) {
+	IssueBlock(shared_ptr<Reading> scan_p, std::vector<std::string> ids)
+	    : scan(std::move(scan_p)), fetch(scan, ids), proof(scan->site) {
 		for (size_t i = 0; scan->keep_order && i < ids.size(); i++) {
 			place.emplace(ids[i], i);
 		}
 	}
 
 	Request Next() override {
-		if (!plan) { // not earlier: until now the weight of the issues may have become known
-			plan.reset(new BlockPlan(std::move(ids), scan->AtATime()));
-			asked = plan->Next();
-		}
-		auto &api = scan->site->Api();
-		request = asked.empty() ? api.Myself() : api.Fetch(asked, scan->fields);
+		request = fetch.IsDone() ? scan->site->Api().Myself() : fetch.Next();
 		return request;
 	}
 
 	PageStep Accept(Response &answer) override {
 		rows = Rows();
-		if (asked.empty()) {
+		if (fetch.IsDone()) {
 			proof.Settle(answer);
 			Release();
 			return PageStep::DONE;
 		}
-		if (answer.status == 504 && Halve()) {
+		FetchedPage page;
+		if (!fetch.Accept(answer, proof, page)) {
 			return PageStep::SMALLER_PAGE;
 		}
-		scan->site->CheckAnswer(request, answer);
-		const auto bytes = answer.body.size();
-		std::string error;
-		FetchedPage page;
-		if (!ReadFetchedPage(std::move(answer.body), asked, scan->asked, scan->scope, page, error)) {
-			throw IOException(error);
-		}
-		scan->Weigh(page.issues.size() + page.outside, bytes);
-		// always: whoever is not logged in may see an issue without some of its fields
-		proof.Look(answer);
-		if (!plan->Again(page.again)) {
-			throw IOException(Undelivered(page));
-		}
-		if (scan->asked == Asked::KEYS) {
-			auto &issues = page.issues;
-			issues.erase(std::remove_if(issues.begin(), issues.end(),
-			                            [&](yyjson_val *issue) { return !scan->IsNew(JsonText(issue, "id")); }),
-			             issues.end());
-		}
 		held.push_back(std::move(page));
-		asked = plan->Next();
 		// After the first rows of a LIMIT nobody may ask for the others, nor for the proof that comes with them.
-		if (!proof.IsOpen() && (asked.empty() || !scan->keep_order)) {
+		if (!proof.IsOpen() && (fetch.IsDone() || !scan->keep_order)) {
 			Release();
 		}
-		return asked.empty() && !proof.IsOpen() ? PageStep::DONE : PageStep::MORE;
+		return fetch.IsDone() && !proof.IsOpen() ? PageStep::DONE : PageStep::MORE;
 	}
 
 	PageStep Failed(const Outcome &outcome) override {
-		const auto &attempt = outcome.attempt;
-		if ((IsTooSlow(attempt) || attempt.failure == http::Failure::TOO_LARGE) && !asked.empty() && Halve()) {
+		if (!fetch.IsDone() && fetch.Failed(outcome)) {
 			return PageStep::SMALLER_PAGE;
 		}
 		scan->site->NoAnswer(request, outcome);
@@ -320,30 +208,9 @@ private:
 		}
 	}
 
-	bool Halve() {
-		const auto count = asked.size();
-		if (!plan->Halve()) {
-			return false;
-		}
-		scan->TooMany(count);
-		asked = plan->Next();
-		return true;
-	}
-
-	static string Undelivered(const FetchedPage &page) {
-		const auto count = page.again.size();
-		return "Jira could not deliver " +
-		       (count == 1 ? "issue " + page.again[0]
-		                   : std::to_string(count) + " issues, among them " + page.again[0]) +
-		       ", although asked several times: " + page.why + (page.why.empty() || page.why.back() == '.' ? "" : ".") +
-		       " Without it the result would be incomplete. Run the statement again later";
-	}
-
 	const shared_ptr<Reading> scan;
-	std::vector<std::string> ids;    //!< until the first request
-	std::unique_ptr<BlockPlan> plan; //!< from then on
-	std::vector<std::string> asked;  //!< by the next request, or the one under way; empty: that is the proof
-	Request request;                 //!< sent last
+	IssueFetch fetch;
+	Request request; //!< sent last; once the fetch is done, that is the proof
 	LoginProof proof;
 	std::unordered_map<std::string, size_t> place; //!< keep_order: of each id in the block
 	std::vector<FetchedPage> held;                 //!< not to be shown yet
@@ -388,10 +255,8 @@ public:
 	}
 
 	PageStep Failed(const Outcome &outcome) override {
-		if (IsTooSlow(outcome.attempt) || outcome.attempt.failure == http::Failure::TOO_LARGE) {
-			if (AskForLess()) {
-				return PageStep::SMALLER_PAGE;
-			}
+		if (IsTooMuch(outcome) && AskForLess()) {
+			return PageStep::SMALLER_PAGE;
 		}
 		pages.Failed(outcome);
 	}
@@ -573,26 +438,14 @@ SentFilters SendFilters(ClientContext &context, Site &site, const IssueScanBind 
 	return sent;
 }
 
-//! All filters stay with DuckDB, which also removes what Jira finds by an old key or in another case. They can come in
-//! more than one call, and DuckDB 1.5 hands over the same ones again: they need no second decision.
 void PushFilters(ClientContext &context, LogicalGet &get, FunctionData *bind_data,
                  vector<unique_ptr<Expression>> &filters) {
 	auto &bind = bind_data->Cast<IssueScanBind>();
-	bool any = false;
-	for (auto &filter : filters) {
-		const auto sql = filter->ToString();
-		if (std::any_of(bind.filters.begin(), bind.filters.end(),
-		                [&](const IssueFilter &known) { return known.sql == sql; })) {
-			continue;
-		}
-		any = true;
-		const auto pred = ToPred(*filter, get, *bind.metadata);
+	ChooseIssues(context, bind, filters, [&](const Expression &filter) {
+		const auto pred = ToPred(filter, get, *bind.metadata);
 		RefuseMistakes(pred, *bind.metadata); // sent or not: it does not mean what its author thinks
-		AddFilter(bind, pred, sql);
-	}
-	if (any) {
-		bind.sent = SendFilters(context, *bind.attached.site, bind);
-	}
+		return pred;
+	});
 }
 
 // ------------------------------------------------------------------ the way
@@ -619,29 +472,6 @@ string JqlOf(const IssueScanBind &bind, const SentFilters &sent, const string &d
 		conditions.push_back(projects);
 	}
 	return BuildJql(parts, conditions);
-}
-
-//! What EXPLAIN shows of the JQL.
-string DescribeJql(const IssueScanBind &bind) {
-	auto &sent = bind.sent;
-	if (sent.nothing) {
-		return "none (no issue can match)";
-	}
-	const auto way = WayOf(bind, sent);
-	if (way == Way::BY_ID) {
-		const auto count = sent.ids_or_keys.size();
-		return "none (reads " + std::to_string(count) + (count == 1 ? " issue" : " issues") + " by " +
-		       (sent.asked == Asked::IDS ? "id)" : "key)");
-	}
-	if (!sent.conditions.empty() || !bind.jql.where.empty()) {
-		return JqlOf(bind, sent, "");
-	}
-	auto &keys = bind.attached.options.projects.keys;
-	const auto whose =
-	    keys.empty() ? string("you can see") : "of " + StringUtil::Join(vector<string>(keys.begin(), keys.end()), ", ");
-	const auto all =
-	    way == Way::SEARCH ? "none (reads the first issues " + whose + ")" : "none (reads every issue " + whose + ")";
-	return bind.jql.order_by.empty() ? all : all + " ORDER BY " + bind.jql.order_by;
 }
 
 const char *DescribeWay(Way way) {
@@ -703,31 +533,6 @@ struct IssueScanLocal : public LocalTableFunctionState {
 	http::PagedScan::Local pages;
 };
 
-//! Blocks of ids or keys that are known already.
-void ReadByName(PagedScanOptions &options, const shared_ptr<Reading> &scan, const vector<string> &names) {
-	const auto size = scan->rule.first;
-	options.ranges = (names.size() + size - 1) / size;
-	options.open = [scan, names, size](size_t range) {
-		const auto first = range * size, end = MinValue(first + size, names.size());
-		return std::unique_ptr<PageSource>(
-		    new IssueBlock(scan, std::vector<std::string>(names.begin() + static_cast<std::ptrdiff_t>(first),
-			                                              names.begin() + static_cast<std::ptrdiff_t>(end))));
-	};
-}
-
-//! Lists the ids first.
-void ReadListed(PagedScanOptions &options, const shared_ptr<Reading> &scan, SearchRequest search) {
-	search.max = MOST_IDS;
-	options.listing = std::make_shared<IssueListing>(
-	    scan->site, std::move(search), scan->scope, scan->rule, [scan](std::vector<IssueListing::Listed> block) {
-		    std::vector<std::string> ids;
-		    for (auto &issue : block) {
-			    ids.push_back(std::move(issue.id));
-		    }
-		    return std::unique_ptr<PageSource>(new IssueBlock(scan, std::move(ids)));
-	    });
-}
-
 //! Without a filter the scan ends after the rows that LIMIT needs. If it left that to DuckDB, the page after them would
 //! already be asked for. With one DuckDB may drop some, so the pages go on until it stops.
 void ReadSearch(PagedScanOptions &options, const shared_ptr<Reading> &scan, SearchRequest search,
@@ -752,8 +557,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto &bind = input.bind_data->Cast<IssueScanBind>();
 	auto state = make_uniq<IssueScanState>();
 	const auto site = PresentSite(context, *bind.attached.site); // the statement can be an old, prepared one
-	const bool holds = Now() - bind.sent.at < std::chrono::seconds(SENT_HOLDS_SECONDS) && PushdownIsOn(context);
-	const auto sent = holds ? bind.sent : SendFilters(context, *site, bind);
+	const auto sent = SentNow(context, *site, bind);
 	if (sent.nothing) {
 		return std::move(state);
 	}
@@ -761,15 +565,15 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
-	SearchRequest search;
-	search.jql = JqlOf(bind, sent, LISTING_ORDER);
 	const auto way = WayOf(bind, sent);
-	if (way == Way::BY_ID) {
-		ReadByName(options, scan, sent.ids_or_keys);
-	} else if (way == Way::SEARCH || (way == Way::COUNT && scan->counts)) {
+	if (way == Way::SEARCH || (way == Way::COUNT && scan->counts)) {
+		SearchRequest search;
+		search.jql = JqlOf(bind, sent, LISTING_ORDER);
 		ReadSearch(options, scan, std::move(search), bind);
 	} else {
-		ReadListed(options, scan, std::move(search));
+		ReadBlocks(options, *scan, bind, sent, [scan](std::vector<std::string> block) {
+			return std::unique_ptr<PageSource>(new IssueBlock(scan, std::move(block)));
+		});
 	}
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");
 	return std::move(state);
@@ -791,9 +595,6 @@ OperatorPartitionData Partition(ClientContext &, TableFunctionGetPartitionInput 
 	return http::PagedScan::Partition(input.local_state->Cast<IssueScanLocal>().pages);
 }
 
-//! What a scan reads is known from its bind data alone, and DuckDB copies plans, and on 1.5 compares them, by writing
-//! them: this error tells it not to. A precaution, as in ServiceNow's scan: no wrong result has been seen here without
-//! it.
 template <class FN>
 struct NoCopy;
 template <class RESULT, class... ARGS>
@@ -804,6 +605,82 @@ struct NoCopy<RESULT (*)(ARGS...)> {
 };
 
 } // namespace
+
+void ChooseIssues(ClientContext &context, IssueScanBind &bind, const vector<unique_ptr<Expression>> &filters,
+                  const std::function<Pred(const Expression &filter)> &read) {
+	bool any = false;
+	for (auto &filter : filters) {
+		const auto sql = filter->ToString();
+		if (std::any_of(bind.filters.begin(), bind.filters.end(),
+		                [&](const IssueFilter &known) { return known.sql == sql; })) {
+			continue;
+		}
+		any = true;
+		AddFilter(bind, read(*filter), sql);
+	}
+	if (any) {
+		bind.sent = SendFilters(context, *bind.attached.site, bind);
+	}
+}
+
+SentFilters SentNow(ClientContext &context, Site &site, const IssueScanBind &bind) {
+	const bool holds = Now() - bind.sent.at < std::chrono::seconds(SENT_HOLDS_SECONDS) && PushdownIsOn(context);
+	return holds ? bind.sent : SendFilters(context, site, bind);
+}
+
+string DescribeJql(const IssueScanBind &bind) {
+	auto &sent = bind.sent;
+	if (sent.nothing) {
+		return "none (no issue can match)";
+	}
+	const auto way = WayOf(bind, sent);
+	if (way == Way::BY_ID) {
+		const auto count = sent.ids_or_keys.size();
+		return "none (reads " + std::to_string(count) + (count == 1 ? " issue" : " issues") + " by " +
+		       (sent.asked == Asked::IDS ? "id)" : "key)");
+	}
+	if (!sent.conditions.empty() || !bind.jql.where.empty()) {
+		return JqlOf(bind, sent, "");
+	}
+	auto &keys = bind.attached.options.projects.keys;
+	const auto whose =
+	    keys.empty() ? string("you can see") : "of " + StringUtil::Join(vector<string>(keys.begin(), keys.end()), ", ");
+	const auto all =
+	    way == Way::SEARCH ? "none (reads the first issues " + whose + ")" : "none (reads every issue " + whose + ")";
+	return bind.jql.order_by.empty() ? all : all + " ORDER BY " + bind.jql.order_by;
+}
+
+void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
+                const MakeBlock &make) {
+	auto &names = sent.ids_or_keys;
+	if (names.empty()) {
+		SearchRequest search;
+		search.jql = JqlOf(bind, sent, LISTING_ORDER);
+		search.max = MOST_IDS;
+		options.listing = std::make_shared<IssueListing>(scan.site, std::move(search), scan.scope, scan.rule,
+		                                                 [make](std::vector<IssueListing::Listed> block) {
+			                                                 std::vector<std::string> ids;
+			                                                 for (auto &issue : block) {
+				                                                 ids.push_back(std::move(issue.id));
+			                                                 }
+			                                                 return make(std::move(ids));
+		                                                 });
+		return;
+	}
+	const auto size = scan.rule.first;
+	options.ranges = (names.size() + size - 1) / size;
+	options.open = [make, names, size](size_t range) {
+		const auto first = range * size, end = MinValue(first + size, names.size());
+		return make(std::vector<std::string>(names.begin() + static_cast<std::ptrdiff_t>(first),
+		                                     names.begin() + static_cast<std::ptrdiff_t>(end)));
+	};
+}
+
+void RefuseCopies(TableFunction &function) {
+	function.serialize = NoCopy<table_function_serialize_t>::Refuse;
+	function.deserialize = NoCopy<table_function_deserialize_t>::Refuse;
+	function.verify_serialization = false;
+}
 
 unique_ptr<IssueScanBind> BindIssues(ClientContext &context, const Attached &attached) {
 	auto bind = make_uniq<IssueScanBind>();
@@ -844,9 +721,7 @@ TableFunction IssueScan() {
 	function.pushdown_complex_filter = PushFilters;
 	function.to_string = ToString;
 	function.get_partition_data = Partition; // the order of the listing
-	function.serialize = NoCopy<table_function_serialize_t>::Refuse;
-	function.deserialize = NoCopy<table_function_deserialize_t>::Refuse;
-	function.verify_serialization = false;
+	RefuseCopies(function);
 	return function;
 }
 

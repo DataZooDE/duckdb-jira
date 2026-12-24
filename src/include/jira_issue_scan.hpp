@@ -1,8 +1,11 @@
-// The scan of the issues table, also behind jira_query.
+// The scan of the issues table, also behind jira_query; and which issues the tables read that come out of issues.
 #pragma once
 
 #include <chrono>
+#include <functional>
+#include <memory>
 
+#include "datazoo/http_duckdb/paged_scan.hpp"
 #include "duckdb.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -10,6 +13,7 @@
 #include "jira_answers.hpp"
 #include "jira_catalog.hpp"
 #include "jira_filter.hpp"
+#include "jira_issue_fetch.hpp"
 #include "jira_jql.hpp"
 #include "jira_metadata.hpp"
 
@@ -52,6 +56,27 @@ unique_ptr<IssueScanBind> BindIssues(ClientContext &context, const Attached &att
 TableFunction IssueScan();
 //! After DuckDB's optimizer: LIMIT above a scan, and count(*).
 void SetScanHints(LogicalOperator &plan);
+
+// ---- for comments, worklogs and changelog: an IssueScanBind as a member of their own bind data says which issues they
+// read. As a member, because LIMIT and count(*) are about other rows than issues.
+
+//! All filters stay with DuckDB, which also removes what Jira finds by an old key or in another case. They can come in
+//! more than one call, and DuckDB 1.5 hands over the same ones again: they need no second decision. `read`: what a
+//! filter says about the issue, OTHER for nothing.
+void ChooseIssues(ClientContext &context, IssueScanBind &bind, const vector<unique_ptr<Expression>> &filters,
+                  const std::function<Pred(const Expression &filter)> &read);
+//! What is sent by a statement that starts now; it can have been planned long ago.
+SentFilters SentNow(ClientContext &context, Site &site, const IssueScanBind &bind);
+//! What EXPLAIN shows of the JQL.
+string DescribeJql(const IssueScanBind &bind);
+
+using MakeBlock = std::function<std::unique_ptr<datazoo::http::PageSource>(std::vector<std::string> ids_or_keys)>;
+//! The issues that `sent` names, or else those that a search lists, in blocks of scan.rule.
+void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
+                const MakeBlock &make);
+//! What a scan reads is known from its bind data alone, and DuckDB copies plans, and on 1.5 compares them, by writing
+//! them: this tells it not to. A precaution, as in ServiceNow's scan: no wrong result has been seen here without it.
+void RefuseCopies(TableFunction &function);
 
 } // namespace jira
 } // namespace duckdb
