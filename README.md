@@ -579,16 +579,8 @@ SELECT request.type AS method, regexp_extract(request.url, '/rest/.*') AS path F
 └────────┴─────────────────────────────────────────┘
 ```
 
-With `enable_external_access = false` no request is sent to Jira:
-
-```sql
-SET enable_external_access = false;
-SELECT key FROM j.issues LIMIT 1;
-```
-
-```text
-Permission Error: Jira cannot be reached: enable_external_access is false in this session
-```
+With `enable_external_access = false` no request is sent to Jira; see the last example under
+[Errors](#errors-and-what-to-do).
 
 ## Limits
 
@@ -690,6 +682,17 @@ Other messages:
 | `is for another site, user or provider than when it was attached` | `DETACH` and `ATTACH` again |
 | `several Jira secrets for` | name one with `SECRET` in `ATTACH` |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see above |
+
+A sandboxed session sends nothing to Jira. DuckDB does not let you turn this back on in the same session:
+
+```sql
+SET enable_external_access = false;
+SELECT key FROM j.issues LIMIT 1;
+```
+
+```text
+Permission Error: Jira cannot be reached: enable_external_access is false in this session
+```
 
 ## Build and test
 
