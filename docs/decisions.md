@@ -288,6 +288,19 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`contains(<list>, column)` is read as `IN`:** DuckDB 1.5 plans `issue_id IN getvariable('ids')` so, and every issue would be read. `NOT contains` is
   `NOT IN` only if the list has a value; a NULL in it equals nothing. With an empty list of ids or keys no issue is read.
 
+## Changelog (package 4B)
+
+- **A block of up to 1000 issues is paged by token.** A change is kept once (by issue and change id), so a change that a new one pushed to the next page is not
+  there twice. A token that comes again, a page with nothing new that names another one, and 100 empty pages in a row are errors. **Assumed, not measured:** that a
+  token goes on behind the last change it brought. If it were a position, deleting an issue of the block between two pages would skip changes without an error.
+- **Key and project** come from the listing, which then has 100 issues a page and so blocks of 100. Only if `issue_key` or `project_key` is read; else ids are listed
+  5000 a page and asked for 1000 at a time. Issues that a filter names are first fetched with `bulkfetch` (missing ones, `issueErrors`, `PROJECTS`).
+- **With `PROJECTS`, the issues that have changes are fetched once more** before their rows are shown, as with own lists of comments: the changelog names no project.
+  That fetch brings key and project, so the listing does not.
+- **`field_id` is sent only if the site lists every value of the filter as a field.** What Jira does with another id is not known; a refusal would make an error
+  of a filter that finds nothing. So `issuekey` is filtered by DuckDB alone. A filter without a value (an empty list) reads nothing.
+- **A heavy page of changes is not asked for in smaller ones** (`maxResults` is not sent): an answer over the size limit is an error.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

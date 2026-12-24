@@ -562,6 +562,15 @@ SELECT count(*) FROM j.changelog;
 ----
 Jira's changelog/bulkfetch: the answer has no list 'issueChangeLogs'
 
+# a listing that was asked for key and project and brings none
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "set": {"issues": [{"id": "10001", "fields": {}}]}}]');
+
+statement error
+SELECT count(issue_key) FROM j.changelog;
+----
+Jira's search: issue 10001 came without its key or project
+
 # issues that could not be delivered are asked for again; if they never are, it is an error
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 2, "issue_errors": ["DEV-1"], "message": "Try again."}]');
