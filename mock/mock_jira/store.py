@@ -19,7 +19,8 @@ TABLES = {
     "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR, archived BOOLEAN",
     "person": "account_id VARCHAR, display_name VARCHAR, email VARCHAR, active BOOLEAN, time_zone VARCHAR, account_type VARCHAR",
     "issuetype": "id BIGINT, name VARCHAR, subtask BOOLEAN, level INTEGER",
-    "status": "id BIGINT, name VARCHAR, category VARCHAR",
+    "status": "id BIGINT, name VARCHAR, category VARCHAR, description VARCHAR, "
+              "project_id BIGINT",  # project_id: a status of a team-managed project; NULL: shared
     "priority": "id BIGINT, name VARCHAR",
     "resolution": "id BIGINT, name VARCHAR",
     "version": "id BIGINT, project_id BIGINT, name VARCHAR, released BOOLEAN, archived BOOLEAN, start_date DATE, "

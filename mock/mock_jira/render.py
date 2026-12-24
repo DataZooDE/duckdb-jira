@@ -87,6 +87,8 @@ class Renderer:
         out: dict[str, Any] = {"self": f"{self.base}/{table}/{id_}", "id": str(id_), "name": self.translated(table, r["name"])}
         if table == "status":
             out["statusCategory"] = self.category(r["category"])
+            out |= {"description": r["description"]} if r["description"] else {}
+            out |= {"scope": {"type": "PROJECT", "project": {"id": str(r["project_id"])}}} if r["project_id"] else {}
         elif table == "issuetype":
             out |= {"subtask": r["subtask"], "hierarchyLevel": r["level"]}
         elif table == "version":

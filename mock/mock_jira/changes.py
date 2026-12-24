@@ -4,6 +4,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"delete": "SUP-2"}                 {"edit": "SUP-2", "fields": {...}}        {"move": "SUP-2", "to": "DEV"}
 {"rename_field": "customfield_10038", "name": "Coolant"}
 {"add_status": "Fertig", "category": "indeterminate", "issues": ["SUP-2"]}      (the issues are moved into it)
+    also "description": "...", and "project": "SUP" for a status of that team-managed project alone
 {"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
 {"add_comment": "DEV-1", "count": 30}       {"add_worklog": "DEV-1"}       (count: 1 if not given)
 {"delete_project": "OLD"}                                                (its issues stay)
@@ -91,7 +92,13 @@ def add_status(store, wanted: dict[str, Any], issues: list[dict[str, Any]], rend
     category = wanted.get("category", "new")
     if category not in CATEGORIES:
         raise ApiError(400, f"no status category '{category}'")
-    status = store.insert("status", name=wanted["add_status"], category=category)
+    project = None
+    if "project" in wanted:
+        project = store.one("SELECT id FROM project WHERE key = ?", [wanted["project"]])
+        if project is None:
+            raise ApiError(400, f"no project '{wanted['project']}'")
+    status = store.insert("status", name=wanted["add_status"], category=category, description=wanted.get("description"),
+                          project_id=project and project["id"])
     for row in issues:
         change(store, render, ADMIN, row, {"status": status})
 
