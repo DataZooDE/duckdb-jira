@@ -143,9 +143,14 @@ const shared_ptr<Site> &Staging::Login(ClientContext &context) {
 	return site;
 }
 
+idx_t Staging::Room(ClientContext &context) const {
+	const auto held = In(context).staged.size() + changes.size(), most = Limit(context, "jira_max_write_rows");
+	return held < most ? most - held : 0;
+}
+
 bool Staging::TakesMore(ClientContext &context, ChangeOp op) {
 	auto &transaction = In(context);
-	bool takes = transaction.staged.size() + changes.size() < Limit(context, "jira_max_write_rows");
+	bool takes = Room(context) > 0;
 	if (op == ChangeOp::DELETE) {
 		takes = takes && transaction.deletes + deletes < Limit(context, "jira_max_delete_rows");
 		deletes++;
