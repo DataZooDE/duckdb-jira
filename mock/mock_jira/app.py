@@ -15,7 +15,7 @@ from .render import Renderer
 from .store import Store
 
 PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue",
-              "projectKey", "permissions"} | search.MEMBERS
+              "projectKey", "projectId", "permissions"} | search.MEMBERS
 
 
 @dataclass

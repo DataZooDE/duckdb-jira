@@ -20,7 +20,7 @@ from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
 MAX_CREATE = 50
 MULTI_VALUED = {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}  # measured for all fields of a site (J-66)
-SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", *workflow.EXPANDS, "versionedRepresentations"}
+SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", "transitions", "versionedRepresentations"}
 
 
 def register(app: Flask, site) -> None:
@@ -63,15 +63,13 @@ def register(app: Flask, site) -> None:
         return {"id": str(id_), "key": f"{project}-{number}", "self": f"{request.host_url}rest/api/3/issue/{id_}"}
 
     @app.post(f"{API}/issue")
-    def create() -> Response:
-        g.needs_login()
+    def create() -> Response:  # with a wrong token the project cannot be seen: no 401 (J-124)
         response = jsonify(create_one(body()))
         response.status_code = 201
         return response
 
     @app.post(f"{API}/issue/bulk")
     def create_many() -> Response:
-        g.needs_login()
         updates = body().get("issueUpdates", [])
         if len(updates) > MAX_CREATE:
             raise ApiError(400, f"No more than {MAX_CREATE} issues can be created in a single request.")
@@ -93,7 +91,7 @@ def register(app: Flask, site) -> None:
         sent = body()
         if g.strict and set(sent) - {"fields", "properties"}:
             raise ApiError(400, "mock strict mode: only 'fields' and 'properties' of an edit are known")
-        values, errors = FieldWriter(store, g.user).prepare(sent.get("fields", {}))
+        values, errors = FieldWriter(store, g.user).prepare(sent.get("fields", {}), also=("resolution",))  # J-122
         if "summary" in values and not (values["summary"] or "").strip():
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
@@ -113,7 +111,7 @@ def register(app: Flask, site) -> None:
         children = store.rows("SELECT i.id FROM issue i JOIN issuetype t ON t.id = i.issuetype WHERE i.parent = ? AND t.subtask",
                               [row["id"]])
         if children and request.args.get("deleteSubtasks") != "true":
-            raise ApiError(400, f"The issue '{row['key']}' has subtasks. You must specify the 'deleteSubtasks' parameter to delete "
+            raise ApiError(400, f"The issue '{row['key']}' has subtasks.  You must specify the 'deleteSubtasks' parameter to delete "
                                 "this issue and all its subtasks.")
         for id_ in [row["id"], *(c["id"] for c in children)]:
             changes.delete(store, id_)
@@ -164,6 +162,7 @@ def register(app: Flask, site) -> None:
 
     @app.post(f"{API}/issue/<id_or_key>/comment")
     def add_comment(id_or_key: str) -> Response:
+        issue_of(store, id_or_key)  # who cannot see the issue learns nothing about the body (J-124)
         try:
             return add_child("comment", id_or_key, body().get("properties"), body=check_document(body().get("body")))
         except FieldError as e:
@@ -175,6 +174,7 @@ def register(app: Flask, site) -> None:
 
     @app.post(f"{API}/issue/<id_or_key>/worklog")
     def add_worklog(id_or_key: str) -> Response:
+        issue_of(store, id_or_key)
         sent = body()
         try:
             comment = check_document(sent["comment"]) if sent.get("comment") else None
@@ -202,12 +202,14 @@ def register(app: Flask, site) -> None:
         failing = {str(i).upper() for i in g.fault.spec.get("issue_errors", [])} if g.fault else set()
         failed = [r for r in rows if failing & {str(r["id"]), r["key"]}]
         asked = sent.get("properties") or []
-        expand = set(sent.get("expand") or []) & set(workflow.EXPANDS)
+        expand = sent.get("expand") or []
+        if g.strict and "transitions.fields" in expand:  # measured: they come without fields; this one was not tried
+            raise ApiError(400, "mock strict mode: unknown expand 'transitions.fields'")
         issues = []
         for r in (r for r in rows if r not in failed):
             one = with_properties(store, g.render.issue(r, wanted_fields(names)), asked)
-            if expand:
-                one["transitions"] = workflow.transitions_of(store, site.control, r, "transitions.fields" in expand)
+            if "transitions" in expand:
+                one["transitions"] = workflow.transitions_of(store, site.control, r, with_fields=False)
             issues.append(one)
         message = g.fault.spec.get("message", "Mock: the issue could not be loaded.") if failed else ""
         errors = [{"id": str(r["id"]), "errorMessage": message} for r in failed]

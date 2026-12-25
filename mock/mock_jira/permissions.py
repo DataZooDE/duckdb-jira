@@ -31,6 +31,9 @@ def register(app: Flask, site) -> None:
             if key not in PERMISSIONS:
                 raise ApiError(400, f"Mock: unrecognized permission key '{key}'.")
         project = request.args.get("projectKey")
+        if project is None and request.args.get("projectId"):
+            found = site.store.one("SELECT key FROM project WHERE id::VARCHAR = ?", [request.args["projectId"]])
+            project = found["key"] if found else request.args["projectId"]
         if project is not None and (project in g.user.hidden_projects
                                     or site.store.one("SELECT id FROM project WHERE key = ?", [project]) is None):
             raise ApiError(404, f"No project could be found with key '{project}'.")

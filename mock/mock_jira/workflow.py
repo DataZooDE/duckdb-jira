@@ -13,28 +13,25 @@ from .payload import body, issue_of, known_members
 from .store import now
 from .write_fields import FieldError, FieldWriter
 
-EXPANDS = ("transitions", "transitions.fields")  # the second brings the screens with them
 
-
-def ways(store, row: dict[str, Any]) -> list[tuple[str, str, int]]:
-    """(id, name, target status) of each transition that is open now. Without rules for the type, or in a status that the
+def ways(store, row: dict[str, Any]) -> list[tuple[str, str, int, tuple[str, ...]]]:
+    """(id, name, target status, fields of the screen) of each transition that is open now. Without rules for the type, or in a status that the
     rules do not name, every status can be reached, under its own name (J-140)."""
     rules = store.workflows.get((row["project"], row["issuetype"]), {})
     if row["status"] in rules:
-        return [(str(number), name, target) for number, name, target in rules[row["status"]]]
+        return [(str(number), name, target, screen) for number, name, target, screen in rules[row["status"]]]
     statuses = store.rows("SELECT id, name FROM status ORDER BY id")
-    return [(str(10 * n + 1), s["name"], s["id"]) for n, s in enumerate(statuses, 1)]
+    return [(str(10 * n + 1), s["name"], s["id"], ()) for n, s in enumerate(statuses, 1)]
 
 
 def is_done(store, status: int) -> bool:
     return store.one("SELECT category FROM status WHERE id = ?", [status])["category"] == "done"
 
 
-def screen(store, control, transition: str, target: int) -> dict[str, bool]:
-    """The fields that a transition takes, and whether it requires them: the resolution on the way to done (J-141), and what
-    a test makes required (J-142)."""
-    found = {"resolution": False} if is_done(store, target) else {}
-    return found | dict.fromkeys(control.required_in_transition.get(transition, []), True)
+def screen(control, transition: str, fields: tuple[str, ...]) -> dict[str, bool]:
+    """The fields that a transition takes, and whether it requires them: those of its screen, and what a test makes
+    required (J-141, J-142)."""
+    return dict.fromkeys(fields, False) | dict.fromkeys(control.required_in_transition.get(transition, []), True)
 
 
 def describe(store, name: str, required: bool) -> dict[str, Any]:
@@ -48,8 +45,8 @@ def describe(store, name: str, required: bool) -> dict[str, Any]:
 
 def transitions_of(store, control, row: dict[str, Any], with_fields: bool) -> list[dict[str, Any]]:
     out = []
-    for id_, name, target in ways(store, row):
-        takes = screen(store, control, id_, target)
+    for id_, name, target, fields in ways(store, row):
+        takes = screen(control, id_, fields)
         one = {"id": id_, "name": name, "to": g.render.named("status", target), "hasScreen": bool(takes), "isGlobal": True,
                "isInitial": False, "isAvailable": True, "isConditional": False, "isLooped": False}
         if with_fields:
@@ -58,7 +55,7 @@ def transitions_of(store, control, row: dict[str, Any], with_fields: bool) -> li
     return out
 
 
-def sent_values(store, takes: dict[str, bool], sent: dict[str, Any]) -> dict[str, Any]:
+def sent_values(store, row: dict[str, Any], takes: dict[str, bool], sent: dict[str, Any]) -> dict[str, Any]:
     """The stored values of the fields that came with a transition."""
     writer, values, errors = FieldWriter(store, g.user), {}, {}
     for name, value in sent.items():
@@ -70,7 +67,7 @@ def sent_values(store, takes: dict[str, bool], sent: dict[str, Any]) -> dict[str
         except FieldError as e:
             errors[name] = str(e)
     for name, required in takes.items():
-        if required and name not in errors and values.get(name) in (None, []):
+        if required and name not in errors and values.get(name, row[name]) in (None, []):  # a value of the issue will do
             errors[name] = f"{store.field(name).name} is required."
     if errors:
         raise ApiError(400, **errors)
@@ -94,10 +91,13 @@ def register(app: Flask, site) -> None:
         sent = body()
         known_members(sent, "transition", "fields")
         wanted = str(sent.get("transition", {}).get("id"))
-        target = next((to for id_, _, to in ways(store, row) if id_ == wanted), None)
-        if target is None:
+        way = next((w for w in ways(store, row) if w[0] == wanted), None)
+        if way is None:
             raise ApiError(400, f"Transition id '{wanted}' is not valid for this issue.")
-        values = sent_values(store, screen(store, site.control, wanted, target), sent.get("fields") or {})
+        target = way[2]
+        values = sent_values(store, row, screen(site.control, wanted, way[3]), sent.get("fields") or {})
+        if target == row["status"] and not values:
+            return Response(status=204)  # measured: the same transition again is accepted, and nothing moves (J-122)
         done, at = is_done(store, target), now()
         values = {"resolution": 10000 if done else None} | values
         changes.change(store, g.render, g.user, row, values | {"status": target, "resolutiondate": at if done else None,

@@ -86,7 +86,8 @@ def test_the_screen_of_a_transition_to_done_holds_the_resolution(client):
 
 @pytest.mark.assumption("J-141")
 def test_a_resolution_goes_with_the_transition(client):
-    url = create(client, "Task")
+    url = create(client)
+    move(client, url, "21")
     assert move(client, url, "31", fields={"resolution": {"name": "Won't Do"}}).status_code == 204
     f = client.get(url).json()["fields"]
     assert (f["status"]["name"], f["resolution"]["name"]) == ("Done", "Won't Do")
@@ -95,16 +96,15 @@ def test_a_resolution_goes_with_the_transition(client):
 
 
 @pytest.mark.assumption("J-141")
-@pytest.mark.parametrize("transition,fields,errors", [
-    ("21", {"resolution": {"name": "Done"}},
-     {"resolution": "Field 'resolution' cannot be set. It is not on the appropriate screen, or unknown."}),
-    ("31", {"summary": "x"}, {"summary": "Field 'summary' cannot be set. It is not on the appropriate screen, or unknown."}),
-    ("31", {"resolution": {"name": "Nope"}}, {"resolution": "The resolution selected is invalid."})])
-def test_a_transition_refuses_what_is_not_on_its_screen(client, transition, fields, errors):
-    url = create(client, "Task")
-    r = move(client, url, transition, fields=fields)
+@pytest.mark.parametrize("fields,errors", [
+    ({"summary": "x"}, {"summary": "Field 'summary' cannot be set. It is not on the appropriate screen, or unknown."}),
+    ({"resolution": {"name": "Nope"}}, {"resolution": "The resolution selected is invalid."})])
+def test_a_transition_refuses_what_is_not_on_its_screen(client, fields, errors):
+    url = create(client)
+    move(client, url, "21")
+    r = move(client, url, "31", fields=fields)
     assert (r.status_code, r.json()["errors"]) == (400, errors)
-    assert status(client, url) == "To Do"
+    assert status(client, url) == "In Progress"
 
 
 @pytest.mark.assumption("J-142")
@@ -122,6 +122,9 @@ def test_a_field_can_be_required(client, mock):
     assert r.status_code == 204, r.text
     f = client.get(url).json()["fields"]
     assert (f["resolution"]["name"], f["assignee"]["displayName"]) == ("Duplicate", "Priya Raman")
+    move(client, url, "11")  # the assignee stays: what has a value need not be sent again
+    move(client, url, "21")
+    assert move(client, url, "41", fields={"resolution": {"name": "Done"}}).status_code == 204
     r = mock.post("/config", json={"required_in_transition": {"41": ["nonsense"]}})
     assert r.status_code == 400
 
@@ -143,9 +146,8 @@ def test_a_bulk_fetch_brings_the_transitions(client):
         return r.json()["issues"]
     first, second = fetch(["transitions"])
     assert [t["id"] for t in first["transitions"]] == ["21"] and [t["id"] for t in second["transitions"]] == ["11", "21", "31"]
-    assert "fields" not in second["transitions"][2]
-    assert sorted(fetch(["transitions.fields"])[1]["transitions"][2]["fields"]) == ["resolution"]
+    assert all("fields" not in t for t in first["transitions"] + second["transitions"])
     assert all("transitions" not in i for i in fetch([]))
     r = client.post(f"{API}/issue/bulkfetch",
-                    json={"issueIdsOrKeys": [str(i) for i in range(101)], "fields": ["summary"], "expand": ["transitions.fields"]})
+                    json={"issueIdsOrKeys": [str(i) for i in range(101)], "fields": ["summary"], "expand": ["transitions"]})
     assert r.status_code == 400

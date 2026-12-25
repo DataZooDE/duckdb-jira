@@ -70,6 +70,9 @@ def delete(store, issue_id: int) -> None:
         store.con.execute("DELETE FROM property WHERE kind = 'issue' AND owner = ?", [issue_id])
         store.con.execute("DELETE FROM issuelink WHERE $1 IN (blocker, blocked)", [issue_id])
         store.con.execute("DELETE FROM issue WHERE id = ?", [issue_id])
+        for child in store.rows("SELECT id FROM issue WHERE parent = ?", [issue_id]):  # they stay, without it (J-123)
+            store.con.execute("UPDATE issue SET parent = NULL WHERE id = ?", [child["id"]])
+            store.touched(child["id"])
         for table in ("comment", "worklog", "changelog", "moved"):
             store.con.execute(f"DELETE FROM {table} WHERE issue_id = ?", [issue_id])
         store.touched(issue_id)
@@ -153,6 +156,12 @@ def add_link(store, source: int, target: int, kind: str) -> None:
     bump(store, target)
 
 
+def delete_link(store, source: int, target: int) -> None:
+    store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ?", [source, target])
+    bump(store, source)  # measured: both ends move (M-27)
+    bump(store, target)
+
+
 def add_projects(store, wanted: int | list[str | dict[str, str]]) -> None:
     for project in [f"P{n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted:
         named = project if isinstance(project, dict) else {"key": project, "name": f"Project {project}"}
@@ -204,8 +213,7 @@ def apply(store, changes: Any) -> None:
             for target in targets if isinstance(targets, list) else [targets]:
                 add_link(store, issue(wanted["add_link"])["id"], issue(target)["id"], wanted.get("type", "Blocks"))
         elif "delete_link" in wanted:
-            store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ?",
-                              [issue(wanted["delete_link"])["id"], issue(wanted.get("to"))["id"]])
+            delete_link(store, issue(wanted["delete_link"])["id"], issue(wanted.get("to"))["id"])
         elif "add_comment" in wanted:
             add_child(store, "comment", issue(wanted["add_comment"])["id"], wanted.get("count", 1))
         elif "add_worklog" in wanted:
