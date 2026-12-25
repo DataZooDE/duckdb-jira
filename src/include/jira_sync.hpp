@@ -23,11 +23,18 @@ struct SyncResult {
 //! Commits on its own, or throws and leaves the target as it was.
 SyncResult RunSync(ClientContext &context, const SyncCall &call);
 
-//! Fills READ_ROWS for these issues of a table that is not `issues` (package S8).
-void ReadChildRows(Internal &sql, const SyncCall &call, const std::vector<std::string> &issue_ids);
-//! Every issue that has a mirrored link to one of these, which are gone: the links went with them, and `updated` of the
-//! other end does not tell (J-73).
-std::vector<std::string> LinkedToGone(Internal &sql, const SyncTarget &target, const std::vector<std::string> &gone);
+// Only for the tables that are not `issues` (jira_sync_children.cpp).
+//! As the catalog has them; no label can change them.
+std::vector<SyncColumn> ChildColumns(const SyncCall &call);
+//! One statement, into READ_ROWS. `ids`: a variable with a list of issues, none of which was read before: a change of
+//! the changelog has no key per row, so it must not come twice.
+void ReadChildRows(Internal &sql, const SyncCall &call, const ColumnPlan &columns, const string &ids);
+//! Selects every issue with a mirrored link to one of `gone` (a SELECT of ids): the links went with them, and `updated`
+//! of the other end does not tell (J-73).
+string LinkedToGone(const SyncTarget &target, const string &gone);
+//! Selects those of `read` (a SELECT of ids) of which the mirror has a change that READ_ROWS has not. A history only
+//! grows, so there is something missing in the answer, which does not say so (J-79).
+string WithMissingChanges(const SyncTarget &target, const string &read);
 
 } // namespace jira
 } // namespace duckdb

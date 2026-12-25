@@ -1,0 +1,612 @@
+# name: test/sql/mock/sync_children.test
+# description: mirrors of comments, worklogs, changelog and links: rows belong to issues, and those say what is read
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE OR REPLACE MACRO comments() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'comments', target := 'lake.main.comments');
+
+statement ok
+CREATE OR REPLACE MACRO worklogs() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'worklogs', target := 'lake.main.worklogs');
+
+statement ok
+CREATE OR REPLACE MACRO changelog() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'changelog', target := 'lake.main.changelog');
+
+statement ok
+CREATE OR REPLACE MACRO links() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'links', target := 'lake.main.links');
+
+# --- the first run has everything, the second changes nothing
+
+query IIIII
+SELECT mode, rows_read > 0, rows_read = inserted, updated + unchanged + left_query + deleted + restored, note FROM comments();
+----
+full	true	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+query III
+SELECT mode, inserted + updated + left_query + deleted + restored, note FROM comments();
+----
+incremental	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+query IIIII
+SELECT mode, rows_read > 0, rows_read = inserted, updated + unchanged + left_query + deleted + restored, note FROM worklogs();
+----
+full	true	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.worklogs WHERE true) EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM (SELECT * FROM j.worklogs WHERE true)));
+----
+0
+
+query III
+SELECT mode, inserted + updated + left_query + deleted + restored, note FROM worklogs();
+----
+incremental	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.worklogs WHERE true) EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM (SELECT * FROM j.worklogs WHERE true)));
+----
+0
+
+query IIIII
+SELECT mode, rows_read > 0, rows_read = inserted, updated + unchanged + left_query + deleted + restored, note FROM changelog();
+----
+full	true	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+query III
+SELECT mode, inserted + updated + left_query + deleted + restored, note FROM changelog();
+----
+incremental	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+query IIIII
+SELECT mode, rows_read > 0, rows_read = inserted, updated + unchanged + left_query + deleted + restored, note FROM links();
+----
+full	true	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.links WHERE true) EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM (SELECT * FROM j.links WHERE true)));
+----
+0
+
+query III
+SELECT mode, inserted + updated + left_query + deleted + restored, note FROM links();
+----
+incremental	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.links WHERE true) EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM (SELECT * FROM j.links WHERE true)));
+----
+0
+
+# every issue is in the state, also one without comments: the next run does not ask for it (P-3)
+
+query III
+SELECT count(*), count(DISTINCT target), count(project_id) FROM lake._jira.sync_issues;
+----
+324	4	324
+
+query I
+SELECT count(DISTINCT issue_id) < 81 FROM lake.main.comments;
+----
+true
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT inserted + restored FROM comments();
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT unnest(from_json(r->'$.body.issueIdsOrKeys', '["VARCHAR"]')) AS id FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r) WHERE (r->>'$.path') LIKE '%/issue/bulkfetch') WHERE id NOT IN (SELECT id FROM j.issues WHERE updated >= (SELECT max(updated) FROM j.issues) - INTERVAL 10 MINUTES);
+----
+0
+
+# --- new, edited and removed ones, an issue that comes and one that goes
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-5", "count": 3}, {"add_comment": "SUP-6"}, {"add_worklog": "SUP-5", "count": 2}, {"edit": "SUP-7", "fields": {"summary": "With a history", "labels": ["x"]}}, {"add_link": "SUP-5", "to": "SUP-9"}]');
+
+query IIIII
+SELECT inserted, updated, deleted, restored, note FROM comments();
+----
+4	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+query IIIII
+SELECT inserted, updated, deleted, restored, note FROM worklogs();
+----
+2	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.worklogs WHERE true) EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM (SELECT * FROM j.worklogs WHERE true)));
+----
+0
+
+query IIIII
+SELECT inserted, updated, deleted, restored, note FROM changelog();
+----
+2	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+query IIIII
+SELECT inserted, updated, deleted, restored, note FROM links();
+----
+2	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.links WHERE true) EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM (SELECT * FROM j.links WHERE true)));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit_comment": "SUP-5", "body": "Edited"}, {"edit_worklog": "SUP-5", "seconds": 60}, {"delete_link": "SUP-5", "to": "SUP-9"}, {"add_issues": 1, "project": "SUP"}, {"add_comment": "SUP-41"}, {"delete_comment": "SUP-6"}]');
+
+query IIII
+SELECT inserted, updated, deleted, note FROM comments();
+----
+1	1	1	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+query IIII
+SELECT inserted, updated, deleted, note FROM worklogs();
+----
+0	1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.worklogs WHERE true) EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM (SELECT * FROM j.worklogs WHERE true)));
+----
+0
+
+query IIII
+SELECT inserted, updated, deleted, note FROM changelog();
+----
+0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+query IIII
+SELECT inserted, updated, deleted, note FROM links();
+----
+0	0	2	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.links WHERE true) EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM (SELECT * FROM j.links WHERE true)));
+----
+0
+
+# --- the guard counts issues, not rows: 60 comments go without consent, with their issue and without it
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-8", "count": 60}, {"add_comment": "SUP-10", "count": 60}]');
+
+query I
+SELECT inserted FROM comments();
+----
+120
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"delete": "SUP-8"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}, {"delete_comment": "SUP-10"}]');
+
+query II
+SELECT deleted >= 120, note FROM comments();
+----
+true	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+# but not 21 issues, though only few of them have worklogs
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO worklogs() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'worklogs', target := 'lake.main.worklogs');
+
+statement ok
+FROM worklogs();
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"delete": "SUP-' || i || '"}', ', ') || ']' FROM range(1, 22) t(i)));
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.worklogs;
+
+statement error
+FROM worklogs();
+----
+jira_sync: 21 of the 81 issues in lake.main.worklogs are gone from Jira: deleted, or hidden from the user of secret 'j' (SUP: 21). A run removes up to 20 by itself. Check what the user may see; if they were deleted: max_delete := 21
+
+query I
+SELECT count(*) FROM ((FROM lake.main.worklogs EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.worklogs));
+----
+0
+
+query I
+SELECT note FROM jira_sync('j', 'worklogs', target := 'lake.main.worklogs', max_delete := 21);
+----
+NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.worklogs WHERE true) EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM (SELECT * FROM j.worklogs WHERE true)));
+----
+0
+
+# --- P-12: the other end of a link is deleted, which moves nothing of this one
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO links() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'links', target := 'lake.main.links');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_link": "SUP-11", "to": "SUP-12"}, {"add_link": "SUP-11", "to": "SUP-13"}, {"set_updated": {"SUP-11": "2026-01-05T00:00:00.000+0000"}}]');
+
+statement ok
+FROM links();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.links WHERE true) EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM (SELECT * FROM j.links WHERE true)));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "SUP-12"}');
+
+query II
+SELECT deleted >= 2, note FROM links();
+----
+true	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.links WHERE true) EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM (SELECT * FROM j.links WHERE true)));
+----
+0
+
+query I
+SELECT count(*) FROM lake.main.links WHERE linked_issue_key = 'SUP-12' OR issue_key = 'SUP-12';
+----
+0
+
+# --- P-7: a history only grows. Jira leaves one out without a word: it is asked for again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO changelog() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'changelog', target := 'lake.main.changelog');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "One"}}');
+
+statement ok
+FROM changelog();
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Two"}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"]}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query III
+SELECT inserted, deleted, note FROM changelog();
+----
+1	0	NULL
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r) WHERE (r->>'$.path') LIKE '%/changelog/bulkfetch';
+----
+2
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+# and if it stays away, nothing goes, and the run says so
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Three"}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "times": 9}]');
+
+query III
+SELECT inserted, deleted, note FROM changelog();
+----
+0	0	Jira brought less of the history of 1 issue (10034) than the mirror has; the changes stay, and the next run reads it again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query I
+SELECT count(*) FROM (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM j.changelog);
+----
+0
+
+query I
+SELECT string_agg(issue_id, ' ') FROM lake._jira.sync_issues WHERE read_again;
+----
+10034
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query III
+SELECT inserted, deleted, note FROM changelog();
+----
+1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+# a first load asks again too
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO changelog() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'changelog', target := 'lake.main.changelog');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10001"]}]');
+
+query II
+SELECT mode, note FROM changelog();
+----
+full	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+# --- a query, a refresh, and rows that somebody else wrote
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO comments() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'comments', target := 'lake.main.comments', query := 'project = SUP');
+
+query II
+SELECT mode, note FROM comments();
+----
+full	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP') EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP')));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"move": "SUP-5", "to": "DEV"}');
+
+query III
+SELECT left_query > 0, deleted, note FROM comments();
+----
+true	0	1 issue left the query
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP') EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP')));
+----
+0
+
+statement ok
+DELETE FROM lake.main.comments WHERE id = (SELECT min(id) FROM lake.main.comments);
+
+query IIII
+SELECT mode, inserted, restored, note LIKE 'lake.main.comments had % rows, not the % of the last run: everything was read again' FROM comments();
+----
+refresh	0	1	true
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP') EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP')));
+----
+0
+
+statement ok
+INSERT INTO lake.main.comments (id, issue_id) VALUES ('999999', '10034'), ('999998', '9999999');
+
+query II
+SELECT mode, deleted FROM comments();
+----
+refresh	2
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP') EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE project_key = 'SUP')));
+----
+0
+
+# full := true loads it anew
+
+query III
+SELECT mode, rows_read = inserted, note FROM jira_sync('j', 'comments', target := 'lake.main.comments', full := true);
+----
+full	true	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+# --- fields, and RICH_TEXT
+
+query II
+SELECT mode, note FROM jira_sync('j', 'comments', target := 'lake.main.few', fields := ['author', 'created']);
+----
+full	NULL
+
+query I
+SELECT string_agg(column_name, ' ') FROM (DESCRIBE lake.main.few);
+----
+id issue_id author created
+
+statement error
+CALL jira_sync('j', 'comments', target := 'lake.main.few', fields := ['athor']);
+----
+jira_sync: comments has no column 'athor'
+
+statement error
+CALL jira_sync('j', 'worklogs', target := 'lake.main.comments');
+----
+<REGEX>:.*jira_sync: lake\.main\.comments mirrors comments of [^ ]+, not worklogs of [^ ]+; use another target, or full := true to load it anew\n?
+
+statement ok
+ATTACH '' AS adf (TYPE jira, SECRET j, RICH_TEXT 'adf');
+
+query II
+SELECT mode, note FROM jira_sync('adf', 'comments', target := 'lake.main.documents');
+----
+full	NULL
+
+query III
+SELECT any_value(typeof(body)), bool_and(json_valid(body)), (SELECT count(*) FROM (SELECT * FROM adf.comments EXCEPT ALL SELECT * FROM lake.main.documents)) FROM lake.main.documents;
+----
+JSON	true	0

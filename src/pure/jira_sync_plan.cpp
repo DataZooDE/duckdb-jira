@@ -591,17 +591,5 @@ std::string NoteOfDropped(const ProjectChange &projects, const Losses &losses) {
 	return Join(notes, "; ");
 }
 
-std::vector<std::string> MissingChanges(const std::vector<std::string> &mirrored,
-                                        const std::vector<std::string> &read) {
-	std::set<std::string> seen(read.begin(), read.end());
-	std::vector<std::string> missing;
-	for (auto &id : mirrored) {
-		if (seen.insert(id).second) { // each once, though a change has a row per field
-			missing.push_back(id);
-		}
-	}
-	return missing;
-}
-
 } // namespace jira
 } // namespace duckdb

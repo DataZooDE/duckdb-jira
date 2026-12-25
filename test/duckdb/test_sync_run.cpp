@@ -23,17 +23,30 @@ using Catch::Matchers::ContainsSubstring;
 
 namespace {
 
-const char *const FIELDS = "id, key, updated, project, summary, status, labels";
-
 struct Mirror {
 	string name, catalog, options, source;
+	string table = "issues";
+
+	//! What is compared. The key of a link's other end changes without this one (docs/design/sync.md, 2).
+	string Columns() const {
+		return table == "issues"  ? "id, key, updated, project, summary, status, labels"
+		       : table == "links" ? "* EXCLUDE (linked_issue_key)"
+		                          : "*";
+	}
+	string Key() const {
+		return table == "issues" ? "key" : "issue_id";
+	}
 };
-//! Everything, a query, one project, and one that compares no ids.
+//! Everything, a query, one project, one that compares no ids; and the other tables.
 const std::vector<Mirror> MIRRORS {
     {"whole", "j", "", "j.issues"},
     {"queried", "j", ", query := 'labels = mirror'", "jira_query('j', 'labels = mirror')"},
     {"support", "sup", "", "sup.issues"},
-    {"rarely", "sup", ", query := 'labels = mirror', reconcile_every := NULL", "jira_query('sup', 'labels = mirror')"}};
+    {"rarely", "sup", ", query := 'labels = mirror', reconcile_every := NULL", "jira_query('sup', 'labels = mirror')"},
+    {"comments", "j", "", "j.comments", "comments"},
+    {"worklogs", "sup", "", "sup.worklogs", "worklogs"},
+    {"changelog", "j", "", "j.changelog", "changelog"},
+    {"links", "j", "", "j.links", "links"}};
 
 struct Lake {
 	DuckDB db;
@@ -88,9 +101,9 @@ struct Lake {
 		Do("SELECT jira_mock('POST', '/__mock/" + control + "', '" + StringUtil::Replace(json, "'", "''") + "')");
 	}
 	static string Call(const Mirror &mirror) {
-		return "SELECT coalesce(note, '') FROM jira_sync('" + mirror.catalog + "', 'issues', target := 'lake.main." +
-		       mirror.name +
-		       "', fields := ['project', 'summary', 'status', 'labels'], max_delete := 1000, accept_empty := true" +
+		return "SELECT coalesce(note, '') FROM jira_sync('" + mirror.catalog + "', '" + mirror.table +
+		       "', target := 'lake.main." + mirror.name + "', max_delete := 1000, accept_empty := true" +
+		       (mirror.table == "issues" ? ", fields := ['project', 'summary', 'status', 'labels']" : "") +
 		       mirror.options + ")";
 	}
 	//! The note, or the text of the error.
@@ -104,16 +117,16 @@ struct Lake {
 		return true;
 	}
 	string Different(const Mirror &mirror) {
-		const auto target = string("SELECT ") + FIELDS + " FROM lake.main." + mirror.name;
-		const auto source = string("SELECT ") + FIELDS + " FROM " + mirror.source;
-		return Do("SELECT key, summary, labels, updated, x FROM ((SELECT *, 'only in Jira' AS x FROM (" + source +
+		const auto target = "SELECT " + mirror.Columns() + " FROM lake.main." + mirror.name;
+		const auto source = "SELECT " + mirror.Columns() + " FROM " + mirror.source;
+		return Do("SELECT " + mirror.Key() + ", x FROM ((SELECT *, 'only in Jira' AS x FROM (" + source +
 		          " EXCEPT ALL " + target + ")) UNION ALL (SELECT *, 'only in the mirror' AS x FROM (" + target +
 		          " EXCEPT ALL " + source + "))) ORDER BY ALL");
 	}
 	//! Everything that a run may change, but for the list of runs.
 	string Everything(const Mirror &mirror) {
 		const auto key = " WHERE target = 'main." + mirror.name + "' ";
-		return Do(string("SELECT ") + FIELDS + " FROM lake.main." + mirror.name + " ORDER BY ALL") + "\n--\n" +
+		return Do("SELECT " + mirror.Columns() + " FROM lake.main." + mirror.name + " ORDER BY ALL") + "\n--\n" +
 		       Do("FROM lake._jira.sync_state" + key + "ORDER BY ALL") + "\n--\n" +
 		       Do("FROM lake._jira.sync_issues" + key + "ORDER BY ALL");
 	}
@@ -126,10 +139,12 @@ TEST_CASE("a fault at any request of a run: the mirror is as it was, or right", 
 	// what a run has to do: an edit, a new one, a deleted one, one that no search lists, one that left the query
 	const string changes = R"([{"edit": "SUP-1", "fields": {"summary": "Not yet"}},
 	    {"add_issues": 1, "project": "SUP"}, {"edit": "SUP-41", "fields": {"labels": ["mirror"]}}, {"delete": "SUP-2"},
-	    {"edit": "SUP-3", "fields": {"labels": []}}, {"unlist": ["SUP-4"]}])";
+	    {"edit": "SUP-3", "fields": {"labels": []}}, {"add_comment": "SUP-1"}, {"delete_worklog": "SUP-1"},
+	    {"add_worklog": "SUP-3"}, {"delete_link": "SUP-1", "to": "SUP-3"}, {"unlist": ["SUP-4"]}])";
 	const string labels =
 	    R"([{"edit": "SUP-1", "fields": {"labels": ["mirror"]}}, {"edit": "SUP-2", "fields": {"labels": ["mirror"]}},
-	    {"edit": "SUP-3", "fields": {"labels": ["mirror"]}}, {"edit": "SUP-4", "fields": {"labels": ["mirror"]}}])";
+	    {"edit": "SUP-3", "fields": {"labels": ["mirror"]}}, {"edit": "SUP-4", "fields": {"labels": ["mirror"]}},
+	    {"add_worklog": "SUP-1"}, {"add_link": "SUP-1", "to": "SUP-3"}, {"add_link": "SUP-2", "to": "SUP-3"}])";
 	const std::vector<string> faults = {R"("status": 500)",
 	                                    R"("status": 503, "headers": {"Retry-After": "0"})",
 	                                    R"("cut": 30)",
@@ -176,7 +191,7 @@ TEST_CASE("a fault at any request of a run: the mirror is as it was, or right", 
 					lake.Post("faults", "[]");
 					lake.Post("change", R"({"unlist": []})");
 					CHECK(lake.Different(mirror) == (mirror.name == "rarely"
-					                                     ? lake.Do("SELECT key, summary, labels, updated, 'only in the "
+					                                     ? lake.Do("SELECT key, 'only in the "
 														           "mirror' FROM lake.main.rarely WHERE id = '10034'")
 														 : ""));
 				}
@@ -230,7 +245,7 @@ TEST_CASE("after a random series of changes a mirror equals its table", "[sync_r
 		};
 		for (size_t i = below(8); i > 0; i--) {
 			const auto text = "\"Round " + std::to_string(round) + "." + std::to_string(i) + "\"";
-			switch (below(8)) {
+			switch (below(12)) {
 			case 0:
 				change("{\"delete\": " + any() + "}");
 				break;
@@ -247,6 +262,17 @@ TEST_CASE("after a random series of changes a mirror equals its table", "[sync_r
 			case 4:
 				change("{\"edit\": " + any() + ", \"fields\": {\"labels\": []}}");
 				break;
+			case 5:
+				change("{\"add_worklog\": " + any() + "}");
+				break;
+			case 6:
+				change("{\"add_link\": " + any() + ", \"to\": " + any() + "}");
+				break;
+			case 7: {
+				const auto key = any();
+				change("{\"add_comment\": " + key + ", \"count\": 2}, {\"delete_comment\": " + key + "}");
+				break;
+			}
 			default:
 				change("{\"edit\": " + any() + ", \"fields\": {\"summary\": " + text + ", \"labels\": [\"mirror\"]}}");
 			}
@@ -291,7 +317,9 @@ TEST_CASE("after a random series of changes a mirror equals its table", "[sync_r
 				unsure[mirror.name] = true;
 				continue;
 			}
-			const bool again = text.find("the next run reads") != string::npos;
+			// a history that Jira leaves out twice looks like one without changes (J-79)
+			const bool again = (mirror.table == "changelog" && fault.find("omit") != string::npos) ||
+			                   text.find("the next run reads") != string::npos;
 			noted += again;
 			unsure[mirror.name] = again;
 		}
@@ -304,7 +332,7 @@ TEST_CASE("after a random series of changes a mirror equals its table", "[sync_r
 			if (unsure[mirror.name]) {
 				string text;
 				REQUIRE(lake.Run(mirror, text));
-				CHECK(text.empty() + (text.find("left the query") != string::npos) == 1);
+				CHECK(text.find("the next run reads") == string::npos);
 			}
 			REQUIRE(lake.Different(mirror) == "");
 		}
@@ -334,7 +362,7 @@ TEST_CASE("a run that lost its claim or was cancelled changes nothing", "[sync_r
 	REQUIRE(lake.Run(mirror, text));
 	lake.Post("change", R"([{"edit": "SUP-1", "fields": {"summary": "Not yet"}}, {"delete": "SUP-2"}])");
 	const auto rows = [&] {
-		return lake.Do(string("SELECT ") + FIELDS + " FROM lake.main.whole ORDER BY ALL");
+		return lake.Do("SELECT " + MIRRORS[0].Columns() + " FROM lake.main.whole ORDER BY ALL");
 	};
 	const auto before = rows();
 	// the last question of a run
