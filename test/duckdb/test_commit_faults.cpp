@@ -339,8 +339,8 @@ TEST_CASE("Ctrl-C while a statement reads what it needs", "[commit][commit_fault
 		return FirstOf(*con.Query(log));
 	};
 	std::mutex lock;
-	int asked = 0, stop_at = -1, writes = 0;
-	bool hit = false;
+	std::atomic<int> asked {0}, stop_at {-1}, writes {0}; // set here, read by the threads of the proxy
+	std::atomic<bool> hit {false};
 	between.Break([&](const string &method, const string &path, Fault &) {
 		bool now;
 		{
