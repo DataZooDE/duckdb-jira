@@ -81,13 +81,11 @@ SELECT http_status, body->>'$.deploymentType' FROM jira_request('j', 'GET', '/re
 200	Cloud
 
 # but not with a reading catalog what changes Jira
-#= from slice 6
 statement error
 SELECT * FROM jira_request('j', 'POST', '/rest/api/3/version', body := '{"name": "4.0", "project": "DEV"}');
 ----
 <REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
 
-#= end
 #= from slice 6
 # she files a defect with every kind of value, and corrects it
 statement ok

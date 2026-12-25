@@ -2,7 +2,7 @@
 
 [DuckDB Jira](../README.md) / Reference
 
-Functions, settings, logging and limits.
+Functions, writing, settings, logging and limits.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
 the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
@@ -28,6 +28,7 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 | `jira_request(catalog, method, path, body := , params := )` | one call of Jira's REST API: `http_status, headers, body` |
 | `jira_sync(catalog, table, target :=, query :=, fields :=, deletes :=, overlap :=, full :=, max_delete :=, reconcile_every :=, refresh_every :=, accept_missing_projects :=, accept_empty :=)` | brings a copy of `issues`, `comments`, `worklogs`, `changelog` or `links` up to date ([keep a copy](mirror.md)) |
 | `jira_adf_text(document)` | the text of a rich text document |
+| `jira_last_commit()` | what became of each change of the last `COMMIT` of this connection, see [writing](#writing) |
 | `jira_conversion_failures()` | values that did not fit their column and were read as NULL |
 | `jira_version()` | the version of the extension |
 
@@ -35,8 +36,9 @@ See [your own JQL](filters.md#your-own-jql) for `jira_query` and `jira_approxima
 
 ## The rest of the REST API
 
-`jira_request` reaches what has no table. In this version it sends `GET` and the `POST`s that only read. It is not
-limited by `PROJECTS`.
+`jira_request` reaches what has no table. It is not limited by `PROJECTS`. A read-only catalog sends `GET` and the `POST`s that only
+read. One for [writing](#writing) also sends changes that cannot delete or replace a record, and one with `ALLOW_DELETE` sends all.
+A change goes out at once, once for each call: `ROLLBACK` does not take it back, and `jira_last_commit()` does not list it.
 
 ```sql
 SELECT http_status, body->>'$.deploymentType' AS deployment
@@ -49,6 +51,88 @@ FROM jira_request('j', 'GET', '/rest/api/3/serverInfo');
 ├─────────────┼────────────┤
 │ 200         │ Cloud      │
 └─────────────┴────────────┘
+```
+
+## Writing
+
+`READ_ONLY false` allows `INSERT` and `UPDATE`; deleting issues needs `ALLOW_DELETE true` too. `issues` takes all three, `comments`,
+`worklogs` and `links` take `INSERT`.
+
+<!-- runs -->
+```sql
+ATTACH 'acme.atlassian.net' AS w (TYPE jira, PROJECTS ['DEV'], READ_ONLY false);
+BEGIN;
+INSERT INTO w.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Order new seals');
+UPDATE w.issues SET due_date = DATE '2026-03-31', status = {'name': 'In Progress'} WHERE key = 'DEV-4';
+INSERT INTO w.comments (issue_key, body) VALUES ('DEV-4', 'Seals are on their way');
+COMMIT;
+```
+
+`jira_last_commit()` says what became of each change:
+
+```sql
+SELECT seq, table_name, op, key, status, verification FROM jira_last_commit() ORDER BY seq;
+```
+
+```text
+┌─────┬────────────┬────────────┬────────┬─────────┬──────────────┐
+│ seq │ table_name │     op     │  key   │ status  │ verification │
+├─────┼────────────┼────────────┼────────┼─────────┼──────────────┤
+│ 1   │ issues     │ insert     │ DEV-40 │ applied │ matched      │
+│ 2   │ issues     │ update     │ DEV-4  │ applied │ matched      │
+│ 3   │ issues     │ transition │ DEV-4  │ applied │ matched      │
+│ 4   │ comments   │ insert     │ DEV-4  │ applied │ matched      │
+└─────┴────────────┴────────────┴────────┴─────────┴──────────────┘
+```
+
+| `status` | Meaning |
+|---|---|
+| `applied` | Jira has the change |
+| `rejected` | Jira refused it, or the issue had changed and it was not sent; `error_message` says which |
+| `skipped` | not sent, as the `COMMIT` stopped before it |
+| `unknown` | the answer was lost and the change was not found within 30 seconds. Look into Jira before you run it again |
+
+`verification` compares what Jira stored with what was sent: `matched`, `different` or `unverifiable`. `may_have_mailed` says whether Jira
+may have sent mails: new issues, comments, new statuses, links and deletes have no silent way.
+
+What is different from a database:
+
+- **Nothing is sent before `COMMIT`**, and nothing after `ROLLBACK`. Without `BEGIN`, each statement is a `COMMIT` of its own. Your
+  own `SELECT`s do not show changes that wait.
+- **`COMMIT` is not all or nothing.** The changes go out one after the other, and Jira has no rollback. If `COMMIT` fails, the error
+  counts what was applied, and that stays. No change is made twice.
+- **The last one wins.** An `UPDATE` overwrites what somebody else wrote into the same field a moment before. Only a status, a rich text and a
+  `DELETE` are checked again: if the issue is not as the statement read it, they are not sent.
+- **After a statement that failed, the transaction is over.** DuckDB 2.0 lets a `COMMIT` then succeed, but it is a `ROLLBACK`: nothing is
+  sent, and `jira_last_commit()` still shows the `COMMIT` before.
+- **Ctrl-C during `COMMIT`** stops before the next change. What is under way is still looked for, and a second Ctrl-C ends that. DuckDB may
+  only say `Interrupted!`; `jira_last_commit()` knows what was applied.
+- **`EXPLAIN ANALYZE UPDATE` really sends the change**, as it runs the statement. So does `EXPLAIN ANALYZE` of an `INSERT` or
+  `DELETE`. Plain `EXPLAIN` sends nothing.
+- A new issue gets its key at `COMMIT`, so a comment or a sub-task for it needs a second transaction.
+- `RETURNING`, `ON CONFLICT` and `MERGE` are not supported.
+
+A status is changed by a transition of the issue's workflow. If none leads there in one step, or several do, the `UPDATE` fails and
+lists them; choose one with `SET jira_transition = 'Close'`.
+
+Every new issue, comment and worklog carries a hidden property `duckdb-jira` with the `commit_id` and `seq` of `jira_last_commit()`. With it, a
+new issue whose outcome stayed `unknown` can be found later:
+
+```sql
+SELECT i->>'$.key' AS key, i->>'$.properties."duckdb-jira".row' AS seq
+FROM (SELECT unnest(from_json(body->'$.issues', '["json"]')) AS i
+      FROM jira_request('w', 'POST', '/rest/api/3/search/jql', body := '{
+        "jql": "creator = currentUser() AND created >= \"-60m\" ORDER BY created DESC",
+        "fields": ["summary"], "properties": ["duckdb-jira"], "maxResults": 100}'))
+WHERE i->>'$.properties."duckdb-jira".commit' = (SELECT any_value(commit_id) FROM jira_last_commit());
+```
+
+```text
+┌────────┬─────┐
+│  key   │ seq │
+├────────┼─────┤
+│ DEV-40 │ 1   │
+└────────┴─────┘
 ```
 
 ## Values that do not fit
@@ -81,7 +165,19 @@ SELECT count(*) AS failures FROM jira_conversion_failures();
 | `jira_allow_insecure_loopback` | `false` | allow `http://` on this computer, for a mock |
 | `jira_telemetry_enabled` | `true` | the only event is sent at `LOAD`, before this can be set; see [Telemetry](../README.md#telemetry) |
 
-Settings whose names are about writing and browser logins are there already and have no effect in this version.
+For [writing](#writing):
+
+<!-- check: settings -->
+| Setting | Default | Meaning |
+|---|---|---|
+| `jira_max_write_rows` | `1000` | changes in one transaction at most; a new status counts as a change of its own |
+| `jira_max_delete_rows` | `100` | deleted issues in one transaction at most |
+| `jira_notify_users` | `false` | `true`: edits and worklogs send Jira's usual mails; `false`: Jira is asked not to, if you may administer the project |
+| `jira_transition` | `''` | name or id of the transition to take where several lead to the new status |
+| `jira_overwrite_formatting` | `false` | `true`: plain text may replace a text with lists, links or mentions, which are lost |
+| `jira_strict_writes` | `false` | `true`: `COMMIT` fails if Jira stored something else than was sent; the change stays |
+
+`jira_login_timeout` and `jira_login_browser_command` are for a login with the browser, which this version does not have.
 
 For `jira_ca_cert_file`, see [proxies and certificates](connect.md#proxies-and-certificates).
 

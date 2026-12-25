@@ -48,13 +48,17 @@ docs:
     `changelog`, `statuses`, `links`.
 
     Functions: `jira_ping`, `jira_query` (your own JQL), `jira_approximate_count`, `jira_describe`,
-    `jira_refresh_metadata`, `jira_request` (the rest of the REST API, reading), `jira_sync`, `jira_adf_text`,
+    `jira_refresh_metadata`, `jira_last_commit`, `jira_request` (the rest of the REST API), `jira_sync`, `jira_adf_text`,
     `jira_conversion_failures`, `jira_version`.
+
+    Writing: `INSERT`, `UPDATE` and `DELETE` of issues, and `INSERT` of comments, worklogs and links, sent at `COMMIT`. An
+    `ATTACH` is read-only until it says `READ_ONLY false`; deleting needs `ALLOW_DELETE true` too. Jira has no rollback:
+    `jira_last_commit()` says what became of each change.
 
     `jira_sync` keeps a copy of issues, comments, worklogs, changelog or links up to date in a table of your own database:
     it reads what changed, removes what was deleted, and stops before a mass deletion.
 
-    Limits of this version: it only reads; Jira Cloud only, not Server or Data Center; login with an API token only.
+    Limits of this version: Jira Cloud only, not Server or Data Center; login with an API token only.
     Built for DuckDB 2.0.1 and 1.5.6.
 
     Documentation: https://github.com/DataZooDE/duckdb-jira

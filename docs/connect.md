@@ -55,8 +55,8 @@ SELECT ok, user_name, time_zone FROM jira_ping('acme');
 | Option | Default | Meaning |
 |---|---|---|
 | `SECRET` | found by the host | the secret to use; needed if several fit |
-| `READ_ONLY` | `true` | `false` is an error in this version |
-| `ALLOW_DELETE` | `false` | `true` is an error in this version |
+| `READ_ONLY` | `true` | `false` allows [writing](reference.md#writing) |
+| `ALLOW_DELETE` | `false` | `true` allows `DELETE` too, together with `READ_ONLY false` |
 | `PROJECTS` | all you can see | a list of project keys; an unknown one is an error |
 | `RICH_TEXT` | `'text'` | `'adf'`: rich text columns are JSON documents |
 

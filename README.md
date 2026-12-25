@@ -68,7 +68,6 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 
 ## What it does not do yet
 
-- **It only reads.** There is no `INSERT`, `UPDATE` or `DELETE`, and every `ATTACH` is read-only.
 - **Jira Cloud only**, not Jira Server or Data Center.
 - **API token only**, no OAuth or service account.
 - **No ready-made download.** It is not in any extension repository; you build it.
@@ -78,8 +77,14 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 **Read**
 - Every field of your site is a column of `issues`, custom fields under their labels (`story_points`)
 - Filters run in Jira where that cannot lose rows, and `EXPLAIN` shows the JQL
-- Your own JQL with `jira_query`; any reading call of the REST API with `jira_request`
+- Your own JQL with `jira_query`; the rest of the REST API with `jira_request`
 - Large results are read in parallel, and the extension waits when Jira asks it to
+
+**Write**
+- `INSERT`, `UPDATE` and `DELETE` of issues, a new status included; `INSERT` of comments, worklogs and links
+- An `ATTACH` is read-only until you say `READ_ONLY false`; deleting needs `ALLOW_DELETE true` too
+- Nothing is sent before `COMMIT`, and `jira_last_commit()` says what became of each change. Jira has no rollback: what it
+  took stays ([writing](docs/reference.md#writing))
 
 **Keep a copy**
 - `jira_sync` brings a table of any attached DuckDB database, also a DuckLake, up to date: it reads what changed, removes
@@ -241,7 +246,7 @@ from a support project to development and back.
 | [Filters and JQL](docs/filters.md) | what is sent to Jira, how to read less, `jira_query` |
 | [History, comments and worklogs](docs/history.md) | changelog, time in status, comments, worklogs |
 | [Keep a copy up to date](docs/mirror.md) | `jira_sync`, the nightly script, what counts as deleted |
-| [Reference](docs/reference.md) | functions, settings, logging, limits |
+| [Reference](docs/reference.md) | functions, writing, settings, logging, limits |
 | [Errors](docs/errors.md) | error texts and what to do |
 
 For work on the extension: [architecture](docs/architecture.md), [design](docs/design/duckdb-layer.md),

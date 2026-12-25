@@ -381,9 +381,12 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **A link needs both ends inside `PROJECTS`**, while staging and at COMMIT: it changes both issues.
 - **A relation that reads the same from both ends** (`relates to`) is taken as the outward phrase. One phrase of two types,
   or of both directions, is refused.
-- **A link is looked up right before and read back after it.** `POST /issueLink` answers 201 without a body (from
-  Atlassian's API document, **not checked**). A lost one is `applied` only if it is there now and was not before; otherwise
-  `unknown`.
+- **A link is looked up right before and read back after it.** `POST /issueLink` answers 201 without a body (J-160). A lost one is
+  `applied` if it is there now, also if it was there before: Jira makes no second one, so the site is as the statement wanted it.
+- **A link whose issue the same COMMIT deletes afterwards is not read back**: `applied`, `unverifiable`, with the reason. The link went with
+  the issue, so its absence is no difference, and a strict COMMIT must not fail for it.
+- **A 401 (JSON) to a bulk create skips its rows** ("no longer accepts the login"), as for every other change. They were `unknown`, though a 401
+  creates nothing.
 - **A column that cannot be written is refused**, such as the `visibility` of a comment: dropped silently, the comment would
   be open to more readers than the statement said.
 - **UPDATE and DELETE of the three tables** reach the catalog because their scans name their table entry (`FixedTableBind`);

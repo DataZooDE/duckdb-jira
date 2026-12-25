@@ -1,0 +1,147 @@
+# name: test/sql/mock/write_own_seen.test
+# description: what this session wrote is in its next query, though Jira's search does not know it for a minute
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"index_lag": 60}');
+
+# the search does not know them
+statement ok
+CREATE TABLE before AS SELECT id FROM jw.issues;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Lag one', ['own-seen']), ({'key': 'DEV'}, {'name': 'Task'}, 'Lag two', ['own-seen']);
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE one = (SELECT key FROM jira_last_commit() WHERE seq = 1);
+
+statement ok
+SET VARIABLE two = (SELECT key FROM jira_last_commit() WHERE seq = 2);
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_request_body.body->'issues', '["json"]')) FROM jira_request('jw', 'POST', '/rest/api/3/search/jql', body := '{"jql": "labels = own-seen", "fields": ["id"]}') AS jira_request_body);
+----
+0
+
+# but every way to ask for them does
+query I
+SELECT summary FROM jw.issues WHERE key = getvariable('one');
+----
+Lag one
+
+query I
+SELECT count(*) FROM jw.issues WHERE 'own-seen' IN labels;
+----
+2
+
+query I
+SELECT count(*) FROM jw.issues WHERE id NOT IN (FROM before);
+----
+2
+
+query I
+SELECT count(*) FROM jira_query('jw', 'labels = own-seen');
+----
+2
+
+# --- an edit, a status and a delete: the old state is not found any more
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET labels = ['own-changed'], status = {'name': 'Done'}, due_date = DATE '2027-03-03' WHERE key = getvariable('one');
+
+statement ok
+COMMIT;
+
+query II
+SELECT (SELECT string_agg(summary, ', ' ORDER BY summary) FROM jw.issues WHERE 'own-seen' IN labels), (SELECT string_agg(summary, ', ') FROM jw.issues WHERE 'own-changed' IN labels AND status.name = 'Done' AND due_date = DATE '2027-03-03');
+----
+Lag two	Lag one
+
+# --- comments, worklogs and the history
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.comments (issue_key, body) SELECT getvariable('one'), 'Lag comment';
+
+statement ok
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) SELECT getvariable('one'), 4242;
+
+statement ok
+COMMIT;
+
+query III
+SELECT (SELECT count(*) FROM jw.comments WHERE body = 'Lag comment'), (SELECT count(*) FROM jw.worklogs WHERE time_spent_seconds = 4242), (SELECT count(*) FROM jw.changelog WHERE issue_key = getvariable('one') AND field_id = 'status');
+----
+1	1	1
+
+# --- a link, from both of its ends
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) SELECT getvariable('one'), 'blocks', getvariable('two');
+
+query II
+SELECT relation, linked_issue_key = getvariable('two') FROM jw.links WHERE issue_key = getvariable('one');
+----
+blocks	true
+
+query II
+SELECT relation, linked_issue_key = getvariable('one') FROM jw.links WHERE issue_key = getvariable('two');
+----
+is blocked by	true
+
+query I
+SELECT count(*) FROM jw.links WHERE getvariable('one') IN (issue_key, linked_issue_key);
+----
+2
+
+# with an issue that was there already, whose end changes too
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) SELECT getvariable('two'), 'is caused by', 'DEV-4';
+
+query I
+SELECT count(*) FROM jw.links WHERE issue_key = 'DEV-4' AND relation = 'causes' AND linked_issue_key = getvariable('two');
+----
+1
+
+statement ok
+DELETE FROM jw.issues WHERE key = getvariable('one');
+
+query III
+SELECT (SELECT count(*) FROM jw.issues WHERE key = getvariable('one')), (SELECT count(*) FROM jw.issues WHERE 'own-changed' IN labels), (SELECT count(*) FROM jw.links WHERE getvariable('one') IN (issue_key, linked_issue_key));
+----
+0	0	0
+
+# another session of the same login in this process sees them as well
+query I
+SELECT count(*) FROM jw.issues WHERE key = getvariable('two');
+----
+1

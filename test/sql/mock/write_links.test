@@ -118,22 +118,20 @@ SELECT (SELECT count(*) FROM writes()), (SELECT count(*) FROM links_of('DEV-5') 
 ----
 1	1
 
-# one that was there before proves nothing
+# one that was there before is there, whatever became of the request: Jira makes no second one
 statement ok
 SELECT jira_mock('DELETE', '/__mock/requests');
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issueLink", "method": "POST", "drop": "before"}]');
 
-statement error
+statement ok
 INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-5', 'duplicates', 'DEV-4');
-----
-The outcome of 1 change is unknown
 
-query II
-SELECT (SELECT count(*) FROM writes()), (SELECT status FROM jira_last_commit());
+query III
+SELECT (SELECT count(*) FROM writes()), (SELECT status FROM jira_last_commit()), (SELECT verification FROM jira_last_commit());
 ----
-1	unknown
+1	applied	matched
 
 # --- what is refused
 

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include "jira_flush.hpp"
 
 #include <functional>
@@ -676,6 +677,12 @@ TEST_CASE("creates with a dead login", "[flush][login]") {
 		                           LoginVerdict::DEAD))
 		    .End();
 		CHECK(play.Outcomes() == "skipped,skipped");
+	}
+	SECTION("refused as a whole") {
+		play.On("SEND 1,2", Answer(401, Refusal("Who?"), LoginVerdict::DEAD)).End();
+		CHECK(play.Outcomes() == "skipped,skipped");
+		CHECK(play.C(1).error_message == "not sent: Jira no longer accepts the login of secret 'j'");
+		CHECK(play.C(1).http_status == 401);
 	}
 	SECTION("refused, but for a row that nobody can say") {
 		play.On("SEND 1,2", Answer(400,
@@ -1370,13 +1377,12 @@ TEST_CASE("a comment is sent only after a look at its issue", "[flush][comment]"
 	const auto made = Answer(201, R"({"id":"1","body":)" + Doc("x") + "}");
 	play.Login().Read("1", {Issue("7")});
 	SECTION("each by itself, and again after a 429") {
-		play.On("SEND 1 look_again", Busy()).On("after 1000 READ 1 [project,updated]", Answer(200, Issues({Issue("7")})));
+		play.On("SEND 1 look_again", Busy())
+		    .On("after 1000 READ 1 [project,updated]", Answer(200, Issues({Issue("7")})));
 		play.On("SEND 1 look_again", made).Read("2", {Issue("8")});
 	}
 	SECTION("an issue that moved is not commented: there may be customers") {
-		play.On("SEND 1 look_again", made)
-		    .Read("2", {Issue("8")})
-		    .End();
+		play.On("SEND 1 look_again", made).Read("2", {Issue("8")}).End();
 		CHECK(play.C(2).error_message == "not sent: SUP-8 is now in project SUP, where a new comment may be shown to a "
 		                                 "customer: run the statement again");
 		CHECK(play.C(2).status == Status::REJECTED);
@@ -1428,9 +1434,10 @@ TEST_CASE("a link", "[flush][link]") {
 		CHECK(play.C(1).child_id == "5");
 	}
 	SECTION("lost, but it was there before") {
+		// it is there either way: Jira makes no second one (J-160)
 		play.On(look, both({Entry("5", "outwardIssue", "8")})).On("SEND 1 look_again", Lost());
-		CHECK(play.Rest().empty());
-		CHECK(play.Outcomes() == "unknown");
+		play.On(back, Answer(200, Issues({LinksOf("7", {Entry("5", "outwardIssue", "8")})}))).End();
+		CHECK(play.Outcomes() == "applied matched");
 	}
 	SECTION("the other end is gone") {
 		play.On(look, Answer(200, Issues({LinksOf("7", {})}))).End();
@@ -1439,6 +1446,64 @@ TEST_CASE("a link", "[flush][link]") {
 	SECTION("the other end left PROJECTS") {
 		play.On(look, Answer(200, Issues({LinksOf("7", {}), InHr("8")}))).End();
 		CHECK(play.C(1).error_message == "not sent: SUP-8 is now in project HR");
+	}
+	SECTION("its links cannot be read") {
+		play.On(look, Answer(200, Issues({Issue("7", R"("issuelinks":"many")"), Issue("8")}))).End();
+		CHECK(play.C(1).error_message == "not sent: Jira could not read SUP-7: its links cannot be read");
+		CHECK(play.Outcomes() == "skipped");
+	}
+	SECTION("the other end comes without its project") {
+		play.On(look, Answer(200, Issues({LinksOf("7", {}), R"({"id":"1008","key":"SUP-8","fields":{}})"}))).End();
+		CHECK(play.C(1).error_message ==
+		      "not sent: Jira could not read SUP-7: the answer does not say in which project SUP-8 is");
+	}
+	SECTION("Jira does not show it") {
+		play.On(look, both({})).On("SEND 1 look_again", created);
+		play.On(back, Answer(200, Issues({LinksOf("7", {})}))).End();
+		CHECK(play.Outcomes() == "applied different");
+		CHECK(play.C(1).error_message == "Jira does not show the link on SUP-7");
+	}
+	SECTION("Jira does not bring its links") {
+		play.On(look, both({})).On("SEND 1 look_again", created);
+		play.On(back, Answer(200, Issues({}))).End();
+		CHECK(play.Outcomes() == "applied unverifiable");
+		CHECK(play.C(1).error_message == "not read back: Jira did not bring the links of SUP-7");
+	}
+}
+
+TEST_CASE("a link and a delete of one of its ends in one COMMIT", "[flush][link]") {
+	const std::string end = GENERATE("7", "8");
+	SECTION("deleted first") {
+		Play play({Delete(end), Link("7", "8")});
+		play.Login().On("READ 1 [project]", Answer(200, Issues({Issue(end)})));
+		play.On("SEND 1 look_again", Answer(204));
+		if (end == "8") { // only then there is something to read
+			play.On("READ 2 [project,updated,issuelinks]", Answer(200, Issues({LinksOf("7", {})})));
+		}
+		play.End();
+		CHECK(play.Outcomes() == "applied,rejected");
+		CHECK(play.C(2).error_message == "not sent: this COMMIT has deleted SUP-" + end + " already");
+	}
+	SECTION("deleted later: the link went with it, and nobody changed anything") {
+		Play play({Link("7", "8"), Delete(end)});
+		play.Login().On("READ 1 [project,updated,issuelinks]",
+		                Answer(200, Issues({LinksOf("7", {}), Issue("8", R"("issuelinks":[])")})));
+		play.On("SEND 1 look_again", Answer(201));
+		play.On("READ 2 [project]", Answer(200, Issues({Issue(end)}))).On("SEND 2 look_again", Answer(204));
+		play.End();
+		CHECK(play.Outcomes() == "applied unverifiable,applied");
+		CHECK(play.C(1).error_message == "not read back: this COMMIT has deleted SUP-" + end);
+		CHECK(play.flush.ErrorText(true).empty());
+	}
+	SECTION("perhaps deleted later") {
+		Play play({Link("7", "8"), Delete(end)});
+		play.Login().On("READ 1 [project,updated,issuelinks]",
+		                Answer(200, Issues({LinksOf("7", {}), Issue("8", R"("issuelinks":[])")})));
+		play.On("SEND 1 look_again", Answer(201));
+		play.On("READ 2 [project]", Answer(200, Issues({Issue(end)}))).On("SEND 2 look_again", Lost());
+		play.Rest();
+		CHECK(play.Outcomes() == "applied unverifiable,unknown");
+		CHECK(play.C(1).error_message == "not read back: it is not known whether this COMMIT has deleted SUP-" + end);
 	}
 }
 
