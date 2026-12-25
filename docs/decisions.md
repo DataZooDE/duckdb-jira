@@ -259,6 +259,9 @@ The search answer can also carry `warnings`, among them that the result was cut 
   in the COMMIT, after others were sent.
 - **`status` counts as a change of its own in `jira_max_write_rows`**, so the error names rows and changes. For rows beyond the limit the number is an estimate, two if other columns are set.
 
+- **A document without content reads as NULL** (`RICH_TEXT 'text'`): an edit to NULL leaves one behind (J-131), and `SET description = NULL` must then be found by `IS NULL`. With `'adf'` it is shown as it is.
+- **NULL for the priority of a new issue is refused while staging**: Jira answers 400 (J-130). It is not left out silently, as the issue would get a default that nobody wrote.
+
 ## Mock
 
 - Unknown *values* are no error even in strict mode, as they are a normal question. Unknown fields, operators and

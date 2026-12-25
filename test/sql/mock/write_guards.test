@@ -86,6 +86,13 @@ INSERT INTO jw.issues SELECT * FROM jw.issues LIMIT 1;
 ----
 Binder Error: INSERT issues.id: Jira sets this column itself
 
+# --- a priority is never NULL in Jira (J-130)
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, priority) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'No priority', NULL);
+----
+Invalid Input Error: INSERT issues.priority: a new issue always gets a priority, so it cannot be NULL (row 1). Leave the column out for Jira's default, or name one, such as {'name': 'Medium'}
+
 # --- a project that is not there, not among PROJECTS, or named wrongly
 
 statement error
