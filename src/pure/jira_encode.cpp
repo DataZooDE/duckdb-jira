@@ -94,9 +94,11 @@ const char *NameMember(FieldKind kind) {
 }
 
 std::string Nothing(const FieldColumn &column) {
+	const bool always_there = column.kind == FieldKind::PROJECT || column.kind == FieldKind::ISSUE_TYPE ||
+	                          column.kind == FieldKind::STATUS;
 	return std::string("the struct has neither id nor ") + (HasKey(column.kind) ? "key" : "name") +
-	       " (a subquery that finds nothing gives NULL). Check the lookup, or set " + column.name +
-	       " = NULL to clear the field";
+	       " (a subquery that finds nothing gives NULL). Check the lookup" +
+	       (always_there ? "" : ", or set " + column.name + " = NULL to clear the field");
 }
 
 const char *const HOLE = "the list holds a NULL. Take it out: list_filter(<list>, x -> x IS NOT NULL)";

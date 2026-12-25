@@ -331,7 +331,7 @@ Invalid Input Error: INSERT issues.labels: the list holds a NULL. Take it out: l
 statement error
 INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'name': 'Pump Controller'}, {'name': 'Task'}, 'x');
 ----
-Invalid Input Error: INSERT issues.project: the struct has neither id nor key (a subquery that finds nothing gives NULL). Check the lookup, or set project = NULL to clear the field
+Invalid Input Error: INSERT issues.project: the struct has neither id nor key (a subquery that finds nothing gives NULL). Check the lookup
 
 query I
 SELECT count(*) FROM writes();
