@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-143: what has been checked
+# API assumptions J-1 … J-147: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -114,6 +114,10 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-141 | A transition to a status of the category done has a screen with `resolution`, not required; without a value the resolution is `Done`. `GET transitions?expand=transitions.fields` names the screen's fields with `required`, `schema`, `operations`, and `allowedValues`. A field that is not on the screen is 400. | **Not checked** (M-10): the screen depends on the workflow; the texts are those of an edit | `test_workflow.py` |
 | J-142 | A transition can require fields; without one it is 400 with `<name> is required.` under the field id, and nothing changes. In the mock no field is required unless a test says so. | **Not checked** (M-10); the text is invented | `test_workflow.py` |
 | J-143 | `GET /mypermissions` needs `permissions`; it answers each asked key with `havePermission`, with `projectKey` for that project. An unknown key is 400, a project that the user cannot see 404, and without a login everything is false. `ADMINISTER_PROJECTS` or `ADMINISTER` is the right that `notifyUsers=false` needs. | **Not checked** (Atlassian's API document); the error texts and the permission ids are invented | `test_permissions.py` |
+| J-144 | A write can have happened although its answer is a 5xx, a 408, a 429 with `RateLimit-Reason: jira-per-issue-on-write`, or a page of HTML from something in between. | **Not checked**; must not be provoked on a site. Only that the header value exists is from Atlassian's documentation | `test_faults.py` |
+| J-145 | `issue/bulk` can report a 5xx for one element while the others are made, and that element may have been made too. | **Not checked** | `test_faults.py` |
+| J-146 | The created issues of `issue/bulk` need not come in the order in which they were sent (J-120 saw them in order; it is not documented). | **Not checked** | `test_faults.py` |
+| J-147 | An edit can be answered as done and have changed nothing. | **Not checked** | `test_faults.py` |
 
 ## Measured times (M-2)
 

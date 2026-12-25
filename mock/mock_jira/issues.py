@@ -75,12 +75,21 @@ def register(app: Flask, site) -> None:
         if len(updates) > MAX_CREATE:
             raise ApiError(400, f"No more than {MAX_CREATE} issues can be created in a single request.")
         issues, errors = [], []
+        fault = g.fault.spec if g.fault else {}
         for number, update in enumerate(updates):
+            if number in fault.get("elements", []):
+                if fault.get("after"):
+                    create_one(update)
+                errors.append({"status": fault.get("element_status", 500), "failedElementNumber": number, "elementErrors": {
+                    "errorMessages": [fault.get("message", "Mock fault")], "errors": {}}})
+                continue
             try:
                 issues.append(create_one(update))
             except ApiError as e:
                 errors.append({"status": e.status, "elementErrors": {"errorMessages": list(e.messages), "errors": e.fields},
                                "failedElementNumber": number})
+        if fault.get("reorder"):
+            issues.reverse()
         response = jsonify({"issues": issues, "errors": errors})
         response.status_code = 201 if issues else 400
         return response
@@ -97,7 +106,7 @@ def register(app: Flask, site) -> None:
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
             raise ApiError(400, **errors)
-        asked = notify.asked_silently(site.control)
+        asked = "ignore" if g.fault and g.fault.spec.get("ignore") else notify.asked_silently(site.control)
         if asked != "ignore":
             if changes.change(store, g.render, g.user, row, values) and asked == "mail":
                 notify.mail(site.control, "edit", row)
