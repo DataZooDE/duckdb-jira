@@ -38,7 +38,7 @@ ATTACH '' AS k (TYPE jira, SECRET acme, PROJECTS ['SUPP']);
 ```
 
 ```text
-Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'acme' may not see it. Projects it can see: DEV, HR, SUP
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'acme' may not see it. Projects it can see: DEV, HR, SUP. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 ```
 
 A typo in JQL:

@@ -182,7 +182,7 @@ DETACH p;
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV', 'SUPP']);
 ----
-Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 # hidden from this user is as unknown as a typo
 statement ok
@@ -191,7 +191,7 @@ CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.co
 statement error
 ATTACH '' AS p (TYPE jira, SECRET agent, PROJECTS ['HR']);
 ----
-Binder Error: ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects it can see: DEV, SUP
+Binder Error: ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects it can see: DEV, SUP. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 # short pages that are not the last one
 statement ok
@@ -213,7 +213,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/searc
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
 ----
-Binder Error: ATTACH: project 'DEV' does not exist, or secret 'j' may not see it. Projects it can see: none
+Binder Error: ATTACH: project 'DEV' does not exist, or secret 'j' may not see it. Projects it can see: none. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
@@ -250,7 +250,7 @@ SELECT jira_mock('POST', '/__mock/change', '[{"add_projects": 300}, {"add_projec
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['SUPP']);
 ----
-Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. The closest of the 305 it can see: SUP, SUPPLY, SUPA
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. The closest of the 305 it can see: SUP, SUPPLY, SUPA. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 statement ok
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['P300']);

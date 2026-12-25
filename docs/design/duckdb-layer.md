@@ -499,7 +499,7 @@ DuckDB adds its prefix (`Binder Error: `, `Failed to commit: `). `<...>` is fill
 | 3 | no site | `jira: SITE is required, for example SITE 'acme.atlassian.net'` |
 | 4 | `ATTACH ''` without a secret | `ATTACH needs the site or a secret: ATTACH 'acme.atlassian.net' AS j (TYPE jira), with a secret for it: CREATE SECRET (TYPE jira, SITE 'acme.atlassian.net', EMAIL '...', API_TOKEN '...')` |
 | 5 | wrong or expired token | `Jira 401 on GET /rest/api/3/myself: Client must be authenticated to access this resource. The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked` |
-| 6 | unknown or hidden project | `ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP`; with more than 10: `... The closest of the 214 it can see: SUP, SUPA, SUPPLY` |
+| 6 | unknown or hidden project | `ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP`; with more than 10: `... The closest of the 214 it can see: SUP, SUPA, SUPPLY`. Both end with `. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects` |
 | 7 | typo in JQL | `jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error` |
 | 8 | a category as on the screen | `issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'` (the user's operator; "To Do" gives `new`, "In Progress" `indeterminate`; the last sentence is left out for other words) |
 | 9 | NULL test on a list | `issues.labels is never NULL; write len(labels) = 0` (`IS NOT NULL`: `> 0`; for structs `len(components.id) = 0`) |
