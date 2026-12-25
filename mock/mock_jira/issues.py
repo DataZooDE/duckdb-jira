@@ -8,7 +8,7 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, workflow
+from . import changes, notify, workflow
 from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
@@ -60,6 +60,7 @@ def register(app: Flask, site) -> None:
             id_ = store.insert("issue", **lists | defaults | values | {"key": f"{project}-{number}", "num": number})
             add_properties(store, "issue", id_, update.get("properties"))
             store.touched(id_)
+        notify.mail(site.control, "create", {"key": f"{project}-{number}", "id": id_})
         return {"id": str(id_), "key": f"{project}-{number}", "self": f"{request.host_url}rest/api/3/issue/{id_}"}
 
     @app.post(f"{API}/issue")
@@ -96,8 +97,11 @@ def register(app: Flask, site) -> None:
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
             raise ApiError(400, **errors)
-        changes.change(store, g.render, g.user, row, values)
-        add_properties(store, "issue", row["id"], sent.get("properties"))
+        asked = notify.asked_silently(site.control)
+        if asked != "ignore":
+            if changes.change(store, g.render, g.user, row, values) and asked == "mail":
+                notify.mail(site.control, "edit", row)
+            add_properties(store, "issue", row["id"], sent.get("properties"))
         if request.args.get("returnIssue") != "true":
             return Response(status=204)
         wanted = list(sent.get("fields") or {}) or wanted_fields(["*all"])  # observed: the edited fields, or all
@@ -114,6 +118,7 @@ def register(app: Flask, site) -> None:
             raise ApiError(400, f"The issue '{row['key']}' has subtasks.  You must specify the 'deleteSubtasks' parameter to delete "
                                 "this issue and all its subtasks.")
         for id_ in [row["id"], *(c["id"] for c in children)]:
+            notify.mail(site.control, "delete", store.one("SELECT id, key FROM issue WHERE id = ?", [id_]))
             changes.delete(store, id_)
         return Response(status=204)
 
@@ -133,6 +138,7 @@ def register(app: Flask, site) -> None:
             store.insert("changelog", issue_id=row["id"], author=g.user.account_id, created=now(),
                          items=json.dumps([link_change(kind, phrase, other["key"])], ensure_ascii=False))
             changes.bump(store, row["id"])
+        notify.mail(site.control, "link", source)
         return Response(status=201)
 
     # ---------------------------------------------------------------- comments and worklogs
@@ -147,12 +153,19 @@ def register(app: Flask, site) -> None:
         p = page(out, most, most)
         return jsonify({"startAt": p["startAt"], "maxResults": p["maxResults"], "total": p["total"], what + "s": p["values"]})
 
-    def add_child(what: str, id_or_key: str, properties: Any = None, **values: Any) -> Response:
+    def add_child(what: str, id_or_key: str, properties: Any = None, asked: str = "mail", **values: Any) -> Response:
         row, at = issue_of(store, id_or_key), now()
-        id_ = store.insert(what, issue_id=row["id"], author=g.user.account_id, created=at, updated=at, **values)
-        add_properties(store, what, id_, properties)
-        changes.bump(store, row["id"])
-        response = jsonify(getattr(g.render, what)(store.one(f"SELECT * FROM {what} WHERE id = ?", [id_])))
+        made = {"issue_id": row["id"], "author": g.user.account_id, "created": at, "updated": at} | values
+        if asked == "ignore":  # as if it had been made
+            stored = {"id": 0, "visibility": None, "update_author": None} | made
+        else:
+            id_ = store.insert(what, **made)
+            add_properties(store, what, id_, properties)
+            changes.bump(store, row["id"])
+            stored = store.one(f"SELECT * FROM {what} WHERE id = ?", [id_])
+            if asked == "mail":
+                notify.mail(site.control, what, row)
+        response = jsonify(getattr(g.render, what)(stored))
         response.status_code = 201
         return response
 
@@ -183,7 +196,7 @@ def register(app: Flask, site) -> None:
             raise ApiError(400, worklog=str(e)) from None
         if not isinstance(sent.get("timeSpentSeconds"), int) or sent["timeSpentSeconds"] <= 0:
             raise ApiError(400, timeLogged="You must indicate the time spent working.")
-        return add_child("worklog", id_or_key, sent.get("properties"), comment=comment, started=started, seconds=sent["timeSpentSeconds"])
+        return add_child("worklog", id_or_key, sent.get("properties"), notify.asked_silently(site.control), comment=comment, started=started, seconds=sent["timeSpentSeconds"])
 
     # ---------------------------------------------------------------- many issues at once
     @app.post(f"{API}/issue/bulkfetch")

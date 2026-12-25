@@ -6,7 +6,7 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes
+from . import changes, notify
 from .errors import ApiError
 from .fields import BY_ID
 from .payload import body, issue_of, known_members
@@ -100,6 +100,7 @@ def register(app: Flask, site) -> None:
             return Response(status=204)  # measured: the same transition again is accepted, and nothing moves (J-122)
         done, at = is_done(store, target), now()
         values = {"resolution": 10000 if done else None} | values
-        changes.change(store, g.render, g.user, row, values | {"status": target, "resolutiondate": at if done else None,
-                                                               "statuscategorychangedate": at})
+        if changes.change(store, g.render, g.user, row, values | {"status": target, "resolutiondate": at if done else None,
+                                                                  "statuscategorychangedate": at}):
+            notify.mail(site.control, "transition", row)  # Jira has no silent way
         return Response(status=204)

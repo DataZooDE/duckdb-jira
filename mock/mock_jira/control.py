@@ -14,6 +14,7 @@ from .auth import Logins
 from .errors import error
 from .faults import Faults
 from .fields import BY_ID
+from .notify import ANSWERS
 from .render import TRANSLATIONS
 
 
@@ -30,7 +31,9 @@ class Control:
     linking: bool = True  # issue linking is switched on (J-71)
     required_in_transition: dict[str, list[str]] = field(default_factory=dict)  # transition id: fields it requires (J-142)
     max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
+    silent_without_right: str = "parameter_ignored"  # notifyUsers=false of who may not ask for it (J-128); see notify.py
     log: list[dict[str, Any]] = field(default_factory=list)
+    mails: list[dict[str, str]] = field(default_factory=list)  # what Jira would have mailed about
     faults: Faults = field(default_factory=Faults)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -70,6 +73,10 @@ def register(app: Flask, site) -> None:
                 if unknown:
                     return error(400, f"unknown field '{unknown[0]}'")
                 site.control.required_in_transition = value
+            elif name == "silent_without_right":
+                if value not in ANSWERS:
+                    return error(400, f"silent_without_right is refused, parameter_ignored or edit_ignored, not '{value}'")
+                site.control.silent_without_right = value
             elif name == "multi_valued":
                 site.control.multi_valued = frozenset(value)
             elif name == "hidden_ends":
@@ -94,6 +101,12 @@ def register(app: Flask, site) -> None:
         """Replaces the faults that are still waiting."""
         site.control.faults = Faults(request.get_json())
         return jsonify({"ok": True})
+
+    @app.route("/__mock/mails", methods=["GET", "DELETE"])
+    def mails() -> Response:
+        if request.method == "DELETE":
+            site.control.mails.clear()
+        return jsonify(site.control.mails)
 
     @app.route("/__mock/requests", methods=["GET", "DELETE"])
     def requests() -> Response:

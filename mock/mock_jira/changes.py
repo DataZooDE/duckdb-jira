@@ -37,11 +37,12 @@ VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "a
          "rename_project", "add_issues", "add_link", "delete_link")
 
 
-def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
-    """Stores the values that differ, and one changelog entry for all of them. more: further entries of that changelog."""
+def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
+    """Stores the values that differ, and one changelog entry for all of them. more: further entries of that changelog.
+    Says whether there was anything to store."""
     values = {name: v for name, v in values.items() if v != row[name]}
     if not values and not more:
-        return  # observed: the same value again leaves `updated` as it is
+        return False  # observed: the same value again leaves `updated` as it is
     logged = [n for n in values if n in BY_ID and n not in ("resolutiondate", "statuscategorychangedate")]
     items = [change_item(render, store.field(n), row[n], values[n]) for n in logged if n != "project"] + (more or [])
     at = now()
@@ -53,6 +54,7 @@ def change(store, render: Renderer, user: User, row: dict[str, Any], values: dic
             store.insert("changelog", issue_id=row["id"], author=user.account_id, created=at,
                          items=json.dumps(items, ensure_ascii=False))
         store.touched(row["id"])
+    return True
 
 
 def bump(store, issue_id: int) -> None:
