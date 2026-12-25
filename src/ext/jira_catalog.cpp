@@ -516,8 +516,14 @@ private:
 	static void OnlyIssues(const string &statement, TableCatalogEntry &table) {
 		const auto name = duckdb_compat::Str(table.name);
 		if (IsChildTable(table)) {
-			throw BinderException("Jira " + name + " can only be inserted here. Change one with jira_request; "
-			                      "deleting one needs a catalog with ALLOW_DELETE");
+			const auto only = "Jira " + name + " can only be inserted here. ";
+			if (name == "links") { // Jira has no call that changes a link
+				throw BinderException(only + "To change one, delete it and insert it anew: jira_request('<catalog>', "
+				                             "'DELETE', '/rest/api/3/issueLink/<id>'), in a catalog with ALLOW_DELETE");
+			}
+			const string path = "/rest/api/3/issue/<key>/" + string(name == "comments" ? "comment" : "worklog") + "/<id>";
+			throw BinderException(only + "Change one with jira_request: PUT " + path +
+			                      ", or DELETE it there in a catalog with ALLOW_DELETE");
 		}
 		if (name != "issues") {
 			throw BinderException(statement + " " + name + " is not supported on an attached Jira site; change " +

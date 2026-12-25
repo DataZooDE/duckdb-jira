@@ -175,15 +175,17 @@ SentField Staging::Encode(ClientContext &context, const char *statement, const F
 void Staging::CheckLimits(ClientContext &context) const {
 	auto &transaction = In(context);
 	const auto all_deletes = transaction.deletes + deletes, most_deletes = Limit(context, "jira_max_delete_rows");
-	if (deletes > 0 && all_deletes > most_deletes) {
-		throw InvalidInputException(
-		    "This transaction would delete " + to_string(all_deletes) +
-		    " issues in Jira; jira_max_delete_rows allows " + to_string(most_deletes) +
-		    ". Narrow the WHERE clause, or SET jira_max_delete_rows = " + to_string(all_deletes));
-	}
 	const auto own = refused > 0 ? (rows + refused) * per_row : changes.size();
 	const auto total = transaction.staged.size() + own, all_rows = transaction.rows + rows + refused;
 	const auto most = Limit(context, "jira_max_write_rows");
+	if (deletes > 0 && all_deletes > most_deletes) {
+		// the other limit, if it is passed too: else the advice would end in its error
+		const auto too = total > most ? " and SET jira_max_write_rows = " + to_string(total) : string();
+		throw InvalidInputException(
+		    "This transaction would delete " + to_string(all_deletes) +
+		    " issues in Jira; jira_max_delete_rows allows " + to_string(most_deletes) +
+		    ". Narrow the WHERE clause, or SET jira_max_delete_rows = " + to_string(all_deletes) + too);
+	}
 	if (refused > 0 || (own > 0 && total > most)) {
 		throw InvalidInputException(
 		    "This transaction would send " + to_string(total) + " changes to Jira" +

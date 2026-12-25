@@ -227,6 +227,16 @@ StagedChange ForLog(const StagedChange &change) {
 	return entry;
 }
 
+//! Jira deletes an issue with sub-tasks only with its parameter deleteSubtasks, which SQL does not have, and names it
+//! when it refuses (J-123): the name of a parameter is in every language.
+constexpr const char *SUB_TASKS_ADVICE =
+    "The extension never deletes sub-tasks by itself: name them in the same DELETE.";
+
+bool RefusedForSubTasks(const StagedChange &change) {
+	return change.op == ChangeOp::DELETE && change.status == ChangeStatus::REJECTED && !change.held_back &&
+	       change.error_message.find("deleteSubtasks") != string::npos;
+}
+
 } // namespace
 
 string FlushStaged(ClientContext &context, JiraTransaction &transaction) {
@@ -269,11 +279,21 @@ string FlushStaged(ClientContext &context, JiraTransaction &transaction) {
 	if (site) {
 		site->Recent().Remember(flush.TouchedIssues(), std::chrono::steady_clock::now());
 	}
+	bool sub_tasks = false;
 	for (auto &change : flush.Changes()) {
 		log.changes.push_back(ForLog(change));
+		if (RefusedForSubTasks(change)) {
+			sub_tasks = true;
+			auto &message = log.changes.back().error_message;
+			message += string(message.back() == '.' ? " " : ". ") + SUB_TASKS_ADVICE;
+		}
 	}
 	RememberCommit(context, std::move(log));
-	return flush.ErrorText(strict);
+	auto text = flush.ErrorText(strict);
+	if (sub_tasks && !text.empty()) {
+		text += string(". ") + SUB_TASKS_ADVICE;
+	}
+	return text;
 }
 
 } // namespace jira

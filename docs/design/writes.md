@@ -2,7 +2,7 @@
 
 [duckdb-layer.md](duckdb-layer.md) §8 says what writing does. This document compares it with the ServiceNow extension, corrects it where
 the code or [assumptions.md](../assumptions.md) say otherwise, and cuts the work into packages. Where the two differ, this one holds.
-Only headers and stubs exist yet (package 0). Line numbers are those of commit 4989080; `sn:` is the ServiceNow repository, `lib:` is `datazoo-http` at 95b07d9.
+All packages are built; the text below is the plan as written before them. Line numbers are those of commit 4989080; `sn:` is the ServiceNow repository, `lib:` is `datazoo-http` at 95b07d9.
 
 The rules that decide everything else: writes go one after the other in the order they were staged; a write whose answer was lost is never sent again;
 what is not certain is `unknown`, not `applied`.
@@ -181,7 +181,7 @@ Ways `SEARCH` and `COUNT` ask first whether ids are remembered; they keep their 
 
 **P-15. Statements that die inside DuckDB.** `DELETE ... RETURNING customfield_x` (2.0.1) and `RETURNING rowid` (both lines) are internal errors before `PlanDelete` runs (decisions.md, "Virtual columns").
 *Fix:* a spike in package 9: does `pre_optimize_function` run early enough to see `return_chunk`? *Result:* it does, but not with `PRAGMA disable_optimizer`. `post_bind_function` of the same `PlannerExtension` runs right after a statement is bound,
-on both lines, also for PREPARE and EXPLAIN and without the optimizer: there all refusals that need no data are made (decisions.md). UPDATE and DELETE of `comments` and `worklogs`: `Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE`.
+on both lines, also for PREPARE and EXPLAIN and without the optimizer: there all refusals that need no data are made (decisions.md). UPDATE and DELETE of `comments` and `worklogs`: `Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE` (links have a text of their own).
 
 **P-16. When is a transition verified?** The answer is 204 without a body (J-23). *Fix:* read in blocks after the last change, and before the next change of the same issue. If only that read fails: `applied`, `unverifiable`.
 
@@ -287,7 +287,7 @@ Rich text is compared as text: `AdfToText(stored)` with `AdfToText(TextToAdf(sen
 | `enable_optimizer` | field of the configuration | a setting |
 | `max_execution_time` during COMMIT | does not exist | interrupts between two requests |
 
-**A writable ATTACH while this is being built.** `main` publishes binaries. So until the last package a writable ATTACH works only for a loopback address with `jira_allow_insecure_loopback`; for a real site it stays refused. The check is in ATTACH and is the
+**A writable ATTACH while this is being built.** `main` publishes binaries. So until the last package a writable ATTACH works only for a loopback address with `jira_allow_insecure_loopback`; for a real site it stays refused. (Over since commit a46acae.) The check is in ATTACH and is the
 first commit of package 8. The mock and the contract proxy are on loopback, so every test can run. A user's own tunnel from loopback to a real site would pass; that takes intent and is accepted.
 
 ## 4. What the mock still lacks
@@ -310,22 +310,22 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 
 | # | Package | Files it owns | First red test | After | |
 |---|---|---|---|---|---|
-| 0 | Types, headers, stubs; corrections of `duckdb-layer.md`, stories, assumptions | – | – | – | **done**, not built yet |
-| 1 | Mock: §4 | `mock/` | `test_workflow.py` | – | **under way** |
-| 2 | Values, marker, comparison | `jira_encode`, `jira_verify`, `jira_adf` | `test_encode.cpp`: a struct without id and name is a mistake, not `null` | 0 | defined |
-| 3 | **Flush**, and `ParseBulkCreate` (P-4, P-8) | `jira_flush`, `jira_bulk_create` | `test_flush.cpp`: a create whose answer is lost is never given out again; then the three of P-19 | 2, 4 | **delicate** |
-| 4 | **Ways** and which field goes where | `jira_transitions` | `test_transitions.cpp`: two ways are error 15, with `jira_transition` one is taken | 0 | **delicate** |
-| 5 | Requests and small rules: `BodyMistake`, labels (P-12), pause for one issue (L-1) | `jira_write_api`, `jira_request_rules`, `jira_error`, `jira_retry` | `test_retry.cpp`: a 429 for one issue does not pause the site | 0 | defined |
+| 0 | Types, headers, stubs; corrections of `duckdb-layer.md`, stories, assumptions | – | – | – | **done** |
+| 1 | Mock: §4 | `mock/` | `test_workflow.py` | – | done |
+| 2 | Values, marker, comparison | `jira_encode`, `jira_verify`, `jira_adf` | `test_encode.cpp`: a struct without id and name is a mistake, not `null` | 0 | done |
+| 3 | **Flush**, and `ParseBulkCreate` (P-4, P-8) | `jira_flush`, `jira_bulk_create` | `test_flush.cpp`: a create whose answer is lost is never given out again; then the three of P-19 | 2, 4 | done |
+| 4 | **Ways** and which field goes where | `jira_transitions` | `test_transitions.cpp`: two ways are error 15, with `jira_transition` one is taken | 0 | done |
+| 5 | Requests and small rules: `BodyMistake`, labels (P-12), pause for one issue (L-1) | `jira_write_api`, `jira_request_rules`, `jira_error`, `jira_retry` | `test_retry.cpp`: a 429 for one issue does not pause the site | 0 | done |
 | 6 | Own writes seen at once. **Done** on 2.0.1, mock-verified (decisions.md) | `jira_issue_scan`, `jira_query`, `jira_listing` | `test/duckdb/test_recent_scan.cpp`: a remembered issue is found although the search lags | 7 | done |
 | 7 | **`SiteWriter`**, 180 s, login of the staging; `RecentIssues` in `LoginState`. **Done** on 2.0.1 | `jira_site`, `jira_site_write`, `jira_recent`, `test_site.cpp`, `test_site_write.cpp` | a request during `CommitTransaction` on both lines, with the secret dropped after staging | 5 | **delicate** |
 | 8 | First the ATTACH gate; then transaction manager, executor, settling, log, INSERT of issues. **Done** on 2.0.1 | `jira_commit`, `jira_last_commit`, `jira_write`, `jira_catalog`, `test_commit.cpp` | `write_basic.test`: ROLLBACK sends nothing; COMMIT sends exactly one request | 1, 3, 7 | **delicate** |
 | 9 | UPDATE and DELETE; caps, guards, `RETURNING` spike, names of users, rich text guard. **Done** on 2.0.1, mock-verified; 1.5.6 follows with all packages | `jira_issue_change`, `jira_write`, `jira_catalog`, `jira_names`, `jira_flush` | `write_basic.test`: an UPDATE sends only the column it names | 8 | done |
 | 10 | **Transitions** from staging to verification, `jira_transition`. **Done** on 2.0.1, mock-verified; 1.5.6 follows with all packages | `jira_issue_change`, `jira_write`, `jira_issue_fetch`, `jira_settings` | `write_transitions.test`: a bug that cannot jump (error 14) | 9 | done |
-| 11 | INSERT into `comments` and `worklogs`, service desk (P-22) | `jira_child_write.cpp` (new), `jira_commit`, `jira_catalog` | `write_children.test`: a lost comment is found by its marker | 10 | defined |
-| 12 | INSERT into `links` | `jira_link_write.cpp` (new), `jira_flush`, `jira_write_api`, `jira_commit`, `jira_catalog` | `write_links.test`: `DEV-4 blocks DEV-6` reads back from both ends | 11 | defined |
+| 11 | INSERT into `comments` and `worklogs`, service desk (P-22) | `jira_child_write.cpp` (new), `jira_commit`, `jira_catalog` | `write_children.test`: a lost comment is found by its marker | 10 | done |
+| 12 | INSERT into `links` | `jira_link_write.cpp` (new), `jira_flush`, `jira_write_api`, `jira_commit`, `jira_catalog` | `write_links.test`: `DEV-4 blocks DEV-6` reads back from both ends | 11 | done |
 | 13 | Writing `jira_request`. **Done** on 2.0.1, mock-verified | `jira_request`, `jira_request_rules`, `request_write.test` | the pending tests, moved | 5, 8 | done |
 | 14 | Faults, cancel, two transactions, own writes with a slow search, writes with `jira_sync`, documentation. **Done** on 2.0.1, mock-verified; sanitizers, mutants and 1.5.6 follow with all packages | `jira_flush`, `jira_write_children`, `test_commit_faults.cpp` (new) | `test_commit_faults`: each fault at each request of a COMMIT | 6, 12, 13 | done |
-| 15 | Live: contract tests, stories on the site, README; then a writable ATTACH for real sites | `mock/contract`, README, `attach.test` | `team_writes` on the site | 14, §6 | defined |
+| 15 | Live: contract tests, stories on the site, README; then a writable ATTACH for real sites | `mock/contract`, README, `attach.test` | `team_writes` on the site | 14, §6 | done but for the release |
 
 **At the same time:** 2, 4, 5 (and 1). Then 3 and 7. Then 6 and 8. Then 9 → 10 → 11 → 12 one after the other, as they share `jira_commit`; 13 beside any of them. Then 14, then 15.
 Nothing a user can see changes with 0 to 7, except the wording of P-12.
@@ -400,7 +400,7 @@ Everything whose failure would lose, double or misreport data, or write where it
 | the mirror gets what a session wrote, and loses what it deleted only by the two proofs of `jira_sync` | mock `write_sync` | 14 |
 | no comment to a customer | mock `write_children` | 11 |
 | no token or e-mail address in the log and in texts | unit `test_flush`, `test_flush_random`; `test_site_write.cpp` | 3, 7 |
-| a writable ATTACH to a real site is refused until package 15 | mock `attach` | 8 |
+| a writable ATTACH to a real site was refused until package 15 | mock `attach` | 8 |
 
 ## 8. Decisions
 

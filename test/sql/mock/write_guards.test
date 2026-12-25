@@ -31,7 +31,8 @@ ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
 statement ok
 CREATE MACRO writes() AS TABLE
 SELECT * FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
-WHERE r->>'path' LIKE '%/issue/bulk' OR r->>'method' IN ('PUT', 'DELETE');
+WHERE r->>'method' IN ('PUT', 'DELETE')
+   OR r->>'method' = 'POST' AND r->>'path' NOT LIKE '%fetch' AND r->>'path' NOT LIKE '%/jql' AND r->>'path' NOT LIKE '/__mock/%';
 
 # --- the columns that every new issue needs
 
@@ -273,22 +274,22 @@ SELECT jira_mock('POST', '/__mock/config', '{"browse_users": true}');
 statement error
 UPDATE jw.comments SET created = now();
 ----
-Binder Error: Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 statement error
 DELETE FROM jd.comments WHERE true;
 ----
-Binder Error: Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 statement error
 UPDATE jw.worklogs SET created = now();
 ----
-Binder Error: Jira worklogs can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira worklogs can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/worklog/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 statement error
 DELETE FROM jd.worklogs WHERE true;
 ----
-Binder Error: Jira worklogs can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira worklogs can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/worklog/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 statement error
 DELETE FROM jd.projects WHERE true;
@@ -439,6 +440,21 @@ DELETE FROM jd.issues USING range(5) r(i) WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8
 statement ok
 ROLLBACK;
 
+# above both limits: to follow the advice must not end in the next error
+statement ok
+SET jira_max_delete_rows = 2;
+
+statement ok
+SET jira_max_write_rows = 3;
+
+statement error
+DELETE FROM jd.issues WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8', 'DEV-9');
+----
+Invalid Input Error: This transaction would delete 4 issues in Jira; jira_max_delete_rows allows 2. Narrow the WHERE clause, or SET jira_max_delete_rows = 4 and SET jira_max_write_rows = 4
+
+statement ok
+RESET jira_max_write_rows;
+
 statement ok
 RESET jira_max_delete_rows;
 
@@ -523,7 +539,7 @@ Binder Error: RETURNING is not supported on Jira. After COMMIT see jira_last_com
 statement error
 DELETE FROM j.comments;
 ----
-Binder Error: Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 statement error
 INSERT INTO j.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x');

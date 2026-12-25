@@ -136,7 +136,7 @@ DELETE FROM jd.issues WHERE key IN ('DEV-4', 'DEV-5', 'DEV-11');
 statement error
 COMMIT;
 ----
-<REGEX>:.*Jira rejected 1 of 3 changes; 2 were applied and stay applied \(Jira has no rollback\)\. First rejected: delete of DEV-11: The issue 'DEV-11' has subtasks\..*
+<REGEX>:.*Jira rejected 1 of 3 changes; 2 were applied and stay applied \(Jira has no rollback\)\. First rejected: delete of DEV-11: The issue 'DEV-11' has subtasks\..*See jira_last_commit\(\)\. The extension never deletes sub-tasks by itself: name them in the same DELETE\..*
 
 query III
 SELECT seq, key, status FROM jira_last_commit() ORDER BY seq;
@@ -144,6 +144,14 @@ SELECT seq, key, status FROM jira_last_commit() ORDER BY seq;
 1	DEV-5	applied
 2	DEV-4	applied
 3	DEV-11	rejected
+
+# the log says it too, and only of the delete that Jira refused for its sub-tasks
+query II
+SELECT key, error_message LIKE '%deleteSubtasks% The extension never deletes sub-tasks by itself: name them in the same DELETE.' FROM jira_last_commit() ORDER BY seq;
+----
+DEV-5	NULL
+DEV-4	NULL
+DEV-11	true
 
 query II
 SELECT key, parent.key FROM jd.issues WHERE key IN ('DEV-4', 'DEV-5', 'DEV-11', 'DEV-12') ORDER BY issue_type.level DESC;

@@ -319,12 +319,12 @@ Binder Error: RETURNING is not supported on Jira: the keys are known after COMMI
 statement error
 UPDATE jw.comments SET body = 'y';
 ----
-Binder Error: Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 statement error
 DELETE FROM jw.worklogs WHERE issue_key = 'DEV-1';
 ----
-Binder Error: Jira worklogs can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
+Binder Error: Jira worklogs can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/worklog/<id>, or DELETE it there in a catalog with ALLOW_DELETE
 
 query I
 SELECT count(*) FROM writes();

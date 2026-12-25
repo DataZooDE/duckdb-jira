@@ -574,3 +574,52 @@ query I con2
 SELECT count(*) FROM jira_last_commit();
 ----
 0
+
+# --- EXPLAIN sends no change and leaves the log; EXPLAIN ANALYZE runs the statement
+
+statement ok
+UPDATE jw.issues SET due_date = DATE '2027-06-01' WHERE key = 'DEV-4';
+
+statement ok
+SET VARIABLE before = (SELECT commit_id FROM jira_last_commit());
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+# every request that changes something
+statement ok
+CREATE MACRO changes() AS TABLE
+SELECT r->>'method' AS method FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE r->>'method' IN ('PUT', 'DELETE') OR r->>'method' = 'POST' AND r->>'path' NOT LIKE '%fetch' AND r->>'path' NOT LIKE '%/jql' AND r->>'path' NOT LIKE '/__mock/%';
+
+statement ok
+EXPLAIN INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Explained');
+
+statement ok
+EXPLAIN UPDATE jw.issues SET due_date = DATE '2027-07-01' WHERE key = 'DEV-4';
+
+statement ok
+EXPLAIN DELETE FROM jd.issues WHERE key = 'DEV-4';
+
+query I
+SELECT count(*) FROM changes();
+----
+0
+
+query II
+SELECT commit_id = getvariable('before'), op FROM jira_last_commit();
+----
+true	update
+
+statement ok
+EXPLAIN ANALYZE UPDATE jw.issues SET due_date = DATE '2027-07-01' WHERE key = 'DEV-4';
+
+query I
+SELECT method FROM changes();
+----
+PUT
+
+query II
+SELECT commit_id <> getvariable('before'), status FROM jira_last_commit();
+----
+true	applied
