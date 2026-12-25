@@ -159,6 +159,10 @@ This words the errors of today's version too, so package 5 is not invisible to u
 2. the transition, with `resolution` if it is on that transition's screen, and with columns of this UPDATE that the screen requires;
 3. an edit of `resolution`, if it is not on the screen or no transition is needed. Measured: with a transition without a screen Jira refuses it with 400 and the status stays; as an edit after it, it is stored (J-121, J-122).
 
+Two rules from package 4 for whoever stages (packages 9 and 10):
+statuses of team-managed projects are their own, so two projects can each have a "Done". If only a name was written, it is matched among the issue's own transitions and its present status
+(`Wish::to_id` stays empty), never through the site-wide list. And a field set to NULL counts as having no value, or clearing a required field would pass staging.
+A field that is only on the transition's screen and not editable otherwise is refused by Jira as an edit; whether such fields exist here is part of M-W9.
 So nothing is dropped. *Known limit:* this was measured in a team-managed project. Where a site does not allow `resolution` in edits, step 3 is `rejected` with Jira's words after the status has changed; COMMIT fails and says so (M-W9).
 `resolution` without `status` is a plain edit. `seq` counts changes, unique in the COMMIT, and the caps count changes. README: join on `seq` only after a single INSERT with ORDER BY.
 
