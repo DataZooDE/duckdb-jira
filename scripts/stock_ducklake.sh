@@ -58,13 +58,27 @@ out="$(sql "$ONE SET VARIABLE faults = jira_mock('POST', '/__mock/faults', '[]')
 SELECT expect($SAME = 0 AND (SELECT count(*) FROM lake.main.issues) = 80, 'a failed run leaves the mirror unchanged');
 SELECT expect(updated = 0, 'the run after it') FROM run();")" || fail "after the failed run" "$out"
 
+# ------------------------------------------------------------------ the other tables, in the same lake
+for table in comments worklogs changelog links; do
+	out="$(sql "$ONE
+CREATE MACRO other() AS TABLE SELECT * FROM jira_sync('j', '$table', target := 'lake.main.$table');
+SELECT expect(mode = 'full' AND inserted > 0, 'first run of $table') FROM other();
+SET VARIABLE before = snapshots();
+SELECT expect(mode = 'incremental' AND inserted + updated + deleted = 0, 'second run of $table') FROM other();
+SELECT expect(snapshots() - getvariable('before') = 2, 'two snapshots for a run of $table');
+SELECT expect((SELECT count(*) FROM lake.main.$table) = (SELECT count(*) FROM j.$table), 'rows of $table');")" ||
+		fail "the table $table" "$out"
+done
+
 # ------------------------------------------------------------------ two mirrors at once in one lake, ten times
 # Two processes need a catalog that both can open: SQLite here. Their two commits change the same state table, which a
 # DuckLake refuses for one of them; that run repeats its changes.
-both() { # <round>
-	local lake="ATTACH 'ducklake:sqlite:$DIR/two$1.sqlite' AS lake (DATA_PATH '$DIR/two$1');" project pids=() n=0
+both() { # <round>: the issues of DEV and the comments of SUP
+	local lake="ATTACH 'ducklake:sqlite:$DIR/two$1.sqlite' AS lake (DATA_PATH '$DIR/two$1');" project table pids=() n=0
 	for project in DEV SUP; do
-		sql "$lake SELECT mode || ' ' || rows_read FROM jira_sync('j', 'issues', target := 'lake.main.${project,,}',
+		table=issues
+		[ "$project" = DEV ] || table=comments
+		sql "$lake SELECT mode || ' ' || rows_read FROM jira_sync('j', '$table', target := 'lake.main.${project,,}',
 			query := 'project = $project');" >"$DIR/$project.out" &
 		pids+=($!)
 	done
@@ -79,11 +93,12 @@ for round in $(seq 1 10); do
 	# the lake itself is made first: two processes that make one at once get "database is locked" from SQLite
 	out="$(sql "ATTACH 'ducklake:sqlite:$DIR/two$round.sqlite' AS lake (DATA_PATH '$DIR/two$round');")" || fail "round $round, a new lake" "$out"
 	both "$round" # the first runs: they also make the state tables
-	grep -qx 'full 39' "$DIR/DEV.out" && grep -qx 'full 40' "$DIR/SUP.out" ||
+	grep -qx 'full 39' "$DIR/DEV.out" && grep -qx 'full [1-9][0-9]*' "$DIR/SUP.out" ||
 		fail "round $round, first runs" "$(cat "$DIR/DEV.out" "$DIR/SUP.out")"
 	both "$round"
 	out="$(sql "ATTACH 'ducklake:sqlite:$DIR/two$round.sqlite' AS lake (DATA_PATH '$DIR/two$round');
-SELECT expect((SELECT count(*) FROM lake.main.dev) = 39 AND (SELECT count(*) FROM lake.main.sup) = 40, 'rows of both');
+SELECT expect((SELECT count(*) FROM lake.main.dev) = 39 AND (SELECT count(*) FROM lake.main.sup)
+  = (SELECT count(*) FROM jira_query('j', 'project = SUP') i JOIN j.comments c ON c.issue_id = i.id), 'rows of both');
 SELECT expect((SELECT count(*) FROM lake._jira.sync_state) = 2, 'one state row for each target');
 SELECT expect((SELECT count(*) FROM lake._jira.sync_state WHERE running_since IS NOT NULL) = 0, 'no claim is left');
 SELECT expect((SELECT count(*) FROM lake._jira.sync_runs WHERE committed) = 4, 'four committed runs');

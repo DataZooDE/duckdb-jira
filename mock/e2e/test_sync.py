@@ -108,11 +108,12 @@ STUCK = {"pause": {"path": FETCH, "status": 429, "headers": {"Retry-After": "30"
 
 
 def interrupt_in_the_load(server, cli, call: str, fault: dict) -> None:
+    where = fault["path"]
     server.faults(fault)
     server.forget_requests()
     p = cli.start(ATTACH + call)
     try:
-        wait_for(lambda: any(r["path"] == FETCH for r in server.requests()))
+        wait_for(lambda: any(r["path"] == where for r in server.requests()))
         time.sleep(0.3)  # until it waits
         assert p.poll() is None
         t0 = time.monotonic()
@@ -135,6 +136,24 @@ def test_ctrl_c_in_a_load_leaves_the_mirror_as_it_was_and_the_claim_free(server,
     assert cli.ok(CLAIMS) == "0"
     assert cli.ok("SELECT committed FROM lake._jira.sync_runs ORDER BY started DESC LIMIT 1;") == "false"
     assert cli.ok(ATTACH + "SELECT mode FROM jira_sync('j', 'issues', target := 'lake.main.issues');") == "incremental"
+
+
+#: where the rows of the other tables come from
+ROWS_OF = {"comments": FETCH, "changelog": "/rest/api/3/changelog/bulkfetch", "links": FETCH}
+
+
+@pytest.mark.parametrize("table", ROWS_OF)
+def test_ctrl_c_while_the_rows_of_another_table_are_read(server, cli, table):
+    call = f"CALL jira_sync('j', '{table}', target := 'lake.main.t'{{}});"
+    mirror = "SELECT count(*) || ' ' || md5(string_agg(t::VARCHAR, ',' ORDER BY t::VARCHAR)) FROM lake.main.t;"
+    cli.ok(ATTACH + call.format(""))
+    before = cli.ok(mirror)
+    assert not before.startswith("0 ")
+    interrupt_in_the_load(server, cli, call.format(", full := true"),
+                          {"path": ROWS_OF[table], "status": 429, "headers": {"Retry-After": "30"}, "times": 1000})
+    assert cli.ok(mirror) == before
+    assert cli.ok(CLAIMS) == "0"
+    assert cli.ok(ATTACH + f"SELECT mode FROM jira_sync('j', '{table}', target := 'lake.main.t');") == "incremental"
 
 
 def test_ctrl_c_in_the_first_load_makes_no_target_and_leaves_the_claim_free(server, cli):
