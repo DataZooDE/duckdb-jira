@@ -9,7 +9,8 @@
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
 boards, sprints, statuses, comments, worklogs, links and the history of changes are tables. You filter, join and aggregate them with
-DuckDB, and filters are sent to Jira where that cannot lose rows.
+DuckDB, and filters are sent to Jira where that cannot lose rows. `jira_sync` keeps a copy of issues and what belongs to
+them in your own database.
 
 ## Quick start
 
@@ -79,6 +80,10 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 - Filters run in Jira where that cannot lose rows, and `EXPLAIN` shows the JQL
 - Your own JQL with `jira_query`; any reading call of the REST API with `jira_request`
 - Large results are read in parallel, and the extension waits when Jira asks it to
+
+**Keep a copy**
+- `jira_sync` brings a table of any attached DuckDB database, also a DuckLake, up to date: it reads what changed, removes
+  what was deleted, and stops before a mass deletion ([guide](docs/mirror.md))
 
 **History**
 - `changelog` has one row for each changed field, for time in status and other flow questions
@@ -235,6 +240,7 @@ from a support project to development and back.
 | [Tables](docs/tables.md) | the tables, the columns of `issues`, ids, lists and structs, rich text |
 | [Filters and JQL](docs/filters.md) | what is sent to Jira, how to read less, `jira_query` |
 | [History, comments and worklogs](docs/history.md) | changelog, time in status, comments, worklogs |
+| [Keep a copy up to date](docs/mirror.md) | `jira_sync`, the nightly script, what counts as deleted |
 | [Reference](docs/reference.md) | functions, settings, logging, limits |
 | [Errors](docs/errors.md) | error texts and what to do |
 
@@ -247,6 +253,7 @@ For work on the extension: [architecture](docs/architecture.md), [design](docs/d
 - **A scan is not a snapshot**, and Jira's search lags behind its data: a filter sent to Jira can miss an issue that was
   just changed.
 - Comments, worklogs, links and history cost requests in proportion to the issues read: filter by project or issue.
+- A copy made by `jira_sync` holds what its login may see, without Jira's rights.
 
 The full list is in [the reference](docs/reference.md#limits).
 

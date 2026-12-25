@@ -25,6 +25,20 @@ A query on `j.issues` goes from top to bottom:
    listing. `IssueBlock` asks until each issue of its block is brought or known to be gone.
 4. DuckDB checks the `WHERE` clause again on every row.
 
+## Keeping a copy (`jira_sync`)
+
+| Files | Does |
+|---|---|
+| `jira_sync` | the table function: options and checks that need no request |
+| `jira_sync_run`, `jira_sync_children` | one run for `issues`, and for the other tables |
+| `jira_sync_source` | what is asked of Jira besides the scans: clock and user, lists of ids, the two proofs, projects |
+| `jira_sync_store` | the claim, the state in `_jira`, and the one transaction that changes the target |
+| `jira_internal`, `jira_unread` | SQL on a connection of its own; the issues that a scan asked for and did not get |
+| `src/pure/jira_sync_*` | the decisions: binding, columns, kind of run, watermark, fate of an issue, consent |
+
+A run reads from Jira into temporary tables first; the target changes at the end, in one transaction. The rules are in
+[the design](design/sync.md), the reasons in [decisions](decisions.md).
+
 ## What lives how long
 
 | | Until |
@@ -42,9 +56,11 @@ A query on `j.issues` goes from top to bottom:
 | `test/cpp/decode` | JSON into vectors | `make decode_test` |
 | `test/duckdb` | logins and scans with several threads, and every fault at every request | `make site_test`; `make site_sanitize` |
 | `test/sql/mock` | SQL against the mock | `make test_mock` |
+| `mock/e2e` | a signal and a closed sandbox, through a stock CLI | `make test_e2e` |
+| `scripts/stock_ducklake.sh` | `jira_sync` into a DuckLake in a stock CLI, two copies at once | `make test_ducklake` |
 | `test/sql/stories` | whole sessions of users, in DuckDB's test runner and in a stock CLI with the loadable extension | `make test_stories`; `make cloud_stories` on a real site |
 | the last three again | with DuckDB itself built with AddressSanitizer and UBSan, or with ThreadSanitizer | `make asan`, `make tsan` |
-| `README.md`, the guides in `docs/` | their examples and tables, in a stock CLI against the mock | `make test_readme` |
+| `README.md`, the guides in `docs/` | their examples and tables, in a stock CLI against the mock; the nightly script of [keep a copy](mirror.md), twice | `make test_readme` |
 | `mock/tests`, `mock/contract` | the mock itself; the assumptions about Jira, on the mock and on a real site | `make mock_test`, `make mock_contract`, `make cloud_contract` |
 
 `make test` runs all but the sanitizers and what needs a real site. `scripts/test_on_1.5.6.sh` runs the same on DuckDB 1.5.6.

@@ -26,6 +26,7 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 | `jira_describe(catalog, table)` | the columns of a table and the Jira fields behind them |
 | `jira_refresh_metadata(catalog)` | reads the fields again, so that a new or renamed field shows up |
 | `jira_request(catalog, method, path, body := , params := )` | one call of Jira's REST API: `http_status, headers, body` |
+| `jira_sync(catalog, table, target :=, query :=, fields :=, deletes :=, overlap :=, full :=, max_delete :=, reconcile_every :=, refresh_every :=, accept_missing_projects :=, accept_empty :=)` | brings a copy of `issues`, `comments`, `worklogs`, `changelog` or `links` up to date ([keep a copy](mirror.md)) |
 | `jira_adf_text(document)` | the text of a rich text document |
 | `jira_conversion_failures()` | values that did not fit their column and were read as NULL |
 | `jira_version()` | the version of the extension |

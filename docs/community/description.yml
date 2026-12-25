@@ -51,6 +51,9 @@ docs:
     `jira_refresh_metadata`, `jira_request` (the rest of the REST API, reading), `jira_adf_text`,
     `jira_conversion_failures`, `jira_version`.
 
+    `jira_sync` keeps a copy of issues, comments, worklogs, changelog or links up to date in a table of your own database:
+    it reads what changed, removes what was deleted, and stops before a mass deletion.
+
     Limits of this version: it only reads; Jira Cloud only, not Server or Data Center; login with an API token only.
     Built for DuckDB 2.0.1 and 1.5.6.
 

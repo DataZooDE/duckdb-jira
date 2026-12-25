@@ -355,6 +355,21 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **Rows of an issue in the report can have come:** its list of comments has several pages, and it went between two of them.
 - **Users pay nothing:** without a listener a scan looks once whether there is one, and its blocks and listing are the ones from before. With one they are wrapped.
 
+## DuckLake, cancelling and the guide of `jira_sync` (packages S10 to S12)
+
+- **A signal and a closed sandbox are tested through a stock CLI** (`mock/e2e/test_sync.py`): DuckDB's test runner can send
+  neither.
+- **Two mirrors at once in one DuckLake need two processes**, as one CLI runs one statement at a time. A DuckLake whose
+  catalog is a DuckDB file takes one process only, so `scripts/stock_ducklake.sh` uses a SQLite catalog. It also checks
+  that the pairs overlapped, as two runs one after the other would show nothing.
+- **The extensions are copied** from the ones that this machine has installed; only CI, which has none, downloads them.
+- **The guide is tested in two parts.** Its examples run as a page like all others. Its messages that need something to
+  happen in Jira, the consents that they name and the nightly script, run twice, are in `scripts/test_mirror_guide.py`,
+  as a page only reads from the mock.
+- **The guard of the real site allows no edit or deletion of a comment or worklog and no removal of a link.** The contract
+  tests of J-72 and of that half of J-73 therefore run on the mock alone; on a site they were measured by hand. Allowing
+  these requests for records of the run would be a change to the guard that somebody has to agree to.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of
