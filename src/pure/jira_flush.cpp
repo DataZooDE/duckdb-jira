@@ -228,6 +228,7 @@ enum class Purpose {
 	PROVE,          //!< LOGIN for an answer that does not name our account
 	RIGHTS,         //
 	WAYS,           //
+	COMPARE,        //!< READ of what is to be deleted, before the first change
 	LOOK,           //!< READ before a change
 	SEND,           //
 	CHECK_BEFORE,   //!< a transition, before the next change of its issue
@@ -309,6 +310,8 @@ struct Flush::State {
 	std::vector<std::string> created;   //!< ids, also those that could not be given to a row
 	size_t requests = 0;
 
+	size_t compared = 0;                //!< the changes before it have been through COMPARE, or need none
+	std::set<size_t> changed_meanwhile; //!< deletes of issues that are not as their statement read them
 	size_t next = 0;
 	Head head;
 	Millis wait = 0;
@@ -564,11 +567,46 @@ struct Flush::State {
 			step.fields = {"updated"};
 			return Give(Purpose::CHECK_UPDATED, step);
 		}
-		if (NextChange() || NextOfSettling(now) || NextCheck()) {
+		if (NextToCompare() || NextChange() || NextOfSettling(now) || NextCheck()) {
 			return asked.step;
 		}
 		Finish();
 		return Step();
+	}
+
+	//! A deleted issue cannot be brought back, so one that somebody changed since the statement read it stays. This is
+	//! asked before anything is sent: deleting an issue can touch its parent and those it is linked to.
+	bool NextToCompare() {
+		auto step = Ask(Step::Kind::READ);
+		step.fields = {"project", "updated"};
+		for (; !stopped && compared < changes.size() && step.changes.size() < MAX_ISSUES; compared++) {
+			auto &c = changes[compared];
+			if (c.op == ChangeOp::DELETE && c.status == ChangeStatus::PENDING && !c.seen.updated.empty()) {
+				step.changes.push_back(compared);
+			}
+		}
+		if (step.changes.empty()) {
+			return false;
+		}
+		Give(Purpose::COMPARE, step);
+		return true;
+	}
+
+	void Compared(const Step &step, const Reply &reply, const std::string &unproven) {
+		FetchedPage page;
+		auto error = unproven;
+		if (!error.empty() || !Fetch(step, reply, page, error) || !page.again.empty()) {
+			Stop("Jira could not read the issues to delete: " + (error.empty() ? Redacted(page.why) : error));
+			return;
+		}
+		for (auto i : step.changes) {
+			for (auto entry : page.issues) { // one that is missing is found out when it is its turn
+				if (JsonText(entry, "id") == changes[i].issue_id &&
+				    JsonText(JsonMember(entry, "fields"), "updated") != changes[i].seen.updated) {
+					changed_meanwhile.insert(i);
+				}
+			}
+		}
 	}
 
 	bool NextChange() {
@@ -617,6 +655,10 @@ struct Flush::State {
 			}
 			Give(Purpose::CHECK_BEFORE, step);
 			return true;
+		}
+		if (changed_meanwhile.count(i)) {
+			HoldBack(i, "since this statement read " + KeyOf(c) + ", it was changed");
+			return false;
 		}
 		const bool look = MustLook(c);
 		// what else is asked comes before the look where it can, so that the look is right before the change
@@ -813,6 +855,7 @@ struct Flush::State {
 			return meaning == Meaning::MADE || meaning == Meaning::REFUSED;
 		}
 		case Purpose::RIGHTS:
+		case Purpose::COMPARE:
 		case Purpose::LOOK:
 		case Purpose::SETTLE_GONE:
 		case Purpose::SETTLE_PROJECT:
@@ -887,6 +930,11 @@ struct Flush::State {
 			return;
 		case Purpose::RIGHTS:
 			rights[step.project_id] = login == LoginVerdict::PROVEN && IsReadable(reply) && GivesRight(reply.body);
+			break;
+		case Purpose::COMPARE:
+			if (login != LoginVerdict::DEAD) {
+				Compared(step, reply, unproven);
+			}
 			break;
 		case Purpose::LOOK:
 		case Purpose::WAYS:

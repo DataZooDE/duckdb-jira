@@ -29,7 +29,7 @@ struct SentField {
 //! What was read of an issue that must still be so when it is written. Only the fields that were asked for.
 struct SeenIssue {
 	std::string project_id, issue_type_id, status_id, status_name;
-	std::string updated;                          //!< as Jira wrote it
+	std::string updated; //!< as Jira wrote it; of an issue to delete: if it moved, the issue stays
 	std::map<std::string, std::string> rich_text; //!< field id to document; "null" without one
 };
 
