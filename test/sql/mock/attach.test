@@ -65,21 +65,57 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS NULL);
 ----
 NULL is not supported
 
-# writing is not built yet: no catalog claims that it can
+# writing is being built: a real site is refused, before anything is sent to it
+statement ok
+CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
 statement error
-ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY false);
+ATTACH '' AS j (TYPE jira, SECRET acme, READ_ONLY false);
 ----
 Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
 
 statement error
-ATTACH '' AS j (TYPE jira, SECRET j, READ_WRITE);
+ATTACH '' AS j (TYPE jira, SECRET acme, READ_WRITE);
 ----
-writing to Jira is not built yet
+Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET acme, ALLOW_DELETE true);
+----
+Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET acme, READ_ONLY false, ALLOW_DELETE true);
+----
+Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+
+# nor does it help that the login would be sent to this computer, if nobody said that this is a test
+statement ok
+CREATE SECRET tunnel (TYPE jira, SITE 'https://${JIRA_MOCK_HOST}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+SET jira_allow_insecure_loopback = false;
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_ONLY false);
+----
+Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+
+statement ok
+DROP SECRET tunnel;
+
+statement ok
+SET jira_allow_insecure_loopback = true;
 
 statement error
 ATTACH '' AS j (TYPE jira, SECRET j, ALLOW_DELETE true);
 ----
-writing to Jira is not built yet
+Binder Error: ATTACH: ALLOW_DELETE needs READ_ONLY false
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY, ALLOW_DELETE true);
+----
+Binder Error: ATTACH: ALLOW_DELETE needs READ_ONLY false
 
 # a path that is not the secret's site: the login must not go somewhere else than the statement says
 statement error
@@ -288,6 +324,85 @@ query I
 SELECT DISTINCT project.key FROM j.issues;
 ----
 DEV
+
+# --- a site for tests can be attached for writing, whatever is not built yet says so
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_WRITE, ALLOW_DELETE true, PROJECTS ['DEV']);
+
+query II
+SELECT database_name, readonly FROM duckdb_databases() WHERE type = 'jira' ORDER BY ALL;
+----
+j	true
+jd	false
+jw	false
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+foreach catalog jw jd
+
+statement error
+INSERT INTO ${catalog}.comments (issue_key, body) VALUES ('DEV-1', 'x');
+----
+Not implemented Error: INSERT INTO comments is not supported yet on an attached Jira site
+
+statement error
+UPDATE ${catalog}.issues SET summary = 'x' WHERE key = 'DEV-1';
+----
+Not implemented Error: UPDATE issues is not supported yet on an attached Jira site
+
+statement error
+DELETE FROM ${catalog}.issues WHERE key = 'DEV-1';
+----
+Not implemented Error: DELETE FROM issues is not supported yet on an attached Jira site
+
+statement error
+SELECT * FROM jira_request('${catalog}', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"summary": "x"}}');
+----
+Binder Error: jira_request: PUT /rest/api/3/issue/DEV-1 changes something in Jira, which is not supported yet
+
+statement error
+SELECT * FROM jira_request('${catalog}', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+Binder Error: jira_request: DELETE /rest/api/3/issue/DEV-1 changes something in Jira, which is not supported yet
+
+statement error
+CREATE TABLE ${catalog}.mine (a INTEGER);
+----
+Not implemented Error: CREATE TABLE is not supported on an attached Jira site. To keep a result, create it in a local database, for example: CREATE TABLE memory.main.my_copy AS SELECT ...
+
+statement error
+CREATE SCHEMA ${catalog}.mine;
+----
+Not implemented Error: CREATE SCHEMA is not supported on an attached Jira site; change the data model in Jira
+
+statement error
+DROP TABLE ${catalog}.issues;
+----
+Not implemented Error: DROP is not supported on an attached Jira site; change the data model in Jira
+
+statement error
+ALTER TABLE ${catalog}.issues ADD COLUMN a INTEGER;
+----
+Not implemented Error: ALTER is not supported on an attached Jira site; change the data model in Jira
+
+endloop
+
+# nothing but what reads was sent
+query I
+SELECT count(*) FROM asked() WHERE r->>'method' <> 'GET' AND r->>'path' NOT IN ('/rest/api/3/issue/bulkfetch', '/rest/api/3/search/jql');
+----
+0
+
+statement ok
+DETACH jw;
+
+statement ok
+DETACH jd;
 
 # --- CREATE, ALTER and DROP
 

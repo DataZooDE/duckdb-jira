@@ -175,7 +175,7 @@ The search answer can also carry `warnings`, among them that the result was cut 
   TABLES` in one catalog must not depend on another site that is slow or gone. It shows the columns as they were read last.
 - **A changed list of columns makes a new table entry**; the old one stays until DETACH, because a query may still use it.
 - **`ATTACH OR REPLACE` always replaces.** DuckDB would keep the old catalog if it saw no difference, and with it the old `PROJECTS`.
-- **Every ATTACH is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
+- **Every ATTACH of a real site is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
   a write say so and give no ATTACH to copy: it would only lead to the next error.
 - **A path that is no site is not repeated in the error**: it can hold a login (`https://user:token@host`). DuckDB 1.5 itself
   repeats it if it begins with `https://` and httpfs is not loaded: it fails before the extension is asked, and we cannot change that.
@@ -218,6 +218,25 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`jira_transition`** chooses among several ways to a status. It is never used where one way exists, so that it cannot send an issue somewhere else.
 - POST and PUT can delete, merge and archive too. So `jira_request` sends them without `ALLOW_DELETE` only to paths on a list
   of harmless ones; a list of forbidden words would miss what Jira adds.
+- **A writable ATTACH works only for an address of this computer, with `jira_allow_insecure_loopback`**, until the last package: `main` publishes binaries,
+  and half of the writes would be worse than none. What is not built says "not supported yet", in a real site's ATTACH as before.
+- **A COMMIT ends its transaction on every path.** DuckDB takes a failed COMMIT for rolled back and does not call `RollbackTransaction`; what stayed in the
+  manager would leak. The error is of type IO: an internal or fatal one would invalidate the database, and what Jira refuses is neither.
+- **The log is emptied before the first request**, so no failure can leave the outcomes of the COMMIT before as if they were of this one. A
+  transaction that only read, and ROLLBACK, leave it.
+- **After the first Ctrl-C only another Ctrl-C counts.** The interrupt is taken back (`ClearInterrupt`), or the second could not be told from the first. The time of
+  `max_execution_time` stays over, so it cancels but does not end the looking for lost changes; that ends after 30 s.
+- **A cancelled COMMIT can be reported as DuckDB's own `Interrupted!`**: if a worker thread runs it, DuckDB's main thread can see the interrupt first. It waits for the COMMIT to
+  end all the same, so `jira_last_commit()` holds the truth. We cannot change that text.
+- **After a statement that failed, COMMIT sends nothing.** DuckDB 2.0 takes it for a ROLLBACK and reports success; the log is then still that of the COMMIT before.
+- **A request that looks for a lost change ends with those 30 s** (`Step::until`). A search that hangs would otherwise keep the user for its own time-out.
+- **A request that cannot be built counts as not sent**, not as an exception that ends the COMMIT: nothing of it is out, and the flush knows what to do without an answer.
+- **An INSERT needs `project`, `issue_type` and `summary` by name, and no NULL in them**: Jira would refuse each row, after a request for 50 of them.
+- **The project of a new issue is looked up while staging**, though Jira takes a key: `PROJECTS` is made of ids, and a create whose answer is lost is searched for in its
+  project. So an unknown project is an error of the statement, and nothing is sent. One request, and only if the list is not known yet.
+- **The limit on rows counts what it does not keep**: rows beyond `jira_max_write_rows` are not made into changes, but the error names their number, so that it can
+  be copied into the SET. It counts all statements of the transaction, like the 256 MB.
+- **Two logins in one transaction are an error of the second statement**: a COMMIT sends with one login, and a silent choice would write in the wrong name.
 
 ## Mock
 

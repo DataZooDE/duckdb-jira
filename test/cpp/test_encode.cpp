@@ -270,8 +270,8 @@ TEST_CASE("fields without a kind of their own take JSON, such as a cascading sel
 }
 
 TEST_CASE("columns that cannot be written", "[encode]") {
-	for (auto id : {"created", "updated", "resolutiondate", "creator", "statuscategorychangedate", "lastViewed",
-	                "issuekey", "subtasks", "issuelinks", "attachment", "votes", "watches", "timespent", "progress",
+	for (auto id : {"id", "key", "issuekey", "created", "updated", "resolutiondate", "creator",
+	                "statuscategorychangedate", "lastViewed", "subtasks", "issuelinks", "attachment", "votes", "watches", "timespent", "progress",
 	                "aggregatetimespent", "workratio"}) {
 		INFO(id);
 		CHECK(ColumnMistake(Column(FieldKind::JSON, id), true) == "Jira sets this column itself");

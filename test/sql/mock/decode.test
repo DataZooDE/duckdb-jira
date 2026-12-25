@@ -12,6 +12,9 @@ statement ok
 SET jira_allow_insecure_loopback = true
 
 statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
 CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token')
 
 statement ok

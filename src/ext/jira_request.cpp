@@ -45,11 +45,14 @@ struct RequestState : public GlobalTableFunctionState {
 //! The catalog, if it may send this request; the texts are those of duckdb-layer.md §12.
 Attached CheckAccess(ClientContext &context, const RequestBind &bind) {
 	auto attached = AttachedAs(context, bind.catalog);
-	const auto access = attached.options.access;
-	if (MaySend(access, bind.method, bind.path)) {
+	if (MaySend(Access::READ_ONLY, bind.method, bind.path)) {
 		return attached;
 	}
-	// slice 6: errors 10 to 12 with their ATTACH to copy
+	// Until package 13 of docs/design/writes.md nothing is changed, whatever the catalog allows; then errors 10 to 12
+	// with their ATTACH to copy.
+	if (attached.options.access != Access::READ_ONLY) {
+		RequestError(bind.method + " " + bind.path + " changes something in Jira, which is not supported yet");
+	}
 	if (bind.method == "DELETE" || MaySend(Access::WRITABLE, bind.method, bind.path)) {
 		throw BinderException(WritingNotBuilt(attached.name));
 	}

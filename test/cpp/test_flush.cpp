@@ -384,6 +384,8 @@ TEST_CASE("a create whose answer is lost is never given out again", "[flush][cre
 		CHECK(play.Outcomes() == "unknown,applied matched,skipped");
 		CHECK(play.C(1).error_message == "the connection was closed; 2 issues carry its marker, row 1 of commit " +
 		                                     COMMIT + ": look at them before you run it again");
+		// the scans that follow show them, although nobody can say which one is the row
+		CHECK(play.flush.TouchedIssues() == std::vector<std::string> {"10021", "10023", "10022"});
 	}
 	SECTION("also on two pages") {
 		play.On("after 1000 FIND_CREATED in 10000 2m",
@@ -838,6 +840,13 @@ TEST_CASE("a change that is looked at again is given out a limited number of tim
 		    .End();
 		CHECK(play.Outcomes() == "skipped,skipped");
 		CHECK(play.C(1).error_message == "not sent: Jira answered 429: Rate limit exceeded.");
+	}
+	SECTION("a pause of the site that kept it from being sent is waited for like a 429") {
+		auto paused = NotSent("Jira asked for a pause");
+		paused.retry_after = 7000;
+		play.On("after 1000 READ 1 [project]", here).On("SEND 1 look_again", paused);
+		play.On("after 7000 READ 1 [project]", here).On("SEND 1 look_again", Answer(204));
+		CHECK(play.C(1).status == Status::APPLIED);
 	}
 	SECTION("a pause that is too long") {
 		play.On("after 1000 READ 1 [project]", here).On("SEND 1 look_again", Busy(120001)).End();
@@ -1319,6 +1328,24 @@ TEST_CASE("cancelled", "[flush][cancel]") {
 		play.On("SEND 1", Lost()).On("READ_BACK 1 [summary]", Stopped());
 		play.On("after 2000 READ_BACK 1 [summary]", Stopped()).End();
 		CHECK(play.Outcomes() == "unknown,skipped,skipped");
+	}
+}
+
+TEST_CASE("only the looking for a lost change has an end", "[flush][lost]") {
+	Play play({Insert("a")});
+	const auto login = play.flush.Next(play.now);
+	CHECK(login.until == -1);
+	play.flush.Done(login, Answer(200, "{}"), play.now);
+	const auto sent = play.flush.Next(play.now);
+	CHECK(sent.until == -1);
+	play.flush.Done(sent, Lost(), play.now);
+	for (int i = 0; i < 3; i++) {
+		const auto look = play.flush.Next(play.now);
+		REQUIRE(look.kind == Kind::FIND_CREATED);
+		CHECK(look.until == 5000 + 30000);
+		CHECK(play.now + look.wait <= look.until);
+		play.now += look.wait + 100;
+		play.flush.Done(look, Lost(), play.now);
 	}
 }
 

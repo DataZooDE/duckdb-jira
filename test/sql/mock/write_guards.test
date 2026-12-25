@@ -1,0 +1,170 @@
+# name: test/sql/mock/write_guards.test
+# description: what writes refuse before anything is sent: missing and read-only columns, DEFAULT VALUES, RETURNING, MERGE, projects, limits
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['SUP']);
+
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT * FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE r->>'path' LIKE '%/issue/bulk' OR r->>'method' IN ('PUT', 'DELETE');
+
+# --- the columns that every new issue needs
+
+statement error
+INSERT INTO jw.issues (project, issue_type) VALUES ({'key': 'DEV'}, {'name': 'Task'});
+----
+Binder Error: INSERT INTO issues needs project, issue_type and summary; summary is missing
+
+statement error
+INSERT INTO jw.issues (summary) VALUES ('x');
+----
+Binder Error: INSERT INTO issues needs project, issue_type and summary; project and issue_type are missing
+
+statement error
+INSERT INTO jw.issues DEFAULT VALUES;
+----
+Binder Error: INSERT INTO issues needs project, issue_type and summary; project, issue_type and summary are missing
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'a'), (NULL, {'name': 'Task'}, 'b');
+----
+Invalid Input Error: INSERT INTO issues needs project, issue_type and summary; project is NULL in row 2
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, NULL, 'a');
+----
+Invalid Input Error: INSERT INTO issues needs project, issue_type and summary; issue_type is NULL in row 1
+
+# --- columns that an INSERT cannot set
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, status) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', {'name': 'Done'});
+----
+Binder Error: INSERT issues.status: a new issue starts in the first status of its workflow. Leave status out and UPDATE it after COMMIT
+
+statement error
+INSERT INTO jw.issues (key, project, issue_type, summary) VALUES ('DEV-1', {'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Binder Error: INSERT issues.key: Jira sets this column itself
+
+statement error
+INSERT INTO jw.issues (id, project, issue_type, summary) VALUES ('1', {'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Binder Error: INSERT issues.id: Jira sets this column itself
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, created) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', now());
+----
+Binder Error: INSERT issues.created: Jira sets this column itself
+
+# every column of a SELECT * as well
+statement error
+INSERT INTO jw.issues SELECT * FROM jw.issues LIMIT 1;
+----
+Binder Error: INSERT issues.id: Jira sets this column itself
+
+# --- a project that is not there, not among PROJECTS, or named wrongly
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'NOSUCH'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: project 'NOSUCH' does not exist, or secret 'j' may not see it
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'id': '10001', 'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: the project with the key 'DEV' has the id 10000, not 10001
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'id': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: 'DEV' is not the id of a project
+
+statement error
+INSERT INTO sup.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: this catalog is attached with PROJECTS ['SUP'], and DEV is not among them
+
+statement error
+INSERT INTO sup.issues (project, issue_type, summary) VALUES ({'id': '10000'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: this catalog is attached with PROJECTS ['SUP'], and project 10000 is not among them
+
+# --- RETURNING, MERGE, ON CONFLICT
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x') RETURNING key;
+----
+Binder Error: RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
+
+statement error
+MERGE INTO jw.issues t USING (SELECT 'DEV-1' AS key) s ON t.key = s.key WHEN MATCHED THEN UPDATE SET summary = 'merged';
+----
+Binder Error: MERGE and ON CONFLICT are not supported on Jira. UPDATE the issues that exist (UPDATE ... FROM), then INSERT the others (WHERE NOT EXISTS ...)
+
+# DuckDB finds that there is no key to conflict with before it asks us
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x') ON CONFLICT DO NOTHING;
+----
+<REGEX>:.*(MERGE and ON CONFLICT are not supported on Jira\. UPDATE the issues that exist \(UPDATE \.\.\. FROM\), then INSERT the others \(WHERE NOT EXISTS \.\.\.\)|There are no UNIQUE/PRIMARY KEY constraints).*
+
+# --- the most changes of a transaction, over all its statements
+
+statement ok
+SET jira_max_write_rows = 3;
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'DEV'}, {'name': 'Task'}, 'x' || i FROM range(5) t(i);
+----
+Invalid Input Error: This transaction would send 5 changes to Jira; jira_max_write_rows allows 3. Narrow the statement, or SET jira_max_write_rows = 5
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'DEV'}, {'name': 'Task'}, 'x' || i FROM range(3) t(i);
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'y');
+----
+Invalid Input Error: This transaction would send 4 changes to Jira; jira_max_write_rows allows 3. Narrow the statement, or SET jira_max_write_rows = 4
+
+statement ok
+ROLLBACK;
+
+# --- a read-only catalog
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement error
+INSERT INTO j.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+
+# --- nothing of all this reached Jira
+
+query I
+SELECT count(*) FROM writes();
+----
+0
