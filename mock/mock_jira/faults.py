@@ -8,6 +8,9 @@ arrive), set (members of the JSON answer to replace; null removes one), delay_ms
 
 status and html answer instead of the request; with "after": true it is carried out first, and they replace its answer.
 
+headers without status: they replace those of the answer, which stays as it is (X-AACCOUNTID of another user, or "" for
+nobody).
+
 no_date: the answer has no Date header.
 
 Of a create of many: elements (positions that are reported as failed, with element_status, 500 if not given, and message; with
@@ -69,6 +72,8 @@ class Fault:
             return instead
         if "cut" in self.spec:
             response.set_data(response.get_data()[:self.spec["cut"]])
+        if "status" not in self.spec and "html" not in self.spec:
+            response.headers.update(self.spec.get("headers", {}))
         if "set" in self.spec and response.is_json:
             body = response.get_json() | self.spec["set"]
             response.set_data(json.dumps({k: v for k, v in body.items() if v is not None}))
