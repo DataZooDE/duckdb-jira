@@ -59,8 +59,8 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 SELECT count(*) FROM j.issues WHERE status.category <> 'done';
 ```
 
-- `getenv` is a function of the DuckDB CLI. In Python, read `os.environ['JIRA_TOKEN']` and put it into the statement,
-  doubling any single quote.
+- `getenv` is a function of the DuckDB CLI. In Python, pass the token as a parameter, never in the text:
+  `con.execute("CREATE SECRET acme (TYPE jira, SITE 'acme', EMAIL 'you@example.com', API_TOKEN ?)", [os.environ["JIRA_TOKEN"]])`.
 - `SITE` takes a name (`acme`), a host or an `https://` address, without a path.
 - `CREATE SECRET` does not contact the site. `jira_ping` and `ATTACH` ask Jira who you are, so a wrong token fails there.
 - `ATTACH 'acme.atlassian.net'` finds the secret for that site. With several, name one:

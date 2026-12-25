@@ -81,7 +81,9 @@ login: a mirror cannot always tell), the run is refused, and nothing changes, wh
 - a project is no longer visible, or no longer in `PROJECTS`: `accept_missing_projects := ['SUP']`;
 - the mirror would end empty and issues are gone: `accept_empty := true`.
 
-Check what the user of the secret may see before giving any of these, and take them out of a scheduled script afterwards.
+Never pass one of these, or `full := true` for a mirror that exists, on your own: a lost permission looks like a deletion, and
+then the rows are gone from the copy. Tell the user how many issues of which projects would go (the message says so), let them check what
+the login may see in Jira, and wait for a yes. Take the consent out of a scheduled script afterwards.
 
 ## Notes
 

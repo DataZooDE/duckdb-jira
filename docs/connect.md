@@ -24,8 +24,12 @@ The login is the e-mail address of your Atlassian account and an API token. To m
 3. Name it, choose an expiry date and copy it. Atlassian shows it only once.
 
 Do not type the token into the CLI: the CLI saves its history. Set the environment variable `JIRA_TOKEN` before you start
-DuckDB and read it with `getenv`, a function of the CLI. In Python, read `os.environ['JIRA_TOKEN']` and put it into the
-statement, doubling any single quote.
+DuckDB and read it with `getenv`, a function of the CLI. In Python, pass it as a parameter, so that it
+is not in the text of the statement:
+
+```python
+con.execute("CREATE SECRET acme (TYPE jira, SITE 'acme', EMAIL 'you@example.com', API_TOKEN ?)", [os.environ["JIRA_TOKEN"]])
+```
 
 ## The secret
 
