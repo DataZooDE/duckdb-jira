@@ -10,10 +10,15 @@
 #include "jira_encode.hpp"
 #include "jira_flush.hpp"
 #include "jira_metadata.hpp"
+#include "jira_names.hpp"
 
 namespace duckdb {
 
+class LogicalDelete;
+class LogicalGet;
 class LogicalInsert;
+class LogicalProjection;
+class LogicalUpdate;
 class PhysicalOperator;
 class PhysicalPlanGenerator;
 
@@ -32,6 +37,7 @@ public:
 	std::vector<StagedChange> staged;
 	idx_t statements = 0;
 	idx_t staged_bytes = 0;
+	idx_t deletes = 0; //!< of `staged`
 };
 
 //! What a statement writes to, as it was when it was planned.
@@ -47,11 +53,20 @@ public:
 	Staging(Catalog &catalog, const WriteTarget &target);
 
 	//! The login as the secret holds it now. Throws if the transaction has staged with another one.
-	Site &Login(ClientContext &context);
-	//! False: jira_max_write_rows is reached. The row is only counted, for the error of Finish, so it need not be made.
-	bool TakesMore(ClientContext &context);
+	const shared_ptr<Site> &Login(ClientContext &context);
+	//! False: jira_max_write_rows or jira_max_delete_rows is reached. The row is only counted, for the error of
+	//! CheckLimits, so it need not be made. All rows of a statement have the same `op`.
+	bool TakesMore(ClientContext &context, ChangeOp op = ChangeOp::INSERT);
+	//! A value as it is sent. Looks up the names of users. Throws "<statement> issues.<column>: ..." for a mistake.
+	SentField Encode(ClientContext &context, const char *statement, const FieldColumn &column, WrittenValue value);
 	//! Sets neither seq nor statement: Finish does. Throws if the transaction holds too much.
 	void Add(ClientContext &context, StagedChange change);
+	//! What was added, in the order in which it will be sent: for what is only known after the last row.
+	std::vector<StagedChange> &Added() {
+		return changes;
+	}
+	//! Throws if the transaction would send more than the settings allow. Finish does it too.
+	void CheckLimits(ClientContext &context) const;
 	//! After the last row, also if there was none. Throws if a limit is exceeded; then nothing is staged.
 	void Finish(ClientContext &context);
 
@@ -62,7 +77,9 @@ private:
 	const WriteTarget &target;
 	shared_ptr<Site> site;
 	std::vector<StagedChange> changes;
+	UserNames users;
 	idx_t refused = 0; //!< rows beyond the limit
+	idx_t deletes = 0; //!< also those that were refused
 	idx_t bytes = 0;
 };
 
@@ -72,6 +89,14 @@ WrittenValue ToWritten(const FieldColumn &column, const Value &value);
 //! Throws for everything that is wrong before a row is read.
 PhysicalOperator &PlanIssueInsert(PhysicalPlanGenerator &planner, LogicalInsert &op,
                                   optional_ptr<PhysicalOperator> source, WriteTarget target);
+PhysicalOperator &PlanIssueUpdate(PhysicalPlanGenerator &planner, LogicalUpdate &op, PhysicalOperator &source,
+                                  WriteTarget target);
+PhysicalOperator &PlanIssueDelete(PhysicalPlanGenerator &planner, LogicalDelete &op, PhysicalOperator &source,
+                                  WriteTarget target);
+//! While DuckDB binds an UPDATE: its scan brings the rich text that is overwritten too, as the statement saw it.
+void BindOldTexts(LogicalGet &get, LogicalProjection &projection, LogicalUpdate &update, const Metadata &metadata);
+//! The same for a DELETE that is bound: `updated`, as the statement saw it.
+void BindOldUpdated(LogicalDelete &remove, const Metadata &metadata);
 //! MERGE, and what DuckDB makes one of (ON CONFLICT on 2.0).
 [[noreturn]] void RefuseMerge();
 

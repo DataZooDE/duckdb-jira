@@ -252,7 +252,7 @@ private:
 
 // ------------------------------------------------------------------ reading a block of issues
 
-struct ChildBind : public TableFunctionData {
+struct ChildBind : public FixedTableBind {
 	const ChildTable *table = nullptr;
 	IssueScanBind issues; //!< which ones are read
 };

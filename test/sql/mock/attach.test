@@ -351,14 +351,9 @@ INSERT INTO ${catalog}.comments (issue_key, body) VALUES ('DEV-1', 'x');
 Not implemented Error: INSERT INTO comments is not supported yet on an attached Jira site
 
 statement error
-UPDATE ${catalog}.issues SET summary = 'x' WHERE key = 'DEV-1';
+UPDATE ${catalog}.issues SET status = {'name': 'Done'} WHERE key = 'DEV-1';
 ----
-Not implemented Error: UPDATE issues is not supported yet on an attached Jira site
-
-statement error
-DELETE FROM ${catalog}.issues WHERE key = 'DEV-1';
-----
-Not implemented Error: DELETE FROM issues is not supported yet on an attached Jira site
+Not implemented Error: UPDATE issues.status: changing the status is not supported yet on an attached Jira site
 
 statement error
 SELECT * FROM jira_request('${catalog}', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"summary": "x"}}');

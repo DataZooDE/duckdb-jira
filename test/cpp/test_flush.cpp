@@ -807,6 +807,77 @@ TEST_CASE("an issue that cannot be read is not changed", "[flush][read]") {
 	}
 }
 
+namespace {
+
+StagedChange SeenDelete(const std::string &number, const std::string &updated) {
+	auto c = Delete(number);
+	c.seen.updated = updated;
+	return c;
+}
+
+} // namespace
+
+TEST_CASE("an issue that was changed since the DELETE read it is not deleted", "[flush][read]") {
+	Play play({SeenDelete("7", "u1"), Update("7"), SeenDelete("8", "u1"), SeenDelete("9", "u1")});
+	play.Login(); // all of them before the first change, as deleting one can touch another
+	const std::string all = "READ 1,3,4 [project,updated]";
+	SECTION("the others go on") {
+		play.On(all, Answer(200, Issues({Issue("7"), Issue("8", "", "u2")})))
+		    .On("READ 1 [project]", Answer(200, Issues({Issue("7", "", "u5")}))) // our own doing by now
+		    .On("SEND 1 look_again", Answer(204))
+		    .On("READ 4 [project]", Answer(200, Issues({})))
+		    .End();
+		CHECK(play.Outcomes() == "applied,rejected,rejected,rejected");
+		CHECK(play.C(3).error_message == "not sent: since this statement read SUP-8, it was changed");
+		CHECK((play.C(3).held_back && play.C(3).http_status == 0 && play.C(3).mailed == Mailed::NO));
+		CHECK(play.C(4).error_message == "not sent: SUP-9 is gone, or this login may no longer see it");
+	}
+	SECTION("no usable answer: nothing is sent") {
+		play.On(all, Lost()).End();
+		CHECK(play.Outcomes() == "skipped,skipped,skipped,skipped");
+		CHECK(play.C(2).error_message ==
+		      "not sent: Jira could not read the issues to delete: the connection was closed");
+	}
+	SECTION("Jira could not deliver one") {
+		play.On(all, Answer(200, R"({"issues":[)" + Issue("7") + "," + Issue("9") +
+		                             R"(],"issueErrors":[{"id":"1008","errorMessage":"Timed out."}]})"))
+		    .End();
+		CHECK(play.Outcomes() == "skipped,skipped,skipped,skipped");
+	}
+	SECTION("an answer for somebody else counts for nothing") {
+		play.On(all, Answer(200, Issues({}), LoginVerdict::NOT_KNOWN)).On("LOGIN", Lost()).End();
+		CHECK(play.Outcomes() == "skipped,skipped,skipped,skipped");
+	}
+	SECTION("the login died") {
+		play.On(all, Answer(200, Issues({}), LoginVerdict::DEAD)).End();
+		CHECK(play.C(1).error_message == "not sent: Jira no longer accepts the login of secret 'j'");
+	}
+	SECTION("cancelled") {
+		play.On(all, Stopped()).End();
+		CHECK(play.flush.ErrorText(false) == "COMMIT was cancelled. Of 4 changes, 4 were skipped (not sent)" + SEE);
+	}
+}
+
+TEST_CASE("the issues to delete are compared 100 at a time", "[flush][read]") {
+	std::vector<StagedChange> changes;
+	for (int i = 0; i < 101; i++) {
+		changes.push_back(SeenDelete(std::to_string(100 + i), "u1"));
+	}
+	Play play(changes);
+	play.Login();
+	for (size_t from : {0, 100}) {
+		const auto step = play.flush.Next(0);
+		REQUIRE((step.kind == Kind::READ && step.changes.front() == from && step.fields.size() == 2));
+		CHECK(step.changes.size() == (from ? 1 : 100));
+		std::vector<std::string> issues;
+		for (auto i : step.changes) {
+			issues.push_back(Issue(std::to_string(100 + i), "", i == 100 ? "u2" : "u1"));
+		}
+		play.flush.Done(step, Answer(200, Issues(issues)), 0);
+	}
+	play.On("READ 1 [project]", Stopped()).End();
+}
+
 TEST_CASE("an issue that left PROJECTS is not changed", "[flush][read]") {
 	SECTION("an edit") {
 		Play play({Update("7")});

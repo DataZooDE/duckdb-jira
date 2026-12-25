@@ -21,7 +21,9 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -67,19 +69,34 @@ bool CustomFieldNumber(const string &field_id, column_t &number) {
 	return true;
 }
 
+optional_ptr<TableCatalogEntry> EntryOf(const IssueScanBind &bind) {
+	return bind.table;
+}
+optional_ptr<TableCatalogEntry> EntryOf(const FixedTableBind &bind) {
+	return bind.entry;
+}
+
+template <class BIND>
 optional_ptr<TableCatalogEntry> ScannedTable(optional_ptr<const FunctionData> bind_data) {
-	return bind_data ? bind_data->Cast<IssueScanBind>().table : nullptr;
+	return bind_data ? EntryOf(bind_data->Cast<BIND>()) : nullptr;
 }
 
 //! The callback takes its input by value on 1.5 and by reference on 2.0.
-template <class FN>
+template <class BIND, class FN>
 struct BindInfoThunk;
-template <class ARG>
-struct BindInfoThunk<BindInfo (*)(ARG)> {
+template <class BIND, class ARG>
+struct BindInfoThunk<BIND, BindInfo (*)(ARG)> {
 	static BindInfo Call(ARG input) {
-		return duckdb_compat::MakeTableBindInfo(*duckdb_compat::GetBindData(input)->template Cast<IssueScanBind>().table);
+		return duckdb_compat::MakeTableBindInfo(*EntryOf(duckdb_compat::GetBindData(input)->template Cast<BIND>()));
 	}
 };
+
+//! Without it DuckDB does not know the table behind a scan, and has its own words for every UPDATE and DELETE.
+template <class BIND>
+void NameTable(TableFunction &function) {
+	function.get_bind_info = BindInfoThunk<BIND, table_function_get_bind_info_t>::Call;
+	duckdb_compat::SetTableEntryGetter(function, ScannedTable<BIND>);
+}
 
 //! No index, no constraint, no statistics: what every table of a site has in common.
 class SiteTable : public TableCatalogEntry {
@@ -96,9 +113,6 @@ public:
 	}
 	TableStorageInfo GetStorageInfo(ClientContext &) override {
 		return TableStorageInfo();
-	}
-	//! An UPDATE changes only its SET columns: DuckDB's default could turn it into a delete and an insert.
-	void BindUpdateConstraints(Binder &, LogicalGet &, LogicalProjection &, LogicalUpdate &, ClientContext &) override {
 	}
 
 private:
@@ -125,8 +139,7 @@ public:
 		scan->table = this;
 		bind_data = std::move(scan);
 		auto function = IssueScan();
-		function.get_bind_info = BindInfoThunk<table_function_get_bind_info_t>::Call;
-		duckdb_compat::SetTableEntryGetter(function, ScannedTable);
+		NameTable<IssueScanBind>(function);
 		return function;
 	}
 
@@ -149,6 +162,12 @@ public:
 	}
 	vector<column_t> GetRowIdColumns() const override {
 		return {COLUMN_IDENTIFIER_ROW_ID};
+	}
+
+	//! An UPDATE changes only its SET columns: DuckDB's default could turn it into a delete and an insert.
+	void BindUpdateConstraints(Binder &, LogicalGet &get, LogicalProjection &projection, LogicalUpdate &update,
+	                           ClientContext &) override {
+		BindOldTexts(get, projection, update, *metadata);
 	}
 
 	WriteTarget Target() const {
@@ -182,7 +201,23 @@ public:
 	}
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override {
 		bind_data = spec.bind(context, Present(context, attached));
-		return spec.function();
+		bind_data->Cast<FixedTableBind>().entry = this;
+		auto function = spec.function();
+		NameTable<FixedTableBind>(function);
+		return function;
+	}
+	//! No rowid: its rows cannot be changed.
+	virtual_column_map_t GetVirtualColumns() const override {
+		virtual_column_map_t columns;
+		columns.insert(make_pair(COLUMN_IDENTIFIER_EMPTY,
+		                         TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
+		return columns;
+	}
+	vector<column_t> GetRowIdColumns() const override {
+		return {};
+	}
+	//! DuckDB asks for a rowid right after this.
+	void BindUpdateConstraints(Binder &, LogicalGet &, LogicalProjection &, LogicalUpdate &, ClientContext &) override {
 	}
 
 private:
@@ -396,20 +431,17 @@ public:
 	// DuckDB plans before it looks whether the database is read-only.
 	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &planner, LogicalInsert &op,
 	                             optional_ptr<PhysicalOperator> source) override {
-		CheckWritable();
-		const auto issues = dynamic_cast<IssuesTable *>(&op.table);
-		if (!issues) {
-			NotYet("INSERT INTO", op.table);
-		}
-		return PlanIssueInsert(planner, op, source, issues->Target());
+		return PlanIssueInsert(planner, op, source, CheckInsert(op).Target());
 	}
-	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &op,
-	                             PhysicalOperator &) override {
-		NotYet("UPDATE", op.table);
+	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &planner, LogicalUpdate &op,
+	                             PhysicalOperator &source) override {
+		CheckUpdate(op);
+		return PlanIssueUpdate(planner, op, source, op.table.Cast<IssuesTable>().Target());
 	}
-	PhysicalOperator &PlanDelete(ClientContext &, PhysicalPlanGenerator &, LogicalDelete &op,
-	                             PhysicalOperator &) override {
-		NotYet("DELETE FROM", op.table);
+	PhysicalOperator &PlanDelete(ClientContext &, PhysicalPlanGenerator &planner, LogicalDelete &op,
+	                             PhysicalOperator &source) override {
+		CheckDelete(op); // but for the WHERE, which can be planned away by now
+		return PlanIssueDelete(planner, op, source, op.table.Cast<IssuesTable>().Target());
 	}
 	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &,
 	                                PhysicalOperator &) override {
@@ -417,16 +449,83 @@ public:
 		RefuseMerge();
 	}
 
+	//! What can be refused before DuckDB plans the statement: later it folds a WHERE true away, and fails on its own at
+	//! some RETURNING.
+	void CheckWrite(LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_INSERT:
+			CheckInsert(op.Cast<LogicalInsert>());
+			break;
+		case LogicalOperatorType::LOGICAL_UPDATE:
+			CheckUpdate(op.Cast<LogicalUpdate>());
+			break;
+		case LogicalOperatorType::LOGICAL_DELETE:
+			CheckDelete(op.Cast<LogicalDelete>());
+			// the binder puts the WHERE right above the target and what is joined with it; a filter further down
+			// belongs to a USING, and restricts nothing of the target
+			if (op.children[0]->type != LogicalOperatorType::LOGICAL_FILTER) {
+				throw BinderException("DELETE without WHERE would delete every issue you can see, and Jira cannot "
+				                      "restore them; write WHERE true if you mean that");
+			}
+			BindOldUpdated(op.Cast<LogicalDelete>(),
+			               *op.Cast<LogicalDelete>().table.Cast<IssuesTable>().Target().metadata);
+			break;
+		default:
+			CheckWritable();
+			RefuseMerge();
+		}
+	}
+
 private:
+	IssuesTable &CheckInsert(LogicalInsert &op) {
+		CheckWritable();
+		const auto issues = dynamic_cast<IssuesTable *>(&op.table);
+		if (!issues) {
+			throw NotImplementedException("INSERT INTO " + duckdb_compat::Str(op.table.name) +
+			                              " is not supported yet on an attached Jira site");
+		}
+		if (op.return_chunk) {
+			throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them "
+			                      "with SELECT key FROM jira_last_commit()");
+		}
+		return *issues;
+	}
+	void CheckUpdate(LogicalUpdate &op) {
+		CheckWritable();
+		OnlyIssues("UPDATE", op.table);
+		RefuseReturning(op.return_chunk);
+	}
+	void CheckDelete(LogicalDelete &op) {
+		CheckWritable();
+		OnlyIssues("DELETE", op.table);
+		RefuseReturning(op.return_chunk);
+		if (attached.options.access != Access::ALLOW_DELETE) {
+			const auto present = Options();
+			throw BinderException("'" + present.name +
+			                      "' does not allow deletes. To delete issues, attach the site once more: " +
+			                      SuggestAttach(present, present.name + "_delete", Access::ALLOW_DELETE));
+		}
+	}
+	static void RefuseReturning(bool returning) {
+		if (returning) {
+			throw BinderException("RETURNING is not supported on Jira. After COMMIT see jira_last_commit()");
+		}
+	}
+	static void OnlyIssues(const string &statement, TableCatalogEntry &table) {
+		const auto name = duckdb_compat::Str(table.name);
+		if (name == "comments" || name == "worklogs") {
+			throw BinderException("Jira " + name + " can only be inserted here. Change one with jira_request; "
+			                      "deleting one needs a catalog with ALLOW_DELETE");
+		}
+		if (name != "issues") {
+			throw BinderException(statement + " " + name + " is not supported on an attached Jira site; change " +
+			                      name + " in Jira");
+		}
+	}
 	void CheckWritable() {
 		if (attached.options.access == Access::READ_ONLY) {
 			throw BinderException(WritingNotBuilt(Options().name)); // package 15: error 10 of duckdb-layer.md §12
 		}
-	}
-	[[noreturn]] void NotYet(const string &statement, TableCatalogEntry &table) {
-		CheckWritable();
-		throw NotImplementedException(statement + " " + duckdb_compat::Str(table.name) +
-		                              " is not supported yet on an attached Jira site");
 	}
 
 	const Attached attached;
@@ -441,6 +540,33 @@ JiraCatalog &GetJiraCatalog(ClientContext &context, const string &name) {
 		throw InvalidInputException("'" + name + "' is not a Jira catalog (ATTACH ... (TYPE jira))");
 	}
 	return static_cast<JiraCatalog &>(catalog);
+}
+
+//! Of the target of a statement that writes; null for all others.
+optional_ptr<TableCatalogEntry> Written(LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		return &op.Cast<LogicalUpdate>().table;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		return &op.Cast<LogicalDelete>().table;
+	case LogicalOperatorType::LOGICAL_INSERT:
+		return &op.Cast<LogicalInsert>().table;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		return &op.Cast<LogicalMergeInto>().table;
+	default:
+		return nullptr;
+	}
+}
+
+//! Runs after a statement is bound, with or without the optimizer.
+void CheckWrites(LogicalOperator &op) {
+	auto table = Written(op);
+	if (table && table->ParentCatalog().GetCatalogType() == "jira") {
+		static_cast<JiraCatalog &>(table->ParentCatalog()).CheckWrite(op);
+	}
+	for (auto &child : op.children) {
+		CheckWrites(*child);
+	}
 }
 
 // ------------------------------------------------------------------ ATTACH
@@ -697,6 +823,13 @@ idx_t RefreshCatalog(ClientContext &context, const string &name) {
 void RegisterCatalog(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	StorageExtension::Register(config, "jira", make_shared_ptr<JiraStorage>());
+	PlannerExtension checks;
+	checks.post_bind_function = [](PlannerExtensionInput &, BoundStatement &statement) {
+		if (statement.plan) {
+			CheckWrites(*statement.plan);
+		}
+	};
+	PlannerExtension::Register(config, std::move(checks));
 }
 
 } // namespace jira

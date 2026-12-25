@@ -27,7 +27,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"archive_issue": "SUP-2"}   {"archive_project": "SUP"}    (read by id, found by no search; /project/search lists an
     archived project only with status=archived)
 {"hide_field": "customfield_10038"}   {"show_field": "customfield_10038"}   (out of /field, issues and JQL; values stay)
-{"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
+{"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120} or {"add_users": ["Sam Doe"]}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
 """
@@ -202,10 +202,11 @@ def add_projects(store, wanted: int | list[str | dict[str, str]]) -> None:
         store.insert("project", key=named["key"], name=named["name"], lead=ADMIN.account_id, archived=False)
 
 
-def add_users(store, count: int) -> None:
-    for n in range(1, count + 1):
-        store.insert("person", account_id=f"712020:b{n:07}", display_name=f"User {n:03}", email=None, active=True,
-                     time_zone="UTC", account_type="atlassian")
+def add_users(store, wanted: int | list[str]) -> None:
+    names = [f"User {n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted
+    for n, name in enumerate(names, 1):
+        store.insert("person", account_id=f"712020:b{n:07}", display_name=name, email=None, active=True, time_zone="UTC",
+                     account_type="atlassian")
 
 
 def change_child(store, what: str, issue_id: int, wanted: dict[str, Any], remove: bool) -> None:

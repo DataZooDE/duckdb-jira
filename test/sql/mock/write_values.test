@@ -1,0 +1,163 @@
+# name: test/sql/mock/write_values.test
+# description: an UPDATE with values of every kind, NULL, names of users, formatted text and documents
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+ATTACH '' AS docs (TYPE jira, SECRET j, READ_ONLY false, RICH_TEXT 'adf');
+
+statement ok
+CREATE MACRO asked(p) AS (SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE r->>'path' = p);
+
+# --- a value of every kind reads back as it was written
+
+statement ok
+UPDATE jw.issues SET summary = 'Every "kind"', description = 'First' || chr(10) || chr(10) || 'Second', priority = {'name': 'Highest'}, assignee = {'id': '712020:a0000005'},
+  reporter = {'name': 'Tomasz Wrona'}, parent = {'key': 'DEV-1'}, components = {'name': ['API', 'Firmware']}, labels = ['it''s', 'q"uote', 'back\slash'], due_date = DATE '2027-03-31',
+  story_points = 2.5, promised_at = TIMESTAMPTZ '2027-01-02 03:04:05.678+02', severity_10035 = {'name': 'S2'}, regions = {'name': ['EMEA']}, sprint = {'id': ['2']}, issue_type = {'name': 'Task'}
+WHERE key = 'DEV-6';
+
+query III
+SELECT status, verification, error_detail FROM jira_last_commit();
+----
+applied	matched	NULL
+
+query IIIIIIIIIIIIIII
+SELECT summary, description = 'First' || chr(10) || chr(10) || 'Second', priority.name, assignee.name, reporter.name, parent.key, list_sort(components.name), labels = ['it''s', 'q"uote', 'back\slash'],
+       due_date, story_points, promised_at = TIMESTAMPTZ '2027-01-02 01:04:05.678+00', severity_10035.name, regions.name, sprint.id, issue_type.name
+FROM jw.issues WHERE key = 'DEV-6';
+----
+Every "kind"	true	Highest	Priya Raman	Tomasz Wrona	DEV-1	[API, Firmware]	true	2027-03-31	2.5	true	S2	[EMEA]	[2]	Task
+
+# --- NULL clears each of them
+
+statement ok
+UPDATE jw.issues SET description = NULL, assignee = NULL, components = NULL, labels = NULL, due_date = NULL, story_points = NULL, promised_at = NULL, severity_10035 = NULL, regions = NULL
+WHERE key = 'DEV-6';
+
+query II
+SELECT status, verification FROM jira_last_commit();
+----
+applied	matched
+
+query IIIIIIIII
+SELECT description, assignee, len(components.id), len(labels), due_date, story_points, promised_at, severity_10035, len(regions.id) FROM jw.issues WHERE key = 'DEV-6';
+----
+NULL	NULL	0	0	NULL	NULL	NULL	NULL	0
+
+# --- an id and a name that disagree: Jira goes by the id, and the log says so
+
+statement ok
+UPDATE jw.issues SET priority = {'id': '2', 'name': 'Low'} WHERE key = 'DEV-6';
+
+query IIII
+SELECT status, verification, error_detail LIKE '[{"field":"Priority","sent":{"id":"2"},"names":["Low"],"stored":{%"name":"High"}}]', (SELECT priority.name FROM jw.issues WHERE key = 'DEV-6') FROM jira_last_commit();
+----
+applied	different	true	High
+
+# --- names of users: the list is read once for a statement, and only if a name was written
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+UPDATE jw.issues SET assignee = {'id': '712020:a0000003'} WHERE key IN ('DEV-6', 'DEV-7');
+
+query I
+SELECT asked('/rest/api/3/users/search');
+----
+0
+
+statement ok
+UPDATE jw.issues SET assignee = {'name': CASE key WHEN 'DEV-6' THEN 'Priya Raman' ELSE 'Zoë 🚀 Ngata' END} WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8');
+
+query II
+SELECT key, assignee.id FROM jw.issues WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8') ORDER BY key;
+----
+DEV-6	712020:a0000005
+DEV-7	712020:a0000004
+DEV-8	712020:a0000004
+
+# one page of users, and an empty one that ends the list
+query I
+SELECT asked('/rest/api/3/users/search');
+----
+2
+
+# a user who has left keeps his issues: the value of another issue has the id
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"browse_users": false}');
+
+statement ok
+UPDATE jw.issues SET assignee = (SELECT assignee FROM jw.issues WHERE key = 'DEV-7') WHERE key = 'DEV-6';
+
+query I
+SELECT assignee.name FROM jw.issues WHERE key = 'DEV-6';
+----
+Zoë 🚀 Ngata
+
+# --- formatted text: only on purpose
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-7", "fields": {"description": {"type": "doc", "version": 1, "content": [{"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "one"}]}]}]}]}}}');
+
+# other columns do not touch it
+statement ok
+UPDATE jw.issues SET due_date = DATE '2027-06-01' WHERE key = 'DEV-7';
+
+query I
+SELECT description->>'$.content[0].type' FROM docs.issues WHERE key = 'DEV-7';
+----
+bulletList
+
+# a document takes its place without a word
+statement ok
+UPDATE docs.issues SET description = json_set(description, '$.content[0].content[0].content[0].content[0].text', '"two"') WHERE key = 'DEV-7';
+
+query II
+SELECT (SELECT verification FROM jira_last_commit()), description FROM jw.issues WHERE key = 'DEV-7';
+----
+matched	- two
+
+statement ok
+SET jira_overwrite_formatting = true;
+
+statement ok
+UPDATE jw.issues SET description = 'plain' WHERE key = 'DEV-7';
+
+query II
+SELECT description, (SELECT description->>'$.content[0].type' FROM docs.issues WHERE key = 'DEV-7') FROM jw.issues WHERE key = 'DEV-7';
+----
+plain	paragraph
+
+statement ok
+RESET jira_overwrite_formatting;
+
+# NULL says that the text shall go
+statement ok
+UPDATE docs.issues SET description = '{"type": "doc", "version": 1, "content": [{"type": "rule"}]}' WHERE key = 'DEV-7';
+
+statement ok
+UPDATE jw.issues SET description = NULL WHERE key = 'DEV-7';
+
+query I
+SELECT description FROM docs.issues WHERE key = 'DEV-7';
+----
+NULL

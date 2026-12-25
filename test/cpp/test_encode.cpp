@@ -116,6 +116,10 @@ const std::string NOTHING = "the struct has neither id nor name (a subquery that
                             "lookup, or set col = NULL to clear the field";
 const std::string NO_KEY = "the struct has neither id nor key (a subquery that finds nothing gives NULL). Check the "
                            "lookup, or set col = NULL to clear the field";
+//! Every issue has a project, a type and a status: they cannot be cleared.
+std::string Lookup(const std::string &advice) {
+	return advice.substr(0, advice.find(", or set"));
+}
 const std::string HOLE = "the list holds a NULL. Take it out: list_filter(<list>, x -> x IS NOT NULL)";
 const std::string SPRINT = "write the id of one sprint, {'id': ['12']}; the ids are in the table sprints";
 const std::string WHO = "write {'id': '<account id>'}; the ids are in the table users";
@@ -124,16 +128,18 @@ const std::string UTF8 = "the text is not valid UTF-8";
 } // namespace
 
 TEST_CASE("a struct without id and name is a mistake, not null", "[encode]") {
-	for (auto kind : {FieldKind::USER, FieldKind::NAMED, FieldKind::OPTION, FieldKind::ISSUE_TYPE, FieldKind::STATUS}) {
+	for (auto kind : {FieldKind::USER, FieldKind::NAMED, FieldKind::OPTION}) {
 		CHECK(Mistake(kind, Struct(nullptr, nullptr)) == NOTHING);
 		CHECK(Mistake(kind, Struct("", nullptr)) == NOTHING);
 		CHECK(Mistake(kind, Struct(nullptr, "")) == NOTHING);
 		CHECK(Mistake(kind, Struct("1", "")) == NOTHING);
 	}
-	for (auto kind : {FieldKind::PROJECT, FieldKind::ISSUE}) {
-		CHECK(Mistake(kind, Struct(nullptr, nullptr)) == NO_KEY);
-		CHECK(Mistake(kind, Struct("", "DEV")) == NO_KEY);
-	}
+	CHECK(Mistake(FieldKind::ISSUE, Struct(nullptr, nullptr)) == NO_KEY);
+	CHECK(Mistake(FieldKind::ISSUE, Struct("", "DEV")) == NO_KEY);
+	CHECK(Mistake(FieldKind::PROJECT, Struct(nullptr, nullptr)) == Lookup(NO_KEY));
+	CHECK(Mistake(FieldKind::PROJECT, Struct("", "DEV")) == Lookup(NO_KEY));
+	CHECK(Mistake(FieldKind::ISSUE_TYPE, Struct(nullptr, nullptr)) == Lookup(NOTHING));
+	CHECK(Mistake(FieldKind::STATUS, Struct("1", "")) == Lookup(NOTHING));
 	for (auto kind :
 	     {FieldKind::NAMED_LIST, FieldKind::OPTION_LIST, FieldKind::USER_LIST, FieldKind::SPRINT_LIST}) {
 		CHECK(Mistake(kind, Lists(nullptr, nullptr)) == NOTHING);

@@ -109,6 +109,7 @@ Settling has its own deadline of 30 s, as with the query's canceller it would en
 **P-9. Reads get old.** `PROJECTS` is checked while staging; an issue can move before COMMIT, and a pause of the site can last minutes. *Fix:* before the first change of an issue, READ asks for `project` and `updated`, 100 issues at a time. Right before each
 DELETE `project` is read again, and right before a transition or an edit of rich text also status and text. For these three a 429 is not repeated by the library: it comes back, everything is read again, then the change is sent
 (`Step::look_again`). Nor does such a change wait for more than a second for a pause that another request caused: it is `NOT_SENT` with the time that is left. Outside `PROJECTS`: `rejected`, `not sent: SUP-7 is now in project HR`. A deleted issue cannot be brought back, so 100 deletes cost 100 reads more.
+*Added in package 9:* a delete also compares `updated`, once at the start of the COMMIT, before the first change of any issue: later our own changes would have moved it. Changed since: `rejected`, `not sent: since this statement read SUP-7, it was changed`.
 
 **P-19. The second change of an issue is not a colleague's.** Both statements saw the issue as it was before the transaction. Comparing with that would reject `description = 'a'` then `'b'`, and To Do → In Progress → Done.
 *Fix:* the flush keeps what it expects of each issue: for a field that an earlier change of this COMMIT touched, the stored value after it; for every other, what this change's statement saw. The first red tests are
@@ -179,7 +180,8 @@ A required field without a default is an error while staging only if the UPDATE 
 Ways `SEARCH` and `COUNT` ask first whether ids are remembered; they keep their search, leave these ids out of it and read them beside it. The stories pass without all this, as the mock's search does not lag by default: the write stories run a second time with `index_lag` 60.
 
 **P-15. Statements that die inside DuckDB.** `DELETE ... RETURNING customfield_x` (2.0.1) and `RETURNING rowid` (both lines) are internal errors before `PlanDelete` runs (decisions.md, "Virtual columns").
-*Fix:* a spike in package 9: does `pre_optimize_function` run early enough to see `return_chunk`? UPDATE and DELETE of `comments` and `worklogs`: `Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE`.
+*Fix:* a spike in package 9: does `pre_optimize_function` run early enough to see `return_chunk`? *Result:* it does, but not with `PRAGMA disable_optimizer`. `post_bind_function` of the same `PlannerExtension` runs right after a statement is bound,
+on both lines, also for PREPARE and EXPLAIN and without the optimizer: there all refusals that need no data are made (decisions.md). UPDATE and DELETE of `comments` and `worklogs`: `Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE`.
 
 **P-16. When is a transition verified?** The answer is 204 without a body (J-23). *Fix:* read in blocks after the last change, and before the next change of the same issue. If only that read fails: `applied`, `unverifiable`.
 
@@ -187,7 +189,8 @@ Ways `SEARCH` and `COUNT` ask first whether ids are remembered; they keep their 
 Its body can delete: `BodyMistake` refuses, without `ALLOW_DELETE`, an `update` that does anything but `add` to `comment`, `worklog`, `issuelinks` or `attachment`, these four in `fields`, and a body that names a key twice at any level, as Jira may read the other one than we do.
 `remove` for other fields, such as a label, is a normal edit and stays allowed.
 
-**P-18. Names of users.** `/users/search` lists everybody and is 403 without the right to browse users (J-42; the 403 is not checked). *Fix:* read once per statement and only if a name was written; a 403 advises `{'id': '<account id>'}`.
+**P-18. Names of users.** `/users/search` lists everybody and is 403 without the right to browse users (J-42; the 403 is not checked). *Fix:* read once per statement and only if a name was written; a 403 advises `{'id': '<account id>'}`: `UPDATE issues.assignee: secret 'j' may not list the users, so 'X' cannot be looked up. Write {'id': '<account id>'}; it is in assignee.id and reporter.id of the issues of that user`.
+Only active users count: `no active user is named 'X'. Write ...`, `2 active users are named 'X'. Write ...`.
 
 **P-21. Values.** `SET assignee = {'id': (SELECT ...)}` gives `{'id': NULL}` if the subquery finds nothing, and would clear the field. All of this is refused while staging, by `EncodeField` and `ColumnMistake`:
 
@@ -305,7 +308,7 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 | 6 | Own writes seen at once. **Done** on 2.0.1, mock-verified (decisions.md) | `jira_issue_scan`, `jira_query`, `jira_listing` | `test/duckdb/test_recent_scan.cpp`: a remembered issue is found although the search lags | 7 | done |
 | 7 | **`SiteWriter`**, 180 s, login of the staging; `RecentIssues` in `LoginState`. **Done** on 2.0.1 | `jira_site`, `jira_site_write`, `jira_recent`, `test_site.cpp`, `test_site_write.cpp` | a request during `CommitTransaction` on both lines, with the secret dropped after staging | 5 | **delicate** |
 | 8 | First the ATTACH gate; then transaction manager, executor, settling, log, INSERT of issues. **Done** on 2.0.1 | `jira_commit`, `jira_last_commit`, `jira_write`, `jira_catalog`, `test_commit.cpp` | `write_basic.test`: ROLLBACK sends nothing; COMMIT sends exactly one request | 1, 3, 7 | **delicate** |
-| 9 | UPDATE and DELETE; caps, guards, `RETURNING` spike, names of users, rich text guard | `jira_write`, `jira_commit`, `jira_optimizer`, `jira_names` | `write_basic.test`: an UPDATE sends only the column it names | 8 | defined, but the spike |
+| 9 | UPDATE and DELETE; caps, guards, `RETURNING` spike, names of users, rich text guard. **Done** on 2.0.1, mock-verified; 1.5.6 follows with all packages | `jira_issue_change`, `jira_write`, `jira_catalog`, `jira_names`, `jira_flush` | `write_basic.test`: an UPDATE sends only the column it names | 8 | done |
 | 10 | **Transitions** from staging to verification, `jira_transition` | `jira_write`, `jira_commit`, `jira_settings` | `write_transitions.test`: a bug that cannot jump (error 14) | 9 | **delicate** |
 | 11 | INSERT into `comments` and `worklogs`, service desk (P-22) | `jira_child_write.cpp` (new), `jira_commit`, `jira_catalog` | `write_children.test`: a lost comment is found by its marker | 10 | defined |
 | 12 | INSERT into `links` | `jira_link_write.cpp` (new), `jira_flush`, `jira_write_api`, `jira_commit`, `jira_catalog` | `write_links.test`: `DEV-4 blocks DEV-6` reads back from both ends | 11 | defined |
@@ -398,5 +401,5 @@ Everything whose failure would lose, double or misreport data, or write where it
 - An issue with sub-tasks outside the statement is not deleted; `deleteSubtasks` is never sent. An epic can be deleted, its stories stay without a parent (J-123): the README says so.
 - A delete of an issue that is already gone is `rejected` with Jira's words: somebody else did it.
 - UPDATE and DELETE of comments and worklogs, DELETE of links, and uploading attachments are not built. Attachments cannot be uploaded with `jira_request` either, as it sends JSON.
-- No conflict check between two transactions, except status and rich text. Changes are not sent in parallel.
+- No conflict check between two transactions, except status, rich text, and `updated` of an issue to delete. Changes are not sent in parallel.
 - Not taken from the reviews: `BodyMistake` that knows only `add` and `set` (removing one label is a normal edit); a required field as an error whenever the UPDATE does not set it (P-13, the issue may have it).
