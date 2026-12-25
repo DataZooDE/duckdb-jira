@@ -33,6 +33,8 @@ file(GLOB_RECURSE DUCKDB_LIBS "${DUCKDB_BUILD}/libduckdb_*.a")
 list(FILTER DUCKDB_LIBS EXCLUDE REGEX "/extension/|jemalloc")
 # but for the functions that the SQL of the internal connection calls (chr, current_setting)
 file(GLOB_RECURSE CORE_FUNCTIONS "${DUCKDB_BUILD}/libcore_functions_extension.a")
+# 2.0 only: what loads an extension from a file, for the hidden tests with DuckLake
+file(GLOB_RECURSE LOADABLE "${DUCKDB_BUILD}/libduckdb_loadable_extensions.a")
 file(GLOB THIRD_PARTY "${DUCKDB_SOURCE}/third_party/*/include")
 file(GLOB LOADER "${DUCKDB_SOURCE}/extension/loader/dummy_static_extension_loader.cpp") # 1.5 only
 
@@ -48,4 +50,4 @@ target_include_directories(jira_duckdb_tests SYSTEM PRIVATE ${ROOT}/datazoo-http
   ${DUCKDB_SOURCE}/extension/core_functions/include)
 target_compile_definitions(jira_duckdb_tests PRIVATE DATAZOO_HTTP_DUCKDB_2=${DUCKDB_2})
 target_link_libraries(jira_duckdb_tests PRIVATE Catch2::Catch2WithMain
-  -Wl,--start-group ${CORE_FUNCTIONS} ${DUCKDB_LIBS} -Wl,--end-group OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+  -Wl,--start-group ${CORE_FUNCTIONS} ${LOADABLE} ${DUCKDB_LIBS} -Wl,--end-group OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
