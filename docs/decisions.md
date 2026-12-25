@@ -252,6 +252,12 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **An issue that a join brings twice** fails an UPDATE, also with twice the same value, and counts once in a DELETE.
 - **Names of users are looked up in the whole list, per statement**, not in a cache: a colleague may have left. A name that two active accounts show is refused.
 - **`{'id': '2', 'name': 'Low'}` that disagree are sent by the id**; the log says `different`. Comparing them while staging needs the list of each field.
+  A `status` is the exception: its transition names both, so there it is an error of the statement.
+- **The look at the issues of an UPDATE brings their transitions too** if it sets `status`, so a status costs no request more, except one for each way that has a screen.
+- **The old status is read with the scan** and compared at that look: the `WHERE` may have asked for it. At COMMIT it is compared again.
+- **An issue that an earlier statement of the transaction moves gets its transition at COMMIT**: what is open to it after that move cannot be asked before. If nothing is, that row fails
+  in the COMMIT, after others were sent.
+- **`status` counts as a change of its own in `jira_max_write_rows`**, so the error names rows and changes. For rows beyond the limit the number is an estimate, two if other columns are set.
 
 ## Mock
 

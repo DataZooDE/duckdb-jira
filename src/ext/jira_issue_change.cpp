@@ -7,6 +7,8 @@
 #include "jira_issue_fetch.hpp"
 #include "jira_json.hpp"
 #include "jira_time.hpp"
+#include "jira_transitions.hpp"
+#include "jira_write_api.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -35,11 +37,12 @@ namespace {
 
 constexpr const char *AGAIN = "Nothing was staged: run the statement again";
 
-//! Of the columns that an UPDATE sets, those whose old value the scan brings too.
+//! Of the columns that an UPDATE sets, those whose old value the scan brings too: rich text and the status.
 vector<idx_t> OldTexts(const vector<PhysicalIndex> &columns, const Metadata &metadata) {
 	vector<idx_t> texts;
 	for (auto &column : columns) {
-		if (metadata.columns[column.index].kind == FieldKind::RICH_TEXT) {
+		const auto kind = metadata.columns[column.index].kind;
+		if (kind == FieldKind::RICH_TEXT || kind == FieldKind::STATUS) {
 			texts.push_back(column.index);
 		}
 	}
@@ -116,6 +119,22 @@ struct ChangeState : public GlobalSinkState {
 	bool reported = false;
 };
 
+//! What an UPDATE of the status knows of an issue.
+struct Moving {
+	std::vector<TransitionWay> ways;
+	string group; //!< project and issue type: their issues share one workflow
+};
+using Movings = std::map<string, Moving>;
+
+bool Has(const std::vector<SentField> &fields, const string &id) {
+	return std::any_of(fields.begin(), fields.end(), [&](const SentField &field) { return field.id == id; });
+}
+
+bool IsNothing(yyjson_val *value) {
+	return yyjson_is_null(value) || (yyjson_is_arr(value) && yyjson_arr_size(value) == 0) ||
+	       (yyjson_is_str(value) && yyjson_get_len(value) == 0);
+}
+
 //! The rows of the child, one for each issue: what the UPDATE sets, its old texts, and last the id.
 class IssueChange : public PhysicalOperator {
 public:
@@ -132,8 +151,9 @@ public:
 	// ---- of an UPDATE
 	vector<idx_t> columns;                      //!< that it sets, of the metadata
 	vector<unique_ptr<Expression>> expressions; //!< their values
-	vector<idx_t> texts;                        //!< columns with an old text, of the metadata
+	vector<idx_t> texts;                        //!< columns with an old value, of the metadata
 	idx_t first_text = 0;                       //!< where these are in the child's chunk
+	bool moves = false;                         //!< it sets the status
 	// ---- of a DELETE
 	idx_t updated = 0; //!< where in the child's chunk
 
@@ -150,7 +170,13 @@ public:
 		return true;
 	}
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<ChangeState>(context, catalog, target, expressions);
+		auto state = make_uniq<ChangeState>(context, catalog, target, expressions);
+		const bool edits = std::any_of(columns.begin(), columns.end(), [&](idx_t column) {
+			auto &field = target.metadata->columns[column];
+			return field.kind != FieldKind::STATUS && field.field_id != "resolution";
+		});
+		state->staging.SetChangesPerRow(moves && edits ? 2 : 1);
+		return state;
 	}
 
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
@@ -189,14 +215,19 @@ public:
 				}
 			}
 			if (!one.empty()) {
-				Look(context, state.staging.Login(context), one);
+				Movings unused;
+				Look(context, state.staging.Login(context), one, unused);
 			}
 			throw InvalidInputException("UPDATE would change " + (one.empty() ? "issue " + state.twice : one[0].key) +
 			                            " twice: make the join match one row per issue");
 		}
 		state.staging.CheckLimits(context); // before anything is asked for them
 		if (!changes.empty()) {
-			const auto sub_tasks = Look(context, state.staging.Login(context), changes);
+			Movings movings;
+			const auto sub_tasks = Look(context, state.staging.Login(context), changes, movings);
+			if (moves) {
+				Move(context, state.staging, movings);
+			}
 			for (auto &change : changes) {
 				if (op == ChangeOp::DELETE && !IsOldTime(state.updated[change.issue_id], change.seen.updated)) {
 					throw InvalidInputException("DELETE issues: " + change.key +
@@ -238,11 +269,27 @@ private:
 		change.issue_id = id;
 		for (idx_t i = 0; i < columns.size(); i++) {
 			auto &column = target.metadata->columns[columns[i]];
-			change.fields.push_back(
-			    state.staging.Encode(context, Statement(), column, ToWritten(column, state.values.GetValue(i, row))));
+			const auto value = ToWritten(column, state.values.GetValue(i, row));
+			if (column.kind == FieldKind::STATUS && value.null) {
+				throw InvalidInputException("UPDATE issues." + column.name +
+				                            ": an issue always has a status. Write "
+				                            "the one it should get, such as {'name': 'Done'}");
+			}
+			auto field = state.staging.Encode(context, Statement(), column, value);
+			if (column.kind == FieldKind::STATUS) { // Move makes a change of its own of it
+				change.to_status_id = value.id.text;
+				change.to_status_name = value.name.text;
+			} else {
+				change.fields.push_back(std::move(field));
+			}
 		}
 		for (idx_t i = 0; i < texts.size(); i++) { // until Look puts the document there
 			const auto old = chunk.GetValue(first_text + i, row);
+			if (target.metadata->columns[texts[i]].kind == FieldKind::STATUS) {
+				change.seen.status_id =
+				    old.IsNull() ? string() : ToWritten(target.metadata->columns[texts[i]], old).id.text;
+				continue;
+			}
 			change.seen.rich_text[target.metadata->columns[texts[i]].field_id] = !old.IsNull() ? old.ToString()
 			                                                                     : Form() == RichText::ADF ? "null"
 			                                                                                               : "";
@@ -253,9 +300,13 @@ private:
 	//! Fills in what the scan did not say, and returns the ids of the sub-tasks among them. Throws if an issue is not
 	//! any more what the statement selected.
 	std::unordered_set<string> Look(ClientContext &context, const shared_ptr<Site> &site,
-	                                std::vector<StagedChange> &changes) const {
+	                                std::vector<StagedChange> &changes, Movings &movings) const {
 		const auto scan = make_shared_ptr<Fetching>(site, ProjectScope(), Asked::IDS);
 		scan->fields = {"project", "summary"};
+		scan->transitions = moves;
+		if (moves) {
+			scan->fields.push_back("issuetype");
+		}
 		if (op == ChangeOp::DELETE) {
 			scan->fields.insert(scan->fields.end(), {"issuetype", "updated"});
 		}
@@ -281,8 +332,14 @@ private:
 			while (!fetch.IsDone()) {
 				auto answer = site->Ask(context, fetch.Next());
 				FetchedPage page;
+				std::map<std::string, std::vector<TransitionWay>> ways;
+				std::string error;
+				const auto body = moves ? answer.body : std::string();
 				if (!fetch.Accept(answer, proof, page)) {
 					continue; // too much at once
+				}
+				if (moves && !ReadWaysOfIssues(body, ways, error)) {
+					throw IOException(error);
 				}
 				for (auto issue : page.issues) {
 					const auto found = missing.find(JsonText(issue, "id"));
@@ -292,6 +349,15 @@ private:
 					Seen(issue, guarded, *found->second);
 					if (yyjson_is_true(JsonMember(JsonMember(JsonMember(issue, "fields"), "issuetype"), "subtask"))) {
 						sub_tasks.insert(found->first);
+					}
+					if (moves) { // an issue without them there is one that was not read
+						const auto of_issue = ways.find(found->first);
+						if (of_issue == ways.end()) {
+							throw IOException("Jira brought " + found->second->key + " without its transitions");
+						}
+						const auto type = JsonText(JsonMember(JsonMember(issue, "fields"), "issuetype"), "id");
+						movings[found->first] = {std::move(of_issue->second),
+						                         found->second->seen.project_id + " " + type};
 					}
 					missing.erase(found);
 				}
@@ -307,6 +373,192 @@ private:
 			                            site->Login().secret_name + "' may no longer see it. " + AGAIN);
 		}
 		return sub_tasks;
+	}
+
+	// ---- a new status: a transition, which is a change of its own
+
+	//! The fields of the screens, one request for each way of a workflow; and which required ones the issues do not
+	//! have.
+	void LoadScreens(ClientContext &context, const shared_ptr<Site> &site, const std::vector<StagedChange> &rows,
+	                 const std::vector<Wish> &wishes, Movings &movings,
+	                 std::map<string, std::set<string>> &empty) const {
+		const auto api = CloudWriteApi(site->Login().origin);
+		LoginProof proof(site);
+		std::map<string, TransitionWay> known; // by group and transition
+		std::vector<std::string> unsure;       // issues that may lack a value
+		const auto scan = make_shared_ptr<Fetching>(site, ProjectScope(), Asked::IDS);
+		for (size_t i = 0; i < rows.size(); i++) {
+			const auto moving = movings.find(rows[i].issue_id);
+			if (moving == movings.end()) {
+				continue; // its way is found at COMMIT
+			}
+			const auto choice = ChooseWay(moving->second.ways, wishes[i]);
+			if (!choice.way) {
+				Refuse(choice);
+			}
+			auto &way = const_cast<TransitionWay &>(*choice.way); // one of moving's
+			if (!way.may_have_screen) {
+				continue;
+			}
+			if (!way.fields_known) {
+				const auto place = moving->second.group + " " + way.id;
+				if (!known.count(place)) {
+					known[place] = ReadScreen(context, *site, *api, rows[i], way.id, proof);
+				}
+				way = known[place];
+			}
+			bool needs = false;
+			for (auto &field : way.required) {
+				if (!wishes[i].sent.count(field) && !wishes[i].no_value.count(field)) {
+					needs = true;
+					if (!std::count(scan->fields.begin(), scan->fields.end(), field)) {
+						scan->fields.push_back(field);
+					}
+				}
+			}
+			if (needs) {
+				unsure.push_back(rows[i].issue_id);
+			}
+		}
+		for (size_t from = 0; from < unsure.size(); from += ISSUES_OF_ANY_FIELD) {
+			const auto end = MinValue<size_t>(from + ISSUES_OF_ANY_FIELD, unsure.size());
+			IssueFetch fetch(scan, std::vector<std::string>(unsure.begin() + from, unsure.begin() + end));
+			while (!fetch.IsDone()) {
+				auto answer = site->Ask(context, fetch.Next());
+				FetchedPage page;
+				if (!fetch.Accept(answer, proof, page)) {
+					continue;
+				}
+				for (auto issue : page.issues) {
+					for (auto &field : scan->fields) {
+						if (IsNothing(JsonMember(JsonMember(issue, "fields"), field.c_str()))) {
+							empty[JsonText(issue, "id")].insert(field);
+						}
+					}
+				}
+			}
+		}
+		if (proof.IsOpen()) {
+			auto myself = site->Ask(context, site->Api().Myself());
+			proof.Settle(myself);
+		}
+	}
+
+	static TransitionWay ReadScreen(ClientContext &context, Site &site, const WriteApi &api, const StagedChange &row,
+	                                const string &id, LoginProof &proof) {
+		const auto request = api.Transitions(row.issue_id);
+		auto answer = site.Ask(context, request);
+		site.CheckAnswer(request, answer);
+		proof.Look(answer);
+		std::vector<TransitionWay> ways;
+		std::string error;
+		if (!ReadWays(answer.body, ways, error)) {
+			throw IOException(error);
+		}
+		for (auto &way : ways) {
+			if (way.id == id) {
+				return way;
+			}
+		}
+		throw InvalidInputException("UPDATE issues.status: the transitions of " + row.key +
+		                            " changed while this statement ran. " + AGAIN);
+	}
+
+	[[noreturn]] static void Refuse(const Choice &choice) {
+		throw InvalidInputException(choice.mistake + ". Nothing was sent" +
+		                            (choice.advice.empty() ? "" : ". " + choice.advice));
+	}
+
+	//! Makes up to three changes of each row: an edit, the transition, and an edit of the resolution.
+	void Move(ClientContext &context, Staging &staging, Movings &movings) const {
+		Value preferred;
+		duckdb_compat::TryGetContextSetting(context, "jira_transition", preferred);
+		const auto moved = staging.Moved(context);
+		auto &rows = staging.Added();
+		std::vector<Wish> wishes;
+		for (auto &row : rows) {
+			Wish wish;
+			wish.key = row.key;
+			wish.from_name = row.seen.status_name;
+			wish.to_id = row.to_status_id;
+			wish.to_name = row.to_status_name;
+			wish.preferred = preferred.IsNull() ? string() : preferred.ToString();
+			for (auto &field : row.fields) {
+				(field.json == "null" || field.json == "[]" ? wish.no_value : wish.sent).insert(field.id);
+			}
+			row.preferred_transition = wish.preferred;
+			const bool there =
+			    wish.to_id.empty() ? wish.to_name == row.seen.status_name : wish.to_id == row.seen.status_id;
+			// it is there already, or elsewhere by the time of its turn: then nobody knows its ways yet
+			if (moved.count(row.issue_id)) {
+				movings.erase(row.issue_id);
+			} else if (there) {
+				movings.erase(row.issue_id);
+				Arrive(row, row.seen.status_id, row.seen.status_name);
+			}
+			wishes.push_back(std::move(wish));
+		}
+		std::map<string, std::set<string>> empty;
+		LoadScreens(context, staging.Login(context), rows, wishes, movings, empty);
+
+		std::vector<StagedChange> changes;
+		for (size_t i = 0; i < rows.size(); i++) {
+			auto &row = rows[i];
+			const TransitionWay *way = nullptr;
+			const auto moving = movings.find(row.issue_id);
+			if (moving != movings.end()) {
+				for (auto &field : empty[row.issue_id]) {
+					if (!wishes[i].sent.count(field)) {
+						wishes[i].no_value.insert(field);
+					}
+				}
+				const auto choice = ChooseWay(moving->second.ways, wishes[i]);
+				if (!choice.way) {
+					Refuse(choice);
+				}
+				way = choice.way;
+				Arrive(row, way->to_id, way->to_name);
+				row.transition_id = way->id;
+			}
+			auto split = Split(row.fields, way);
+			AddPart(changes, row, ChangeOp::UPDATE, std::move(split.edit));
+			AddPart(changes, row, ChangeOp::TRANSITION, std::move(split.transition));
+			AddPart(changes, row, ChangeOp::UPDATE, std::move(split.after));
+		}
+		rows = std::move(changes);
+	}
+
+	//! The status that was found. A name that was written beside its id must be that of the id.
+	static void Arrive(StagedChange &row, const string &id, const string &name) {
+		if (!row.to_status_id.empty() && !row.to_status_name.empty() && row.to_status_name != name) {
+			throw InvalidInputException("UPDATE issues.status: the status with the id " + id + " is '" + name +
+			                            "', not '" + row.to_status_name + "'");
+		}
+		row.to_status_id = id;
+		row.to_status_name = name;
+	}
+
+	static void AddPart(std::vector<StagedChange> &changes, const StagedChange &row, ChangeOp op,
+	                    std::vector<SentField> fields) {
+		if (op != ChangeOp::TRANSITION && fields.empty()) {
+			return;
+		}
+		StagedChange change = row;
+		change.op = op;
+		change.seen.rich_text.clear();
+		for (auto &text : row.seen.rich_text) {
+			if (Has(fields, text.first)) {
+				change.seen.rich_text.insert(text);
+			}
+		}
+		change.fields = std::move(fields);
+		if (op != ChangeOp::TRANSITION) {
+			change.transition_id.clear();
+			change.to_status_id.clear();
+			change.to_status_name.clear();
+			change.preferred_transition.clear();
+		}
+		changes.push_back(std::move(change));
 	}
 
 	void Seen(yyjson_val *issue, bool guarded, StagedChange &change) const {
@@ -325,6 +577,15 @@ private:
 		}
 		for (auto text : texts) {
 			auto &column = target.metadata->columns[text];
+			if (column.kind == FieldKind::STATUS) {
+				const auto status = JsonMember(fields, "status");
+				if (change.seen.status_id.empty() || JsonText(status, "id") != change.seen.status_id) {
+					throw InvalidInputException("UPDATE issues." + column.name + ": the status of " + change.key +
+					                            " was changed while this statement ran. " + AGAIN);
+				}
+				change.seen.status_name = JsonText(status, "name");
+				continue;
+			}
 			auto &seen = change.seen.rich_text[column.field_id];
 			const auto document = DocumentOf(fields, column.field_id);
 			const auto refuse = [&](const string &why) {
@@ -375,10 +636,6 @@ PhysicalOperator &PlanIssueUpdate(PhysicalPlanGenerator &planner, LogicalUpdate 
 		if (!mistake.empty()) {
 			throw BinderException("UPDATE issues." + column.name + ": " + mistake);
 		}
-		if (column.kind == FieldKind::STATUS) { // package 10: a transition, which is a change of its own
-			throw NotImplementedException("UPDATE issues." + column.name +
-			                              ": changing the status is not supported yet on an attached Jira site");
-		}
 	}
 	const auto metadata = target.metadata;
 	const auto width = source.GetTypes().size();
@@ -387,6 +644,7 @@ PhysicalOperator &PlanIssueUpdate(PhysicalPlanGenerator &planner, LogicalUpdate 
 	auto &update = static_cast<IssueChange &>(made);
 	for (idx_t i = 0; i < op.columns.size(); i++) {
 		update.columns.push_back(op.columns[i].index);
+		update.moves = update.moves || metadata->columns[op.columns[i].index].kind == FieldKind::STATUS;
 		auto &value = op.expressions[i];
 		if (value->GetExpressionType() == ExpressionType::VALUE_DEFAULT) { // 1.5; 2.0 has put the NULL there
 			value = make_uniq<BoundConstantExpression>(Value(metadata->types[op.columns[i].index]));

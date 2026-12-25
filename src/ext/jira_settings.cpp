@@ -90,6 +90,11 @@ void RegisterSettings(ExtensionLoader &loader) {
 	    "Let an UPDATE with plain text replace rich text that has lists, links or mentions, which "
 	    "deletes them.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	config.AddExtensionOption(
+	    "jira_transition",
+	    "The transition to take where several lead an issue to the status that an UPDATE sets: its "
+	    "name or id. Not used where there is one way only.",
+	    LogicalType::VARCHAR, Value(""));
 	config.AddExtensionOption("jira_strict_writes",
 	                          "Fail COMMIT when Jira stored a written value differently than sent. The changes stay "
 	                          "applied either way; jira_last_commit() shows them.",

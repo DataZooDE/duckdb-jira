@@ -176,12 +176,15 @@ void Staging::CheckLimits(ClientContext &context) const {
 		    " issues in Jira; jira_max_delete_rows allows " + to_string(most_deletes) +
 		    ". Narrow the WHERE clause, or SET jira_max_delete_rows = " + to_string(all_deletes));
 	}
-	if (refused > 0) {
-		const auto total = to_string(transaction.staged.size() + changes.size() + refused);
-		throw InvalidInputException("This transaction would send " + total +
-		                            " changes to Jira; jira_max_write_rows allows " +
-		                            to_string(Limit(context, "jira_max_write_rows")) +
-		                            ". Narrow the statement, or SET jira_max_write_rows = " + total);
+	const auto own = refused > 0 ? (rows + refused) * per_row : changes.size();
+	const auto total = transaction.staged.size() + own, all_rows = transaction.rows + rows + refused;
+	const auto most = Limit(context, "jira_max_write_rows");
+	if (refused > 0 || (own > 0 && total > most)) {
+		throw InvalidInputException(
+		    "This transaction would send " + to_string(total) + " changes to Jira" +
+		    (total == all_rows ? "" : " (" + to_string(all_rows) + " rows; a new status is a change of its own)") +
+		    "; jira_max_write_rows allows " + to_string(most) +
+		    ". Narrow the statement, or SET jira_max_write_rows = " + to_string(total));
 	}
 }
 
@@ -190,6 +193,17 @@ void Staging::Add(ClientContext &context, StagedChange change) {
 	bytes += BytesOf(change);
 	CheckBytes(In(context).staged_bytes + bytes);
 	changes.push_back(std::move(change));
+	rows++;
+}
+
+std::set<string> Staging::Moved(ClientContext &context) const {
+	std::set<string> ids;
+	for (auto &change : In(context).staged) {
+		if (change.op == ChangeOp::TRANSITION) {
+			ids.insert(change.issue_id);
+		}
+	}
+	return ids;
 }
 
 void Staging::Finish(ClientContext &context) {
@@ -215,6 +229,7 @@ void Staging::Finish(ClientContext &context) {
 	transaction.statements++;
 	transaction.staged_bytes += bytes;
 	transaction.deletes += deletes;
+	transaction.rows += rows;
 	for (auto &change : changes) {
 		change.seq = transaction.staged.size() + 1;
 		change.statement = transaction.statements;
