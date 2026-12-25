@@ -31,6 +31,7 @@ class Control:
     linking: bool = True  # issue linking is switched on (J-71)
     required_in_transition: dict[str, list[str]] = field(default_factory=dict)  # transition id: fields it requires (J-142)
     max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
+    open_projects: frozenset[str] = frozenset()  # everybody browses and changes these, also with a wrong token (J-149)
     silent_without_right: str = "parameter_ignored"  # notifyUsers=false of who may not ask for it (J-128); see notify.py
     log: list[dict[str, Any]] = field(default_factory=list)
     mails: list[dict[str, str]] = field(default_factory=list)  # what Jira would have mailed about
@@ -73,6 +74,8 @@ def register(app: Flask, site) -> None:
                 if unknown:
                     return error(400, f"unknown field '{unknown[0]}'")
                 site.control.required_in_transition = value
+            elif name == "open_projects":
+                site.control.open_projects = frozenset(value)
             elif name == "silent_without_right":
                 if value not in ANSWERS:
                     return error(400, f"silent_without_right is refused, parameter_ignored or edit_ignored, not '{value}'")

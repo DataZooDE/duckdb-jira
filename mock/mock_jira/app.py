@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from flask import Flask, Response, g, jsonify, request
 
@@ -51,6 +51,8 @@ def create_app(data: str = "default") -> Flask:
         except BadBearer:
             g.entry = site.control.record("")
             return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
+        if not g.user.name and site.control.open_projects:
+            g.user = replace(g.user, hidden_projects=g.user.hidden_projects - site.control.open_projects)
         g.entry = site.control.record(g.user.name)
         g.needs_login = needs_login
         if g.fault and "do" in g.fault.spec:
