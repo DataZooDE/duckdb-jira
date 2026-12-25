@@ -149,11 +149,11 @@ Creating 50 issues in one request: median 22.2 s (20.8 to 23.5, 5 requests); two
 
 ## Writes
 
-Measured (team, 2026-12-25) on issues of the run, all deleted; **not** in a company-managed project or as a second user. Contract tests come with
-package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-140 to J-81 are taken elsewhere.
+Measured (team, 2026-12-25) on issues of the run, all deleted; **not** in a company-managed project or as a second user. The contract tests are
+those of package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-72 to J-81 were taken elsewhere.
 
-| Id | Assumption | Status |
-|---|---|---|
+| Id | Assumption | Status | Tests |
+|---|---|---|---|
 | J-120 | `issue/bulk` takes `properties` for each issue, and `bulkfetch` returns them. The created issues come in the order in which they were sent, also with a bad one in the middle. | Measured with 3 and with 50. 50 took 17 s, 3 took 1.2 s. The order is not documented |
 | J-121 | `GET .../transitions?expand=transitions.fields` gives for each transition `id`, `name`, `to`, `hasScreen`, `isAvailable`, `isConditional`, `isGlobal`, `isInitial`, `isLooped` and `fields`. `bulkfetch` with `expand: ["transitions"]` brings the transitions of many issues, without `fields`. | Measured; every transition had `hasScreen` false and no fields. One **with** a screen, and that the fields are the same for all issues of a project and type, are **not checked** |
 | J-122 | A `resolution` sent with a transition that has no screen is a 400 (`Field 'resolution' cannot be set. It is not on the appropriate screen, or unknown.`), and the status stays. The transition alone is 204 and sets `Done`; an edit of `resolution` afterwards is stored. The same transition again, in that status already, is 204 and moves `updated`. | Measured. Whether a company-managed project allows `resolution` in an edit is **not checked** |

@@ -1,6 +1,6 @@
 # Releasing
 
-The first release is read-only. A release is a tag `vYYYY.MM.DD` on `main`; the date is chosen then.
+The first release reads, writes and keeps copies. A release is a tag `vYYYY.MM.DD` on `main`; the date is chosen then.
 
 ## Once, before the first release
 
@@ -120,5 +120,14 @@ Say so in the release notes; none of it has been tried on a real site.
   against the mock only).
 - Archived projects.
 - Jira Data Center and Server: not supported.
+
+Of writing, in particular:
+
+- A user who does not administer the project: what Jira does with the request not to send mails (J-128), and a delete
+  that it refuses.
+- Workflows with screens, required fields or several ways to a status (J-140 to J-142).
+- Company-managed projects.
+- Comments in service desk projects (J-129); the extension refuses them.
+- Lost answers, and a 5xx or 429 to a write (J-144, J-145).
 
 What else was not seen on a real site is marked **not checked** in [assumptions.md](assumptions.md).

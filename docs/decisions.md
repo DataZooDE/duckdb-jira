@@ -176,7 +176,7 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **A changed list of columns makes a new table entry**; the old one stays until DETACH, because a query may still use it.
 - **`ATTACH OR REPLACE` always replaces.** DuckDB would keep the old catalog if it saw no difference, and with it the old `PROJECTS`.
 - **Every ATTACH of a real site is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
-  a write say so and give no ATTACH to copy: it would only lead to the next error.
+  a write say so and give no ATTACH to copy: it would only lead to the next error. (This was so until commit a46acae: a real site can now be attached for writing; read-only stays the default.)
 - **A path that is no site is not repeated in the error**: it can hold a login (`https://user:token@host`). DuckDB 1.5 itself
   repeats it if it begins with `https://` and httpfs is not loaded: it fails before the extension is asked, and we cannot change that.
 - **What DuckDB does by default for its own tables must be overridden.** `CREATE INDEX` is planned before DuckDB looks whether the
@@ -219,7 +219,7 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - POST and PUT can delete, merge and archive too. So `jira_request` sends them without `ALLOW_DELETE` only to paths on a list
   of harmless ones; a list of forbidden words would miss what Jira adds.
 - **A writable ATTACH works only for an address of this computer, with `jira_allow_insecure_loopback`**, until the last package: `main` publishes binaries,
-  and half of the writes would be worse than none. What is not built says "not supported yet", in a real site's ATTACH as before.
+  and half of the writes would be worse than none. What is not built says "not supported yet", in a real site's ATTACH as before. (Over since commit a46acae.)
 - **A COMMIT ends its transaction on every path.** DuckDB takes a failed COMMIT for rolled back and does not call `RollbackTransaction`; what stayed in the
   manager would leak. The error is of type IO: an internal or fatal one would invalidate the database, and what Jira refuses is neither.
 - **The log is emptied before the first request**, so no failure can leave the outcomes of the COMMIT before as if they were of this one. A
@@ -442,7 +442,7 @@ The search answer can also carry `warnings`, among them that the result was cut 
   *Rejected:* a guard by the text of the call, which would drop the second of two comments that the user wrote.
 - **A scan that is started again is answered from the first,** by the number of the query (a recursive CTE sent 4 times before).
 - **What is open is said, and then no advice to try again:** "the site is not available, try again later" beside "look before you run it again" would contradict itself.
-- **On a site that cannot be attached for writing yet, no ATTACH is offered:** it would end in the next error. The texts stay those of before.
+- **On a site that cannot be attached for writing yet, no ATTACH is offered:** it would end in the next error. The texts stay those of before. (Over since commit a46acae: every site can be attached for writing.)
 
 ## DuckLake, cancelling and the guide of `jira_sync` (packages S10 to S12)
 
@@ -489,5 +489,5 @@ The search answer can also carry `warnings`, among them that the result was cut 
 |---|---|
 | The plugin (`plugins/jira`) holds skills only: no hooks, MCP servers or scripts. | A plugin runs on users' machines with their API token at hand; text is all an assistant needs to write correct SQL. |
 | The skills are checked by `make test_skills`: names against the build, a Rules block, a deny-list, and their SQL against the mock; quoted refusals run as `-- refused: <text>` blocks. | A wrong name in a skill becomes wrong SQL on a user's machine. |
-| The skills describe writing as it is once a real site can be attached writable; until then `ATTACH` refuses that. The marketplace serves the default branch, so `main` shows them as soon as they are merged. | One text for one state; a second version for the closed state would be thrown away. |
+| The skills describe writing as it is with a real site attached writable, which is open since commit a46acae. The marketplace serves the default branch, so `main` shows them as soon as they are merged. | One text for one state; a second version for the closed state would be thrown away. |
 | No counterpart of `servicenow-platform`. | `jira_query` and `jira_request` are covered by jira-query and jira-write. |

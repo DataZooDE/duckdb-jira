@@ -419,7 +419,7 @@ S9 and the writes' package 6 both touch `jira_issue_scan.cpp`: one after the oth
 
 **Open, for the user**
 
-**D-2. When is `jira_sync` released?** The first release is planned as read-only and without it.
+**D-2. When is `jira_sync` released?** The first release is planned as read-only and without it. (Outdated: the first release has `jira_sync` and writing.)
 - (a) **as planned: first release now, the mirror in the next one, before the writes.** **Recommended**: nothing waits, and `mirror_a_project` proves it live
 - (b) the first release waits for the mirror
 - (c) mirror and writes together, so that `nightly_mirror` passes in full before anybody uses it

@@ -18,7 +18,7 @@ measurement in [§13](#13-measurements-still-needed) that a decision waits for. 
 - Writes are staged and sent at COMMIT, one row per change in `jira_last_commit()`. A lost create is never repeated. Jira is asked not
   to send mails wherever it can be asked.
 - `jira_sync` mirrors by `updated` and finds deletes by comparing ids, because Jira has no feed of deletes for normal users.
-- The first release is read-only, with API tokens. Other logins, writes, the mirror and Data Center follow.
+- The first release reads, writes and keeps copies, with API tokens. Other logins and Data Center follow.
 
 ## 2. SQL surface
 
@@ -565,7 +565,7 @@ On the test project, through `guard.py`. "First" is the slice that must not star
 
 If a measurement of slice 2 cannot be made in time, its filter is not sent, and the slice goes on. Only M-11 can change the design of a scan.
 The second user with few rights (M-6, M-15) is set up when writing is built. Until then the reading part of `limited_user` is "mock-verified, site open"; the read-only
-release does not wait for it.
+release does not wait for it. (Outdated: writing is built, and the first release includes it.)
 
 ## 14. Slices
 
@@ -582,7 +582,7 @@ first red. After slice 7 the marks go.
 | 1 | `api_token`, `jira_ping`, ATTACH, fields, `issues` (ways A and C), `jira_describe`, `jira_refresh_metadata`, `jira_adf_text`, `RICH_TEXT 'adf'` for reading, `jira_conversion_failures`, `jira_request` GET | `first_five_minutes`, `quality_engineer` | blocks, bitmap, decoding of each kind; revoked login, dropped, 429, missing and repeated ids, `issueErrors`, `warnings`, `PROJECTS` on every way | M-2, M-11, M-12 |
 | 2 | Filters, `jira_query`, way B, `jira_approximate_count` | `support_lead` | rows equal with pushdown on and off for random filters | M-3, M-4, M-16, M-21 to M-23 |
 | 3 | `projects`, `users`, `versions`, `components`, `boards`, `sprints` | `scrum_master`, `limited_user` (reading) | paging, boards without sprints, 403 | M-17, M-20 |
-| 4 | `comments`, `worklogs`, `changelog`; README as a test, community descriptor. **Read-only release** | `flow_analyst` | issues with more comments than fit; both changelogs | M-8, M-9, M-19 |
+| 4 | `comments`, `worklogs`, `changelog`; README as a test, community descriptor. **Read-only release** (not made: the first release includes writing) | `flow_analyst` | issues with more comments than fit; both changelogs | M-8, M-9, M-19 |
 | 5 | Spike S-2; `service_account`, `oauth_client_credentials`, `oauth_authorization_code`, `jira_login` | logins in `mock/e2e` with a stock CLI | OAuth endpoints of the mock; §11 | M-13, M-14 |
 | 6 | Writes, `jira_last_commit`, transitions, comments, worklogs, links, deletes, writing `jira_request`, `RICH_TEXT 'adf'` for writing | `team_writes`, `workflow_rules`, `bulk_import`, `bulk_update`, `quality_engineer` and `limited_user` (writing) | flush as a pure state machine; workflows with no, one and several ways; both answers to a silent edit without the right; changes between staging and COMMIT; every row of the lost-answer table | M-5, M-6, M-7, M-10, M-15 |
 | 7 | `jira_sync` (may come before 6) | `mirror_a_project`, `nightly_mirror` (with 6) | lag, clock change, moved, deleted, guard, two runs at once, a change during a load longer than the overlap, lost permission, `issueErrors` for a missing id | M-9, M-18, M-25 |
@@ -668,7 +668,7 @@ Built. What it leaves for later packages; the rest is in the code and in `docs/d
 - `test/sql/pending` holds finished tests that wait for a later slice.
 - **2D:** the rows of a search page are not checked against `PROJECTS`; way B does that itself.
 - **2E:** issues that are asked for again come last. A block is put into the listed order after its last request, not after each.
-- **Slice 6, before any write is allowed** (`BodyMistake`, writes.md P-17)**:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused.
+- **Slice 6, before any write is allowed** (`BodyMistake`, writes.md P-17)**:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused. (Done; a writable ATTACH is allowed.)
 - **Slice 6:** `DELETE ... RETURNING customfield_10035` (2.0.1) and `RETURNING rowid` (both lines) are internal errors of DuckDB while it plans; they need a refusal before that, with a test.
 - **Slice 6:** error texts 10 to 12 advise an ATTACH for writing, which is refused until then. So `WritingNotBuilt` says that this version cannot write. The final texts wait in `test/sql/pending` and, marked, in two stories.
 
