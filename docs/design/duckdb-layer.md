@@ -589,6 +589,10 @@ first red. After slice 7 the marks go.
 | 8 | Performance: first page with rows, block sizes, streams, parallel PUTs, Top-N if agreed; `docs/perf.md`; Claude Code skills | all, with async on and off | 100,000 and 1 million issues at 0, 50 and 200 ms | M-1, M-2, M-24 |
 | 9 | Data Center | stories against the mock's Data Center mode | REST v2 | open until there is a token |
 
+**Slice 5 comes right after the writes and `jira_sync`** (asked for on 2026-12-25): a user signs in with `CALL jira_login(...)` in the browser, and everything runs with that user's own rights, without an
+API token. It has to show, besides the table above: reading, writing and `jira_sync` with such a login; the scope for writing; a token that expires during a long scan, a COMMIT or a mirror run;
+and that a COMMIT whose token cannot be fetched says "not sent". As built, an exception while a token is fetched would be reported as a lost answer.
+
 **Data Center, prepared from slice 1:** one interface `SiteApi` builds requests; nothing else knows a path. Differences: REST v2; `/search` with
 `startAt` and `total`, without tokens or `bulkfetch`, so pages carry the fields and repeated ids are dropped; rich text is wiki text; a user's `id` is the user key; a wrong token is a
 401 and bad JQL a 400, so the checks for silence are off; changes come with `expand=changelog`.
