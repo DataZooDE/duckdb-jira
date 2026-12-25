@@ -20,6 +20,14 @@ TEST_CASE("messages and field errors become one line", "[error]") {
 	      "Story Points (customfield_10016): Operation value must be a number");
 }
 
+TEST_CASE("the id stands in brackets for custom fields only", "[error]") {
+	const auto e = ParseError(400, R"({"errorMessages":[],"errors":{"issuetype":"Specify a valid issue type.",)"
+	                               R"("customfield_10016":"Operation value must be a number","x":"y"}})");
+	const FieldLabels labels {{"issuetype", "Issue Type"}, {"customfield_10016", "Story Points"}};
+	CHECK(DescribeError(e, labels) == "Issue Type: Specify a valid issue type. "
+	                                  "Story Points (customfield_10016): Operation value must be a number x: y");
+}
+
 TEST_CASE("a message that Jira gives twice is shown once", "[error]") {
 	auto e = ParseError(
 	    400,

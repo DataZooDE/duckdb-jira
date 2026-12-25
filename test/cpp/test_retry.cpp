@@ -120,3 +120,39 @@ TEST_CASE("the largest limit that the setting takes", "[retry]") {
 	CHECK(site.Ask({5, INT64_MAX}).attempt.response.status == 200);
 	CHECK(site.clock.Slept() == 90000);
 }
+
+static Attempt ForOneIssue(const std::string &retry_after) {
+	return Answer(429, {{"retry-after", retry_after}, {"ratelimit-reason", "jira-per-issue-on-write"}});
+}
+
+TEST_CASE("a 429 for one issue does not pause the site", "[retry]") {
+	Site once({ForOneIssue("5")});
+	CHECK(once.Ask({0, 120}, Repeat::NOT_PROCESSED_ONLY).attempt.response.status == 429);
+	CHECK(once.Left() == 0);
+	CHECK(once.traffic->governor.governor.Window() == 0); // and the governor's window is not halved
+	// the request itself is waited for and repeated, as the answer says that nothing happened
+	Site site({ForOneIssue("5"), Answer(200)});
+	const auto out = site.Ask({5, 120}, Repeat::NOT_PROCESSED_ONLY);
+	CHECK(out.attempt.response.status == 200);
+	CHECK(out.attempts == 2);
+	CHECK(site.clock.Slept() == 5000);
+}
+
+TEST_CASE("a long pause for one issue ends the request and nothing else", "[retry]") {
+	Site site({ForOneIssue("90")});
+	const auto out = site.Ask({5, 60}, Repeat::NOT_PROCESSED_ONLY);
+	CHECK(out.attempt.response.status == 429);
+	CHECK(out.attempts == 1);
+	CHECK(site.Left() == 0);
+	// the next request goes out at once
+	site.wire.answers = {Answer(200)};
+	CHECK(site.Ask({5, 60}).attempt.response.status == 200);
+	CHECK(site.clock.Slept() == 0);
+}
+
+TEST_CASE("other reasons of a 429 pause the site", "[retry]") {
+	Site site({Answer(429, {{"retry-after", "90"}, {"ratelimit-reason", "jira-burst-based"}})});
+	CHECK(site.Ask({5, 60}).attempts == 1);
+	CHECK(site.Left() == 90);
+	CHECK(site.traffic->governor.governor.Window() != 0);
+}
