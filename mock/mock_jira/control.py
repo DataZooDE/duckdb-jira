@@ -28,7 +28,7 @@ class Control:
     hidden_ends: str = "left_out"  # a link to an issue that the user cannot see; or "bare", "shown" (J-65, not measured)
     multi_valued: frozenset[str] = frozenset()  # more fields that limit a bulkfetch to 100 issues (J-66)
     linking: bool = True  # issue linking is switched on (J-71)
-    required_in_transition: dict[str, list[str]] = field(default_factory=dict)  # transition id: fields it requires (J-74)
+    required_in_transition: dict[str, list[str]] = field(default_factory=dict)  # transition id: fields it requires (J-142)
     max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
     log: list[dict[str, Any]] = field(default_factory=list)
     faults: Faults = field(default_factory=Faults)

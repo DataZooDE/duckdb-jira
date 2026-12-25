@@ -1,4 +1,4 @@
-"""GET /mypermissions: what the asker may do, anywhere or in one project (J-76)."""
+"""GET /mypermissions: what the asker may do, anywhere or in one project (J-143)."""
 
 from __future__ import annotations
 

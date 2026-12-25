@@ -27,7 +27,7 @@ def status(client, url):
     return client.get(url).json()["fields"]["status"]["name"]
 
 
-@pytest.mark.assumption("J-72")
+@pytest.mark.assumption("J-140")
 def test_a_bug_in_sup_cannot_jump_to_done(client):
     url = create(client)
     assert offered(client, url) == [("21", "In Progress", "In Progress")]
@@ -36,7 +36,7 @@ def test_a_bug_in_sup_cannot_jump_to_done(client):
     assert status(client, url) == "To Do"
 
 
-@pytest.mark.assumption("J-72")
+@pytest.mark.assumption("J-140")
 def test_two_ways_lead_to_done_and_one_back(client):
     url = create(client)
     assert move(client, url, "21").status_code == 204
@@ -48,7 +48,7 @@ def test_two_ways_lead_to_done_and_one_back(client):
     assert move(client, url, "11").status_code == 204 and status(client, url) == "To Do"
 
 
-@pytest.mark.assumption("J-72")
+@pytest.mark.assumption("J-140")
 @pytest.mark.parametrize("issuetype,project", [("Task", "SUP"), ("Story", "SUP"), ("Bug", "DEV")])
 def test_every_other_issue_goes_anywhere(client, issuetype, project):
     url = create(client, issuetype, project)
@@ -68,7 +68,7 @@ def names(answer):
     return {t["id"]: sorted(t.get("fields", {})) for t in answer}
 
 
-@pytest.mark.assumption("J-73")
+@pytest.mark.assumption("J-141")
 def test_the_screen_of_a_transition_to_done_holds_the_resolution(client):
     url = create(client)
     move(client, url, "21")
@@ -84,7 +84,7 @@ def test_the_screen_of_a_transition_to_done_holds_the_resolution(client):
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown expand 'nonsense'"])
 
 
-@pytest.mark.assumption("J-73")
+@pytest.mark.assumption("J-141")
 def test_a_resolution_goes_with_the_transition(client):
     url = create(client, "Task")
     assert move(client, url, "31", fields={"resolution": {"name": "Won't Do"}}).status_code == 204
@@ -94,7 +94,7 @@ def test_a_resolution_goes_with_the_transition(client):
     assert [(i["field"], i["toString"]) for i in log[-1]["items"]] == [("resolution", "Won't Do"), ("status", "Done")]
 
 
-@pytest.mark.assumption("J-73")
+@pytest.mark.assumption("J-141")
 @pytest.mark.parametrize("transition,fields,errors", [
     ("21", {"resolution": {"name": "Done"}},
      {"resolution": "Field 'resolution' cannot be set. It is not on the appropriate screen, or unknown."}),
@@ -107,7 +107,7 @@ def test_a_transition_refuses_what_is_not_on_its_screen(client, transition, fiel
     assert status(client, url) == "To Do"
 
 
-@pytest.mark.assumption("J-74")
+@pytest.mark.assumption("J-142")
 def test_a_field_can_be_required(client, mock):
     mock.post("/config", json={"required_in_transition": {"41": ["resolution", "assignee"]}}).raise_for_status()
     url = create(client)
@@ -132,7 +132,7 @@ def test_strict_mode_refuses_unknown_members_of_a_transition(client):
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown member 'historyMetadata'"])
 
 
-@pytest.mark.assumption("J-75")
+@pytest.mark.assumption("J-121")
 def test_a_bulk_fetch_brings_the_transitions(client):
     bug, task = create(client), create(client, "Task")
     keys = [u.rsplit("/", 1)[1] for u in (bug, task)]

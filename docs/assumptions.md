@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-76: what has been checked
+# API assumptions J-1 … J-143: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -110,11 +110,10 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-68 | Every status that an issue shows, and each `to_id` of its history, is in `/status`. A deleted status is not. | Measured (team, 2026-12-25) on issues of the run. A deleted status is **not checked** | `test_every_status_of_an_issue_and_of_its_history…` |
 | J-69 | An issue cannot be linked to itself; the same two issues can have two links of different type. | Measured (team, 2026-12-25) | `test_no_link_to_itself…` |
 | J-71 | With issue linking switched off, or not permitted, `issuelinks` is missing in `/field`. | **Not checked**; needs an administrator | `test_links.py`, `links.test` |
-| J-72 | A workflow can differ by issue type, offers only the transitions of the present status, and names them as it likes; several can lead to one status. A transition that is not open now is 400. The mock's rules are invented: a Bug in SUP goes To Do, In Progress, Done (`Close` 31 or `Reject` 41), back to To Do from In Progress and from Done. | **Not checked**; the text of the 400 for an existing transition of another status is assumed | `test_workflow.py` |
-| J-73 | A transition to a status of the category done has a screen with `resolution`, not required; without a value the resolution is `Done`. `GET transitions?expand=transitions.fields` names the screen's fields with `required`, `schema`, `operations`, and `allowedValues`. A field that is not on the screen is 400. | **Not checked** (M-10): the screen depends on the workflow; the texts are those of an edit | `test_workflow.py` |
-| J-74 | A transition can require fields; without one it is 400 with `<name> is required.` under the field id, and nothing changes. In the mock no field is required unless a test says so. | **Not checked** (M-10); the text is invented | `test_workflow.py` |
-| J-75 | `issue/bulkfetch` with `expand=transitions` gives each issue its open transitions, and like other costly expansions takes 100 issues. | **Not checked** (Atlassian's API document); `transitions.fields` as an expansion there is assumed | `test_workflow.py` |
-| J-76 | `GET /mypermissions` needs `permissions`; it answers each asked key with `havePermission`, with `projectKey` for that project. An unknown key is 400, a project that the user cannot see 404, and without a login everything is false. `ADMINISTER_PROJECTS` or `ADMINISTER` is the right that `notifyUsers=false` needs. | **Not checked** (Atlassian's API document); the error texts and the permission ids are invented | `test_permissions.py` |
+| J-140 | A workflow can differ by issue type, offers only the transitions of the present status, and names them as it likes; several can lead to one status. A transition that is not open now is 400. The mock's rules are invented: a Bug in SUP goes To Do, In Progress, Done (`Close` 31 or `Reject` 41), back to To Do from In Progress and from Done. | **Not checked**; the text of the 400 for an existing transition of another status is assumed | `test_workflow.py` |
+| J-141 | A transition to a status of the category done has a screen with `resolution`, not required; without a value the resolution is `Done`. `GET transitions?expand=transitions.fields` names the screen's fields with `required`, `schema`, `operations`, and `allowedValues`. A field that is not on the screen is 400. | **Not checked** (M-10): the screen depends on the workflow; the texts are those of an edit | `test_workflow.py` |
+| J-142 | A transition can require fields; without one it is 400 with `<name> is required.` under the field id, and nothing changes. In the mock no field is required unless a test says so. | **Not checked** (M-10); the text is invented | `test_workflow.py` |
+| J-143 | `GET /mypermissions` needs `permissions`; it answers each asked key with `havePermission`, with `projectKey` for that project. An unknown key is 400, a project that the user cannot see 404, and without a login everything is false. `ADMINISTER_PROJECTS` or `ADMINISTER` is the right that `notifyUsers=false` needs. | **Not checked** (Atlassian's API document); the error texts and the permission ids are invented | `test_permissions.py` |
 
 ## Measured times (M-2)
 
@@ -137,7 +136,7 @@ Creating 50 issues in one request: median 22.2 s (20.8 to 23.5, 5 requests); two
 ## Writes
 
 Measured (team, 2026-12-25) on issues of the run, all deleted; **not** in a company-managed project or as a second user. Contract tests come with
-package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-72 to J-81 are taken elsewhere.
+package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-140 to J-81 are taken elsewhere.
 
 | Id | Assumption | Status |
 |---|---|---|

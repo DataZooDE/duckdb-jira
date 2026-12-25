@@ -18,7 +18,7 @@ EXPANDS = ("transitions", "transitions.fields")  # the second brings the screens
 
 def ways(store, row: dict[str, Any]) -> list[tuple[str, str, int]]:
     """(id, name, target status) of each transition that is open now. Without rules for the type, or in a status that the
-    rules do not name, every status can be reached, under its own name (J-72)."""
+    rules do not name, every status can be reached, under its own name (J-140)."""
     rules = store.workflows.get((row["project"], row["issuetype"]), {})
     if row["status"] in rules:
         return [(str(number), name, target) for number, name, target in rules[row["status"]]]
@@ -31,8 +31,8 @@ def is_done(store, status: int) -> bool:
 
 
 def screen(store, control, transition: str, target: int) -> dict[str, bool]:
-    """The fields that a transition takes, and whether it requires them: the resolution on the way to done (J-73), and what
-    a test makes required (J-74)."""
+    """The fields that a transition takes, and whether it requires them: the resolution on the way to done (J-141), and what
+    a test makes required (J-142)."""
     found = {"resolution": False} if is_done(store, target) else {}
     return found | dict.fromkeys(control.required_in_transition.get(transition, []), True)
 

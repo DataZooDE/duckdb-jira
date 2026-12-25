@@ -24,7 +24,7 @@ OLD = 9000  # archived, without issues; a low id leaves the next ones to the pro
 TASK, BUG, STORY, EPIC, SUBTASK = 10001, 10002, 10003, 10004, 10005
 TODO, PROGRESS, DONE = 10010, 10011, 10012
 
-# The one workflow with rules: a defect in support goes step by step, and has two ways to Done (J-72).
+# The one workflow with rules: a defect in support goes step by step, and has two ways to Done (J-140).
 # status: (transition id, name, target) of what is open from there
 WORKFLOWS = {(SUP, BUG): {
     TODO: ((21, "In Progress", PROGRESS),),
