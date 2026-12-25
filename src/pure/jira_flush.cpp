@@ -1156,15 +1156,10 @@ struct Flush::State {
 			return;
 		}
 		const bool dead = login == LoginVerdict::DEAD;
-		if (dead && meaning == Meaning::REFUSED) { // the login, not the row
-			LoginDied();
-			for (auto i : step.changes) {
-				Skip(i, unread, status);
-			}
-			return;
-		}
-		if (changes[first].op == ChangeOp::INSERT) {
+		if (changes[first].op == ChangeOp::INSERT) { // each row has its own answer, also in a 400
 			CreatedRows(step, reply, dead);
+		} else if (dead && meaning == Meaning::REFUSED) { // the login, not the row
+			Skip(first, "Jira no longer accepts " + Login(), status);
 		} else if (meaning == Meaning::REFUSED) {
 			Say(first, Words(reply, labels));
 			End(first, ChangeStatus::REJECTED, status);

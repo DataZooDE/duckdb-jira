@@ -534,6 +534,10 @@ TEST_CASE("each answer to a change", "[flush][answers]") {
 		 "Jira answered 200: expected JSON, got HTML (a wrong site address, a login page or a proxy?)"},
 	    {Answer(404, PAGE_OF_A_PROXY), "unknown,skipped",
 		 "Jira answered 404: expected JSON, got HTML (a wrong site address, a login page or a proxy?)"},
+	    {Answer(429, PAGE_OF_A_PROXY), "unknown,skipped",
+		 "Jira answered 429: expected JSON, got HTML (a wrong site address, a login page or a proxy?)"},
+	    {Answer(401, PAGE_OF_A_PROXY), "unknown,skipped",
+		 "Jira answered 401: expected JSON, got HTML (a wrong site address, a login page or a proxy?)"},
 	    {Answer(400), "unknown,skipped", "Jira answered 400: status 400 with an empty body"},
 	    {Answer(302, "{}"), "unknown,skipped", "Jira answered 302: status 302 without a message"},
 	    {Answer(500, Refusal("Oops")), "unknown,skipped", "Jira answered 500: Oops"},
@@ -670,6 +674,14 @@ TEST_CASE("creates with a dead login", "[flush][login]") {
 		                           LoginVerdict::DEAD))
 		    .End();
 		CHECK(play.Outcomes() == "skipped,skipped");
+	}
+	SECTION("refused, but for a row that nobody can say") {
+		play.On("SEND 1,2", Answer(400,
+		                           R"({"issues":[],"errors":[{"status":400,"failedElementNumber":0},{"status":500,)"
+		                           R"("failedElementNumber":1}]})",
+		                           LoginVerdict::DEAD))
+		    .End();
+		CHECK(play.Outcomes() == "skipped,unknown");
 	}
 	SECTION("taken from nobody") {
 		play.On("SEND 1,2", Answer(201, Created({"21", "22"}), LoginVerdict::DEAD)).End();
@@ -1212,6 +1224,11 @@ TEST_CASE("a lost delete", "[flush][settle]") {
 			play.On(read, gone).On("PROJECT 10000", Answer(404, Refusal("No project"), LoginVerdict::DEAD));
 		}
 		play.End();
+		CHECK(play.Outcomes() == "unknown");
+	}
+	SECTION("nobody can say whose login found nothing") {
+		play.On(read, Answer(200, Issues({}), LoginVerdict::NOT_KNOWN)).On("LOGIN", Lost());
+		play.On("after 2000 " + read, gone).On("PROJECT 10000", Answer(200, PROJECT, LoginVerdict::DEAD)).End();
 		CHECK(play.Outcomes() == "unknown");
 	}
 	SECTION("the project vanished") {
