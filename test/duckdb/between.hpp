@@ -38,6 +38,8 @@ public:
 		};
 		server.Get(".*", forward);
 		server.Post(".*", forward);
+		server.Put(".*", forward);
+		server.Delete(".*", forward);
 		port = server.bind_to_any_port("127.0.0.1");
 		runner = std::thread([this] { server.listen_after_bind(); });
 		server.wait_until_ready();
@@ -54,10 +56,13 @@ private:
 	void Forward(const jira_test_httplib::Request &request, Response &response) {
 		jira_test_httplib::Client client(mock);
 		client.set_read_timeout(std::chrono::seconds(100));
-		const jira_test_httplib::Headers headers {{"Authorization", request.get_header_value("Authorization")}};
-		const auto answer = request.method == "GET"
-		                        ? client.Get(request.target, headers)
-		                        : client.Post(request.target, headers, request.body, "application/json");
+		jira_test_httplib::Request sent;
+		sent.method = request.method;
+		sent.path = request.target;
+		sent.headers = {{"Authorization", request.get_header_value("Authorization")},
+		                {"Content-Type", "application/json"}};
+		sent.body = request.body;
+		const auto answer = client.send(sent);
 		if (!answer) { // the mock dropped the connection: so do we
 			response.set_content_provider(4096, "application/json",
 			                              [](size_t, size_t, jira_test_httplib::DataSink &) { return false; });
