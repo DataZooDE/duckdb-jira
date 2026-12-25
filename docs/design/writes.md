@@ -159,6 +159,10 @@ This words the errors of today's version too, so package 5 is not invisible to u
 2. the transition, with `resolution` if it is on that transition's screen, and with columns of this UPDATE that the screen requires;
 3. an edit of `resolution`, if it is not on the screen or no transition is needed. Measured: with a transition without a screen Jira refuses it with 400 and the status stays; as an edit after it, it is stored (J-121, J-122).
 
+Two rules from package 4 for whoever stages (packages 9 and 10):
+statuses of team-managed projects are their own, so two projects can each have a "Done". If only a name was written, it is matched among the issue's own transitions and its present status
+(`Wish::to_id` stays empty), never through the site-wide list. And a field set to NULL counts as having no value, or clearing a required field would pass staging.
+A field that is only on the transition's screen and not editable otherwise is refused by Jira as an edit; whether such fields exist here is part of M-W9.
 So nothing is dropped. *Known limit:* this was measured in a team-managed project. Where a site does not allow `resolution` in edits, step 3 is `rejected` with Jira's words after the status has changed; COMMIT fails and says so (M-W9).
 `resolution` without `status` is a plain edit. `seq` counts changes, unique in the COMMIT, and the caps count changes. README: join on `seq` only after a single INSERT with ORDER BY.
 
@@ -214,6 +218,19 @@ tells them apart, `id` is that of the new comment or worklog, and `key` that of 
 | `unknown` | look first (P-5) |
 
 A row to send again is one `WHERE status IN ('rejected', 'skipped')`. `may_have_mailed` is NULL where nobody can know: the outcome is unknown.
+
+### What package 3 added to these rules
+
+- **Whoever stages** gives a new issue the id of its project in `seen.project_id`: without it a lost create is not looked for, and stays `unknown`. Its `transition_id` stays empty where the ways could not be known; the flush
+  then takes along what the screen requires from the other fields of the same UPDATE.
+- **The status after our own transition is the one it leads to** (P-19 says "the stored value"). If the issue is somewhere else afterwards, the transition is `different` and a later one of that issue is held back: a rule of the
+  workflow and a colleague look the same, and a colleague is not overwritten.
+- **An answer that is not clear is `unknown` before the login is looked at**: a 408 that names nobody can have come after the change, also if the token is dead a second later. HTML with a 429 or 401 is not clear either (P-8, from the top).
+- **Every lost change is looked for until the 30 s are over**, not only creates: an edit that is not to be seen yet may still be running.
+- **Order at the end:** first what was lost is settled, then transitions and new issues are read back. After a cancel or with a dead login nothing is read back: `applied`, `unverifiable`.
+- COMMIT succeeds if everything was `applied`, also if it was cancelled or the login died after the last change.
+- *Known limits:* an edit that Jira accepted and ignored is `applied`, `different` if somebody else changed the issue in the same second, as `updated` moved. A lost delete is `applied` if somebody moved the issue at
+  that moment to where this login cannot see it.
 
 ## 3. Modules
 

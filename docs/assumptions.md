@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-71: what has been checked
+# API assumptions J-1 … J-149: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -110,6 +110,16 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-68 | Every status that an issue shows, and each `to_id` of its history, is in `/status`. A deleted status is not. | Measured (team, 2026-12-25) on issues of the run. A deleted status is **not checked** | `test_every_status_of_an_issue_and_of_its_history…` |
 | J-69 | An issue cannot be linked to itself; the same two issues can have two links of different type. | Measured (team, 2026-12-25) | `test_no_link_to_itself…` |
 | J-71 | With issue linking switched off, or not permitted, `issuelinks` is missing in `/field`. | **Not checked**; needs an administrator | `test_links.py`, `links.test` |
+| J-140 | A workflow can differ by issue type, offers only the transitions of the present status, and names them as it likes; several can lead to one status. A transition that is not open now is 400. The mock's rules are invented: a Bug in SUP goes To Do, In Progress, Done (`Close` 31 or `Reject` 41), back to To Do from In Progress and from Done. | **Not checked**; the text of the 400 for an existing transition of another status is assumed | `test_workflow.py` |
+| J-141 | A transition to a status of the category done has a screen with `resolution`, not required; without a value the resolution is `Done`. `GET transitions?expand=transitions.fields` names the screen's fields with `required`, `schema`, `operations`, and `allowedValues`. A field that is not on the screen is 400. | **Not checked** (M-10): the screen depends on the workflow; the texts are those of an edit | `test_workflow.py` |
+| J-142 | A transition can require fields; without one it is 400 with `<name> is required.` under the field id, and nothing changes. In the mock no field is required unless a test says so. | **Not checked** (M-10); the text is invented | `test_workflow.py` |
+| J-143 | `GET /mypermissions` needs `permissions`; it answers each asked key with `havePermission`, with `projectKey` for that project. An unknown key is 400, a project that the user cannot see 404, and without a login everything is false. `ADMINISTER_PROJECTS` or `ADMINISTER` is the right that `notifyUsers=false` needs. | **Not checked** (Atlassian's API document); the error texts and the permission ids are invented | `test_permissions.py` |
+| J-144 | A write can have happened although its answer is a 5xx, a 408, a 429 with `RateLimit-Reason: jira-per-issue-on-write`, or a page of HTML from something in between. | **Not checked**; must not be provoked on a site. Only that the header value exists is from Atlassian's documentation | `test_faults.py` |
+| J-145 | `issue/bulk` can report a 5xx for one element while the others are made, and that element may have been made too. | **Not checked** | `test_faults.py` |
+| J-146 | The created issues of `issue/bulk` need not come in the order in which they were sent (J-120 saw them in order; it is not documented). | **Not checked** | `test_faults.py` |
+| J-147 | An edit can be answered as done and have changed nothing. | **Not checked** | `test_faults.py` |
+| J-148 | `update` of an edit and of a transition adds, changes and removes comments and worklogs, adds and removes links, and removes attachments, without a question about deleting. With `outwardIssue` the edited issue is the source of a new link. | **Not checked** (Atlassian's API document); the texts of the refusals are invented | `test_update.py` |
+| J-149 | In a project that is open to anonymous users, a write with a wrong token or without a login is made all the same: the answer is a 2xx without `X-AACCOUNTID` (with a wrong token also `X-Seraph-LoginReason`), and nobody is its author. | **Not checked**; needs such a project | `test_open_project.py` |
 
 ## Measured times (M-2)
 
@@ -132,7 +142,7 @@ Creating 50 issues in one request: median 22.2 s (20.8 to 23.5, 5 requests); two
 ## Writes
 
 Measured (team, 2026-12-25) on issues of the run, all deleted; **not** in a company-managed project or as a second user. Contract tests come with
-package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-72 to J-81 are taken elsewhere.
+package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-140 to J-81 are taken elsewhere.
 
 | Id | Assumption | Status |
 |---|---|---|
@@ -144,7 +154,7 @@ package 15 of [design/writes.md](design/writes.md); "mock" says that the mock ha
 | J-125 | The Sprint field takes null (200) and one number (200, reads back as a list); a list is a 400, `The Sprint (id) must be a number`. | Measured. Whether null leaves closed sprints is **not checked** |
 | J-126 | `/mypermissions?projectKey=&permissions=ADMINISTER_PROJECTS,ADMINISTER` answers `permissions.<KEY>.havePermission`. | Measured; both true for the test user. Which of them `notifyUsers=false` needs is from the documentation |
 | J-127 | Time per change, one after the other (median): edit with `returnIssue` 0.51 s, comment 0.36 s, transition 0.48 s, DELETE 0.73 s. | Measured, through the proxy |
-| J-128 | `notifyUsers=false` without the right to administer the project: refused, ignored, or the edit not made. | **Not checked**; needs a second user |
+| J-128 | `notifyUsers=false` without the right to administer the project: refused, ignored, or the edit not made. | **Not checked**; needs a second user. The mock can answer all three (`silent_without_right`): refused is 403 with an invented text, ignored is the default; a new worklog is treated the same. It records a mail for every create, edit, transition, delete, comment, worklog and link that changed something (`GET /__mock/mails`); who really gets mail depends on the notification scheme |
 | J-129 | In a service desk project a new comment is shown to the customer, unless it has the property `sd.public.comment` with `{"internal": true}`. | **Not checked** (from Atlassian's documentation) |
 | J-130 | A create takes null for `duedate`, `description`, `parent`, `assignee` and `components` (stored as an empty list). Null for `priority` is a 400, `Specify the Priority (name) in the string format`. An issue without a parent has no member `parent`. | Measured | `test_verify.cpp` |
 | J-131 | A document without content is stored as null by a create, and as an empty document by an edit; an edit to null gives an empty document too. An empty string is a 400. | Measured | `test_verify.cpp` |
