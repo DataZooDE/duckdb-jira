@@ -24,10 +24,16 @@ string JiraExtension::Name() {
 string JiraExtension::Version() const {
 	return "0.0.0";
 }
-//! As jira_extension.cpp has it; this program registers no catalog.
+//! As jira_extension.cpp has it, but only the tables whose rows come out of issues.
 const duckdb::vector<jira::TableSpec> &jira::FixedTables() {
-	static const duckdb::vector<jira::TableSpec> none;
-	return none;
+	static const duckdb::vector<jira::TableSpec> tables = [] {
+		duckdb::vector<jira::TableSpec> out;
+		jira::AddCommentTables(out);
+		jira::AddChangelogTable(out);
+		jira::AddLinkTable(out);
+		return out;
+	}();
+	return tables;
 }
 
 } // namespace duckdb
