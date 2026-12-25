@@ -1,0 +1,939 @@
+# name: test/sql/mock/sync_deletes.test
+# description: which issues jira_sync removes, which it keeps, and what it asks consent for
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+# --- P-5, P-11: an issue that no search lists stays, and its edit arrives in the same run
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	81	81	0	0	0	0	0	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"unlist": ["SUP-2", "SUP-3"]}, {"edit": "SUP-2", "fields": {"summary": "Seen by its id"}}]');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	3	0	1	2	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT id, summary, updated FROM (SELECT * FROM j.issues WHERE id NOT IN ('10034', '10035') UNION ALL SELECT * FROM j.issues WHERE id IN ('10034', '10035')) EXCEPT ALL SELECT id, summary, updated FROM lake.main.issues) UNION ALL (SELECT id, summary, updated FROM lake.main.issues EXCEPT ALL SELECT id, summary, updated FROM (SELECT * FROM j.issues WHERE id NOT IN ('10034', '10035') UNION ALL SELECT * FROM j.issues WHERE id IN ('10034', '10035'))));
+----
+0
+
+# --- P-5b: the proofs disagree
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10035"], "times": 99}]');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	0	2	0	0	0	Jira gave two answers about 1 issue (10035); it stays, and the next run reads it again
+
+query II
+SELECT count(*), (SELECT string_agg(issue_id, ' ') FROM lake._jira.sync_issues WHERE read_again) FROM lake.main.issues;
+----
+81	10035
+
+# it is read again though its `updated` lies before the window, and though nothing compares the ids
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"unlist": []}, {"edit_silently": "SUP-3", "fields": {"summary": "Read once more"}}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query IIII
+SELECT mode, rows_read, updated, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', reconcile_every := NULL);
+----
+incremental	3	1	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+# --- P-3b, P-3c: an issue that changed and is left out once comes in the same run, and nobody notices
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Left out in a incremental"}}');
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.differ AS SELECT (SELECT count(*) FROM (SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND id = '10034') AS n, (SELECT count(*) FROM (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND id = '10034') AS own;
+
+query I
+SELECT own FROM memory.main.differ;
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"]}]');
+
+query IIII
+SELECT mode, updated = 1, deleted, note FROM mirror();
+----
+incremental	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# twice, so in the last attempt too
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Left out twice in a incremental"}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"]}, {"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": 1}]');
+
+query IIII
+SELECT mode, updated = 0, deleted, note FROM mirror();
+----
+incremental	true	0	Jira left out 1 issue without saying why (10034); it stays, and the next run reads it again
+
+query II
+SELECT count(*), any_value(summary) FILTER (id = '10034') FROM lake.main.issues;
+----
+81	Left out in a incremental
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.differ AS SELECT (SELECT count(*) FROM (SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND id = '10034') AS n, (SELECT count(*) FROM (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND id = '10034') AS own;
+
+query I
+SELECT own FROM memory.main.differ;
+----
+1
+
+query IIII
+SELECT mode, updated = 1, deleted, note FROM mirror();
+----
+incremental	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Left out in a refresh"}}');
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.differ AS SELECT (SELECT count(*) FROM (SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND true) AS n, (SELECT count(*) FROM (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND true) AS own;
+
+query I
+SELECT own FROM memory.main.differ;
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"]}]');
+
+query IIII
+SELECT mode, updated = (SELECT n FROM memory.main.differ), deleted, note FROM mirror();
+----
+refresh	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# twice, so in the last attempt too
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Left out twice in a refresh"}}');
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.differ AS SELECT (SELECT count(*) FROM (SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND id <> '10034') AS n, (SELECT count(*) FROM (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND id <> '10034') AS own;
+
+query I
+SELECT own FROM memory.main.differ;
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"]}, {"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": 1}]');
+
+query IIII
+SELECT mode, updated = (SELECT n FROM memory.main.differ), deleted, note FROM mirror();
+----
+refresh	true	0	Jira left out 1 issue without saying why (10034); it stays, and the next run reads it again
+
+query II
+SELECT count(*), any_value(summary) FILTER (id = '10034') FROM lake.main.issues;
+----
+81	Left out in a refresh
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.differ AS SELECT (SELECT count(*) FROM (SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND true) AS n, (SELECT count(*) FROM (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND true) AS own;
+
+query I
+SELECT own FROM memory.main.differ;
+----
+1
+
+query IIII
+SELECT mode, updated = (SELECT n FROM memory.main.differ), deleted, note FROM mirror();
+----
+refresh	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# a new one that is left out is not there yet
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_issues": 1, "project": "SUP"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10082"], "times": 99}]');
+
+query III
+SELECT inserted, deleted, note FROM mirror();
+----
+0	0	Jira gave two answers about 1 issue (10082); it is missing here, and the next run reads it again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query III
+SELECT inserted, restored, note FROM mirror();
+----
+1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# and one that is deleted before it ever came leaves no trace
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_issues": 1, "project": "SUP"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10083"], "times": 99}]');
+
+query I
+SELECT inserted FROM mirror();
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "SUP-42"}');
+
+query IIII
+SELECT inserted, deleted, left_query, note FROM mirror();
+----
+0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query II
+SELECT count(*), count(*) FILTER (read_again) FROM lake._jira.sync_issues;
+----
+82	0
+
+# a first load too: the issue is missing, and the run says so
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "times": 99}]');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	80	80	0	0	0	0	0	Jira gave two answers about 1 issue (10034); it is missing here, and the next run reads it again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	0	1	0	0	1	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# --- issues that left the query need no consent
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": ["mirror"]}}', ', ') || ']' FROM range(1, 41) t(i)));
+
+query IIIIIIIII
+FROM mirror();
+----
+full	40	40	0	0	0	0	0	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": []}}', ', ') || ']' FROM range(1, 40) t(i)));
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	1	0	0	1	39	0	0	39 issues left the query
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM (SELECT * FROM j.issues WHERE 'mirror' IN labels) EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM (SELECT * FROM j.issues WHERE 'mirror' IN labels)));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": ["mirror"]}}', ', ') || ']' FROM range(1, 40) t(i)));
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	40	39	0	1	0	0	0	NULL
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+# but a loss does, if nothing would stay
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": []}}', ', ') || ']' FROM range(1, 40) t(i)));
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "SUP-40"}');
+
+statement error
+FROM mirror();
+----
+jira_sync: nothing of the 40 issues in lake.main.issues would stay: 1 is gone from Jira (deleted, or hidden from the user of secret 'j'), 39 left the query. If that is right: accept_empty := true
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: nothing of the 40 issues in lake.main.issues would stay: 1 is gone from Jira (deleted, or hidden from the user of secret 'j'), 39 left the query. If that is right: accept_empty := true
+
+# a new issue is enough
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-1", "fields": {"labels": ["mirror"]}}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	1	1	0	0	39	1	0	39 issues left the query
+
+# all of them left: the mirror is empty, and goes on
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-1", "fields": {"labels": []}}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	0	0	0	0	1	0	0	1 issue left the query
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	0	0	0	0	0	0	0	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-2", "fields": {"labels": ["mirror"]}}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	1	1	0	0	0	0	0	NULL
+
+# --- P-6: the query breaks during the run, and finds nothing without an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'sprint = "DEV Sprint 2"');
+
+query III
+SELECT mode, inserted > 5, note FROM mirror();
+----
+full	true	NULL
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+# before the changes are read
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-14", "fields": {"summary": "Would be missed"}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": 0, "do": {"rename_sprint": "DEV Sprint 2", "to": "Sprint B"}}]');
+
+statement error
+FROM mirror();
+----
+jira_sync: Jira cannot read this JQL: The value 'DEV Sprint 2' does not exist for the field 'sprint'. A search would give a wrong result, without an error
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: Jira cannot read this JQL: The value 'DEV Sprint 2' does not exist for the field 'sprint'. A search would give a wrong result, without an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_sprint": "Sprint B", "to": "DEV Sprint 2"}');
+
+# before the ids are listed
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-14", "fields": {"summary": "Would be missed"}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": 1, "do": {"rename_sprint": "DEV Sprint 2", "to": "Sprint B"}}]');
+
+statement error
+FROM mirror();
+----
+jira_sync: Jira cannot read this JQL: The value 'DEV Sprint 2' does not exist for the field 'sprint'. A search would give a wrong result, without an error
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: Jira cannot read this JQL: The value 'DEV Sprint 2' does not exist for the field 'sprint'. A search would give a wrong result, without an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_sprint": "Sprint B", "to": "DEV Sprint 2"}');
+
+# without a comparison too
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "do": {"rename_sprint": "DEV Sprint 2", "to": "Sprint B"}}]');
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'sprint = "DEV Sprint 2"', reconcile_every := NULL);
+----
+jira_sync: Jira cannot read this JQL: The value 'DEV Sprint 2' does not exist for the field 'sprint'. A search would give a wrong result, without an error
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+# and between the check of the run and the one of its scan: the text is still ours
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_sprint": "Sprint B", "to": "DEV Sprint 2"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/jql/parse", "skip": 1, "do": {"rename_sprint": "DEV Sprint 2", "to": "Sprint B"}}]');
+
+statement error
+FROM mirror();
+----
+jira_sync: Jira cannot read this JQL: The value 'DEV Sprint 2' does not exist for the field 'sprint'. A search would give a wrong result, without an error
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+# --- more issues are gone than a run removes by itself
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	40	40	0	0	0	0	0	NULL
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"delete": "SUP-' || i || '"}', ', ') || ']' FROM range(1, 22) t(i)));
+
+statement error
+FROM mirror();
+----
+jira_sync: 21 of the 40 issues in lake.main.issues are gone from Jira: deleted, or hidden from the user of secret 'j' (SUP: 21). A run removes up to 20 by itself. Check what the user may see; if they were deleted: max_delete := 21
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: 21 of the 40 issues in lake.main.issues are gone from Jira: deleted, or hidden from the user of secret 'j' (SUP: 21). A run removes up to 20 by itself. Check what the user may see; if they were deleted: max_delete := 21
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP', max_delete := 5);
+----
+jira_sync: 21 of the 40 issues in lake.main.issues are gone from Jira: deleted, or hidden from the user of secret 'j' (SUP: 21). max_delete allows 5. Check what the user may see; if they were deleted: max_delete := 21
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT deleted, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP', max_delete := 21);
+----
+21	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM (SELECT * FROM j.issues WHERE project.key = 'SUP') EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM (SELECT * FROM j.issues WHERE project.key = 'SUP')));
+----
+0
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+# all of them: no number is enough
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"delete": "SUP-' || i || '"}', ', ') || ']' FROM range(22, 41) t(i)));
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP', max_delete := 1000);
+----
+jira_sync: all 19 issues in lake.main.issues are gone from Jira: deleted, or hidden from the user of secret 'j'. If they were deleted: accept_empty := true
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query IIII
+SELECT mode, deleted, deletes_by, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP', accept_empty := true);
+----
+incremental	19	reconcile	NULL
+
+query II
+SELECT (SELECT count(*) FROM lake.main.issues), (SELECT count(*) FROM lake._jira.sync_issues);
+----
+0	0
+
+# --- deletes := 'none' keeps what is gone, but not what left
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror', deletes := 'none');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": ["mirror"]}}', ', ') || ']' FROM range(1, 6) t(i)));
+
+query IIIIIIIII
+FROM mirror();
+----
+full	5	5	0	0	0	0	0	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"delete": "SUP-1"}, {"edit": "SUP-2", "fields": {"labels": []}}]');
+
+query IIIII
+SELECT mode, left_query, deleted, deletes_by, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror', deletes := 'none', refresh_every := INTERVAL 0 SECONDS);
+----
+refresh	1	0	none	1 issue left the query; 1 issue is gone from Jira and was kept (deletes := 'none')
+
+query I
+SELECT string_agg(key, ' ' ORDER BY key) FROM lake.main.issues;
+----
+SUP-1 SUP-3 SUP-4 SUP-5
+
+# all of them
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"delete": "SUP-' || i || '"}', ', ') || ']' FROM range(3, 6) t(i)));
+
+query II
+SELECT deleted, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror', deletes := 'NONE', refresh_every := INTERVAL 0 SECONDS);
+----
+0	4 issues are gone from Jira and were kept (deletes := 'none')
+
+# --- E22: a project that is not visible any more
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	81	81	0	0	0	0	0	NULL
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"hide_projects": ["SUP"]}');
+
+statement error
+FROM mirror();
+----
+jira_sync: the user of secret 'j' does not see project SUP any more, which has 40 issues in lake.main.issues. If the project was deleted: accept_missing_projects := ['SUP']
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: the user of secret 'j' does not see project SUP any more, which has 40 issues in lake.main.issues. If the project was deleted: accept_missing_projects := ['SUP']
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', max_delete := 1000, accept_empty := true);
+----
+jira_sync: the user of secret 'j' does not see project SUP any more, which has 40 issues in lake.main.issues. If the project was deleted: accept_missing_projects := ['SUP']
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+# it is hidden only while the proofs run: the projects are asked for after them. One issue had come before
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"hide_projects": []}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/search/jql", "skip": 1, "do": {"hide_projects": ["SUP"]}}]');
+
+statement error
+FROM mirror();
+----
+jira_sync: the user of secret 'j' does not see project SUP any more, which has 39 issues in lake.main.issues. If the project was deleted: accept_missing_projects := ['SUP']
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query III
+SELECT mode, deleted, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', accept_missing_projects := ['sup']);
+----
+incremental	40	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# visible again: all of its issues come back
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"hide_projects": []}');
+
+query II
+SELECT inserted + restored, note FROM mirror();
+----
+40	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# --- P-23: archived issues stay as they are, and the others are updated
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"archive_project": "SUP"}, {"edit": "DEV-2", "fields": {"summary": "Not archived"}}]');
+
+query IIII
+SELECT updated, left_query, deleted, note FROM mirror();
+----
+1	0	0	project SUP is archived: its 40 issues stay as they are
+
+query II
+SELECT (SELECT count(*) FROM lake.main.issues), (SELECT summary FROM lake.main.issues WHERE key = 'DEV-2');
+----
+81	Not archived
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"archive_issue": "DEV-5"}]');
+
+query III
+SELECT left_query, deleted, note FROM mirror();
+----
+0	0	1 archived issue stays as it is; project SUP is archived: its 40 issues stay as they are
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"archive_issue": "DEV-6"}]');
+
+query III
+SELECT mode, left_query + deleted, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+----
+refresh	0	2 archived issues stay as they are; project SUP is archived: its 40 issues stay as they are
+
+query I
+SELECT count(*) FROM lake.main.issues;
+----
+81
+
+# --- E24: full := true has no guard but this one
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": ["mirror"]}}', ', ') || ']' FROM range(1, 4) t(i)));
+
+query IIIIIIIII
+FROM mirror();
+----
+full	3	3	0	0	0	0	0	NULL
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT '[' || string_agg('{"edit": "SUP-' || i || '", "fields": {"labels": []}}', ', ') || ']' FROM range(1, 4) t(i)));
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror', full := true);
+----
+jira_sync: full := true found no issue and would empty lake.main.issues, which has 3. If that is right: accept_empty := true
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: full := true found no issue and would empty lake.main.issues, which has 3. If that is right: accept_empty := true
+
+query III
+SELECT mode, rows_read, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'labels = mirror', full := true, accept_empty := true);
+----
+full	0	NULL
+
+query III
+SELECT (SELECT count(*) FROM lake.main.issues), generation, watermark FROM lake._jira.sync_state;
+----
+0	2	NULL
+
+# a mirror that was loaded empty finds what comes later, without a lower bound
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit_silently": "SUP-9", "fields": {"labels": ["mirror"]}}');
+
+query III
+SELECT mode, inserted, note FROM mirror();
+----
+incremental	1	NULL

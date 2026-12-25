@@ -1,0 +1,277 @@
+# name: test/sql/mock/sync_basic.test
+# description: jira_sync keeps a table equal to the issues: full, nothing changed, edited, new, deleted, and by hand
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '__TEST_DIR__/sync_basic.db' AS lake;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+# --- the first run reads everything
+
+query IIIIIIIIIIIII
+SELECT target, mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, deletes_by, watermark = (SELECT max(updated) FROM j.issues), conversion_failures, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+----
+lake.main.issues	full	81	81	0	0	0	0	0	none	true	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query II
+SELECT (SELECT string_agg(column_name || ' ' || column_type, ', ') FROM (DESCRIBE lake.main.issues)) = (SELECT string_agg(column_name || ' ' || column_type, ', ') FROM (DESCRIBE j.issues)), (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake');
+----
+true	4
+
+# the window of an hour before the watermark has one issue
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	1	0	0	1	0	0	0	NULL
+
+query II
+SELECT deletes_by, watermark = (SELECT max(updated) FROM lake.main.issues) FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+----
+reconcile	true
+
+# --- one edited, one new, one deleted, and all at once
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Seal leaks again"}}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	1	1	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_issues": 1, "project": "DEV"}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	1	0	1	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "SUP-3"}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	0	2	0	1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "DEV-4", "fields": {"labels": ["leak"]}}, {"add_issues": 2, "project": "SUP"}, {"delete": "DEV-1"}, {"delete": "HR-1"}, {"add_comment": "SUP-5"}, {"move": "SUP-7", "to": "DEV"}]');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	7	2	3	2	0	2	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query II
+SELECT summary, status.name FROM lake.main.issues WHERE key = 'SUP-2';
+----
+Seal leaks again	To Do
+
+# --- the state has what the texts of the design say
+
+query IIIIIIIII
+SELECT target, "table", query, fields, projects, rich_text, generation, target_rows, running_since FROM lake._jira.sync_state;
+----
+main.issues	issues	(empty)	NULL	NULL	text	1	81	NULL
+
+query III
+SELECT count(*), count(DISTINCT project_id), count(*) FILTER (read_again) FROM lake._jira.sync_issues;
+----
+81	3	0
+
+query IIII
+SELECT count(*), bool_and(committed), count(DISTINCT run_id), min(length(run_id)) FROM lake._jira.sync_runs;
+----
+7	true	7	16
+
+# --- what somebody does to the mirror is put right
+
+statement ok
+DELETE FROM lake.main.issues WHERE key = 'SUP-10';
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.differ AS SELECT (SELECT count(*) FROM (SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND true) AS n, (SELECT count(*) FROM (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) WHERE id IN (SELECT id FROM lake.main.issues) AND true) AS own;
+
+query I
+SELECT own FROM memory.main.differ;
+----
+0
+
+query IIIIIII
+SELECT mode, rows_read, inserted, updated = (SELECT n FROM memory.main.differ), deleted, restored, note FROM mirror();
+----
+refresh	81	0	true	0	1	lake.main.issues had 80 rows, not the 81 of the last run: everything was read again
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.issues EXCEPT ALL SELECT * FROM lake.main.issues) UNION ALL (SELECT * FROM lake.main.issues EXCEPT ALL SELECT * FROM j.issues));
+----
+0
+
+statement ok
+DELETE FROM lake.main.issues;
+
+query III
+SELECT mode, inserted + restored, note FROM mirror();
+----
+refresh	81	lake.main.issues had 0 rows, not the 81 of the last run: everything was read again
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+statement ok
+INSERT INTO lake.main.issues (id, key) VALUES ('9999999', 'SUP-9999');
+
+query IIIIIIIII
+FROM mirror();
+----
+refresh	81	0	0	81	0	1	0	lake.main.issues had 82 rows, not the 81 of the last run: everything was read again
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+statement ok
+DROP TABLE lake.main.issues;
+
+query IIIIIIIII
+FROM mirror();
+----
+full	81	81	0	0	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# --- the same file under another name is the same mirror
+
+statement ok
+DETACH lake;
+
+statement ok
+ATTACH '__TEST_DIR__/sync_basic.db' AS pond;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'pond.main.issues');
+
+query III
+SELECT mode, updated, note FROM mirror();
+----
+incremental	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM pond.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM pond.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+# --- some fields and a query: what every mirror needs is there too
+
+query II
+SELECT mode, inserted FROM jira_sync('j', 'issues', target := 'pond.main.support', query := 'project = SUP', fields := ['summary', 'status']);
+----
+full	40
+
+query I
+SELECT string_agg(column_name, ', ') FROM (DESCRIBE pond.main.support);
+----
+id, key, updated, summary, status
+
+query I
+SELECT count(*) FROM ((SELECT id, key, updated, summary, status FROM j.issues WHERE project.key = 'SUP') EXCEPT FROM pond.main.support);
+----
+0
+
+query II
+SELECT target, fields FROM pond._jira.sync_state ORDER BY ALL;
+----
+main.issues	NULL
+main.support	["id","key","updated","summary","status"]
+
+# --- a query without a condition is none
+
+query II
+SELECT mode, inserted FROM jira_sync('j', 'issues', target := 'pond.main.blank', query := '  ');
+----
+full	81
+
+# --- not yet, or not a mirror
+
+statement error
+CALL jira_sync('j', 'comments', target := 'pond.main.comments');
+----
+jira_sync: this version mirrors issues; comments are not built yet
+
+statement ok
+CREATE TABLE pond.main.mine AS SELECT 42 AS answer;
+
+statement error
+CALL jira_sync('j', 'issues', target := 'pond.main.mine');
+----
+jira_sync: pond.main.mine exists and is not a mirror (it is not in pond._jira.sync_state); choose another target, or drop it yourself
+
+statement error
+CALL jira_sync('j', 'issues', target := 'pond.main.mine', full := true);
+----
+jira_sync: pond.main.mine exists and is not a mirror (it is not in pond._jira.sync_state); choose another target, or drop it yourself
+
+query I
+FROM pond.main.mine;
+----
+42
+
+statement error
+CALL jira_sync('j', 'issues', target := 'temp.main.issues');
+----
+jira_sync: the target must not be temporary: the next run could not find it

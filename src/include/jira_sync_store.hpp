@@ -18,7 +18,7 @@ namespace jira {
 // Temporary tables of the internal connection. Stage creates them, whoever reads fills them, Apply takes them over.
 //! The columns of the target that are not gone, under their names in the mirror: every row of the issues in
 //! READ_ISSUES. A key that is there twice counts once, the newest of an issue; but a change of the changelog has no key
-//! per row, so its rows must be there once.
+//! per row, so its rows must be there once. The run may add columns of its own to it: Apply names those that it takes.
 extern const char *const READ_ROWS;
 extern const char *const READ_ISSUES; //!< issue_id, project_id, updated: the issues whose rows were read and came
 extern const char *const GONE_ISSUES; //!< issue_id, deleted BOOLEAN: to be removed; false for those that left the query
