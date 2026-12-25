@@ -646,6 +646,13 @@ TEST_CASE("a change that Jira puts off", "[write][pause]") {
 		CHECK(db.Asked(BULK) == 1);
 		CHECK(db.Asked(MYSELF) == 0);
 	}
+	SECTION("also a short pause comes back if a new look is needed") {
+		db.Faults(R"([{"path": "/rest/api/3/issue/bulk", "status": 429, "headers": {"Retry-After": "0"}}])");
+		const auto reply = WriterOf(db.con, site)->Write(Create(*site), NEVER, true);
+		CHECK(reply.http_status == 429);
+		CHECK(reply.retry_after == 0);
+		CHECK(db.Asked(BULK) == 1);
+	}
 	SECTION("for one issue: the others go on") {
 		db.Faults(R"([{"path": "/rest/api/3/issue/bulk", "status": 429,
 		               "headers": {"Retry-After": "60", "RateLimit-Reason": "jira-per-issue-on-write"}}])");
