@@ -154,6 +154,14 @@ INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'b
 ----
 Invalid Input Error: INSERT links: the relation 'blocks' is ambiguous: Blocks (outward) and Dependency (inward) have it. Make this link with jira_request
 
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issueLinkType", "set": {"issueLinkTypes": []}}]');
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+----
+IO Error: INSERT links: this site names no link types. Issue linking is switched off, or this login may not see them
+
 statement error
 INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-4');
 ----
@@ -211,7 +219,7 @@ SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-6", "to": "SUP"}]');
 statement error
 COMMIT;
 ----
-is now in project SUP
+1 of 1 changes was not sent; none was applied. First: link of DEV-1: DEV-6 is now in project SUP. See jira_last_commit()
 
 query I
 SELECT count(*) FROM writes();

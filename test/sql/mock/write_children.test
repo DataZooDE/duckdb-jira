@@ -183,6 +183,15 @@ INSERT INTO jw.comments (issue_key, body) VALUES ('SUP-2', 'for us only');
 ----
 Invalid Input Error: INSERT comments: SUP-2 is in a project of the type 'customer_service', where a new comment may be shown to a customer. Nothing was staged. To write an internal one: SELECT * FROM jira_request('jw'
 
+# nor one whose kind Jira does not say
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/", "set": {"projectTypeKey": null}}]');
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('SUP-2', 'for us only');
+----
+Invalid Input Error: INSERT comments: SUP-2 is in a project of the type that Jira does not name, where a new comment may be shown to a customer. Nothing was staged. To write an internal one: SELECT * FROM jira_request('jw'
+
 # a worklog is not shown to a customer
 statement ok
 INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('SUP-2', 60);
@@ -206,7 +215,7 @@ SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-2", "to": "SUP"}]');
 statement error
 COMMIT;
 ----
-is now in project SUP, where a new comment may be shown to a customer: run the statement again
+1 of 1 changes was not sent; none was applied. First: comment on DEV-2: DEV-2 is now in project SUP, where a new comment may be shown to a customer: run the statement again. See jira_last_commit()
 
 query II
 SELECT (SELECT count(*) FROM writes()), (SELECT status FROM jira_last_commit());
@@ -240,7 +249,7 @@ SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-6", "to": "SUP"}]');
 statement error
 COMMIT;
 ----
-is now in project SUP
+1 of 1 changes was not sent; none was applied. First: worklog on DEV-6: DEV-6 is now in project SUP. See jira_last_commit()
 
 query I
 SELECT count(*) FROM writes();
@@ -289,10 +298,18 @@ INSERT INTO jw.comments (issue_key, body) VALUES ('the pump', 'x');
 ----
 Invalid Input Error: INSERT comments: 'the pump' is not the key of an issue
 
+statement ok
+SET VARIABLE other = (SELECT id FROM jw.issues WHERE key = 'DEV-4');
+
 statement error
-INSERT INTO jw.comments (issue_key, issue_id, body) SELECT 'DEV-1', id, 'x' FROM jw.issues WHERE key = 'DEV-4';
+INSERT INTO jw.comments (issue_key, issue_id, body) VALUES ('DEV-1', getvariable('other'), 'x');
 ----
-name two different issues
+Invalid Input Error: INSERT comments: issue_key 'DEV-1' and issue_id '10004' name two different issues
+
+statement error
+INSERT INTO jw.comments (issue_id, body) VALUES ('DEV-1', 'x');
+----
+Invalid Input Error: INSERT comments: 'DEV-1' is not the id of an issue
 
 statement error
 INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-1', 'x') RETURNING id;
