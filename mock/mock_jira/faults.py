@@ -5,6 +5,12 @@ request on), issue_errors (ids or keys that an issue/bulkfetch cannot deliver; o
 message), status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
 arrive), set (members of the JSON answer to replace; null removes one), delay_ms.
 
+status and html answer instead of the request; with "after": true it is carried out first, and they replace its answer.
+
+Of a create of many: elements (positions that are reported as failed, with element_status, 500 if not given, and message; with
+"after": true their issues are made all the same) and reorder (the created issues come in the opposite order). Of an edit:
+ignore (it is answered as done and changes nothing).
+
 An issue in a path can be named by key or id, whatever the request uses. "exact": the path alone, not all that begin with it.
 """
 
@@ -21,7 +27,8 @@ from flask import Response
 from .changes import check
 from .errors import ApiError, error
 
-MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke", "exact"}
+MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke", "exact", "after", "elements",
+           "element_status", "reorder", "ignore"}
 
 
 class Fault:
@@ -33,6 +40,10 @@ class Fault:
         time.sleep(self.spec.get("delay_ms", 0) / 1000)
         if self.spec.get("drop") == "before":
             return _dropped()
+        return None if self.spec.get("after") else self.answer()
+
+    def answer(self) -> Response | None:
+        """The status or page that the fault orders."""
         if "html" in self.spec:
             return Response(self.spec["html"], self.spec.get("status", 200), mimetype="text/html")
         if "status" not in self.spec:
@@ -48,6 +59,11 @@ class Fault:
     def change(self, response: Response) -> Response:
         if self.spec.get("drop") == "after":
             return _dropped()
+        if self.spec.get("after") and (instead := self.answer()) is not None:
+            for name, value in response.headers.items():
+                if name.startswith("X-") and name not in instead.headers:
+                    instead.headers[name] = value
+            return instead
         if "cut" in self.spec:
             response.set_data(response.get_data()[:self.spec["cut"]])
         if "set" in self.spec and response.is_json:

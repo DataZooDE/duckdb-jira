@@ -16,7 +16,8 @@ from .errors import ApiError
 from .fields import BY_ID, FIELDS, SQL_TYPES, STORED, Field
 
 TABLES = {
-    "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR, archived BOOLEAN",
+    "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR, archived BOOLEAN, "
+               "type VARCHAR",  # NULL: software
     "person": "account_id VARCHAR, display_name VARCHAR, email VARCHAR, active BOOLEAN, time_zone VARCHAR, account_type VARCHAR",
     "issuetype": "id BIGINT, name VARCHAR, subtask BOOLEAN, level INTEGER",
     "status": "id BIGINT, name VARCHAR, category VARCHAR, description VARCHAR, "
@@ -37,6 +38,7 @@ TABLES = {
     "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
+    "attachment": "id BIGINT, issue_id BIGINT, filename VARCHAR",  # no file: what an update can remove
     "issuelink": "id BIGINT, blocker BIGINT, blocked BIGINT, kind VARCHAR",  # blocker: the outward end; kind NULL: Blocks
     "moved": "id BIGINT, key VARCHAR, issue_id BIGINT",  # the keys that moved issues had
     "property": "id BIGINT, kind VARCHAR, owner BIGINT, key VARCHAR, value VARCHAR",  # of issues, comments and worklogs
@@ -45,8 +47,10 @@ TABLES = {
 
 class Store:
     def __init__(self, data=seed) -> None:
-        """data: the module that fills the site; FIELD_NAMES are the labels it gives to custom fields."""
+        """data: the module that fills the site; FIELD_NAMES are the labels it gives to custom fields, WORKFLOWS the rules of
+        the transitions by project and issue type."""
         self.field_names: dict[str, str] = getattr(data, "FIELD_NAMES", {})
+        self.workflows: dict = getattr(data, "WORKFLOWS", {})
         self.lock = threading.RLock()
         self.con = duckdb.connect(config={"allocator_background_threads": True})
         for table, columns in TABLES.items():
