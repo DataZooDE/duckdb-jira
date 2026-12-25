@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-151: what has been checked
+# API assumptions J-1 … J-152: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -168,6 +168,7 @@ package 15 of [design/writes.md](design/writes.md); "mock" says that the mock ha
 | J-131 | A document without content is stored as null by a create, and as an empty document by an edit; an edit to null gives an empty document too. An empty string is a 400. | Measured | `test_verify.cpp` |
 | J-150 | Renaming a status or a sprint moves `updated` of no issue. | **Not checked** | `test_sync_support.py` |
 | J-151 | `issue/bulkfetch` brings an archived issue and those of an archived project; `archiveddate` is named in `fields` without being in `/field`, and only an archived issue has a value. Reading by id still shows them. | **Not checked** (assumed); needs an administrator (M-33) | `test_sync_support.py` |
+| J-152 | A custom field that is removed or hidden is not in `/field` and in no issue, also when `fields` names it, and JQL does not know it. It comes back with its values. | **Not checked** | `test_sync_support.py` |
 
 ## Not covered
 

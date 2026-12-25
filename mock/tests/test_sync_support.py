@@ -212,3 +212,29 @@ def test_an_archived_project_is_listed_only_on_request_and_keeps_its_issues(clie
     assert fields_of(client, "SUP-1", "project", "archiveddate")["archiveddate"] is None
     mock.post("/reset")
     assert "SUP-1" in search("project = SUP")
+
+
+# ---------------------------------------------------------------- a field that goes and comes back
+
+COOLANT = "customfield_10038"
+
+
+def field_ids(client):
+    return [f["id"] for f in client.get(f"{API}/field").json()]
+
+
+@pytest.mark.assumption("J-152")
+def test_a_hidden_field_is_nowhere_until_it_is_shown_again(client, mock, search):
+    key = search(f"cf[10038] IS NOT EMPTY")[0]
+    value = fields_of(client, key, COOLANT)[COOLANT]
+    change(mock, {"hide_field": COOLANT})
+    assert COOLANT not in field_ids(client)
+    assert COOLANT not in client.get(f"{API}/issue/{key}").json()["fields"]
+    one = client.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": [key], "fields": ["summary", COOLANT]}).json()["issues"][0]
+    assert list(one["fields"]) == ["summary"]
+    r = client.post(f"{API}/jql/parse", json={"queries": ["cf[10038] IS NOT EMPTY"]}).json()["queries"][0]
+    assert "does not exist" in r["errors"][0]
+    change(mock, {"show_field": COOLANT})
+    assert COOLANT in field_ids(client) and fields_of(client, key, COOLANT)[COOLANT] == value
+    r = mock.post("/change", json={"hide_field": "summary"})
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["no custom field 'summary'"])

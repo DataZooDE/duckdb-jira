@@ -189,7 +189,7 @@ class Renderer:
     def issue(self, row: dict[str, Any], wanted: list[str] | None = None) -> dict[str, Any]:
         """wanted: field ids; None for all of them."""
         fields = {f.id: self.value(f, row) for f in FIELDS
-                  if f.id != "issuekey" and (wanted is None or f.id in wanted) and (self.linking or f.id != "issuelinks")}
+                  if f.id != "issuekey" and (wanted is None or f.id in wanted) and f.id not in self.store.hidden_fields and (self.linking or f.id != "issuelinks")}
         # not a field of /field: it comes when it is named, and with *all for an archived issue (J-151)
         archived = self.store.archived_issues.get(row["id"])
         if wanted is None or "archiveddate" in wanted or (archived and "*all" in wanted):

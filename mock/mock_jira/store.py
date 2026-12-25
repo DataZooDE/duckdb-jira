@@ -76,6 +76,7 @@ class Store:
             self.hidden_issues: frozenset[int] = frozenset()
             self.administer_only: frozenset[str] = frozenset()  # projects that it may administer but not browse
             self.archived_issues: dict[int, dt.datetime] = {}  # issue id -> when it was archived (J-78)
+            self.hidden_fields: frozenset[str] = frozenset()  # removed or hidden: nobody is told of them (J-152)
             self.renamed = dict(self.field_names)  # field id -> the label it has now
 
     def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -133,16 +134,22 @@ class Store:
         return replace(f, name=self.renamed[field_id]) if field_id in self.renamed else f
 
     def fields(self) -> list[Field]:
-        return [self.field(f.id) for f in FIELDS]
+        return [self.field(f.id) for f in FIELDS if f.id not in self.hidden_fields]
 
     def clause(self, name: str) -> Field | None:
         """The field that a JQL name stands for."""
         return next((f for f in self.fields() if name.lower() in (c.lower() for c in f.describe()["clauseNames"])), None)
 
-    def rename_field(self, field_id: str, name: str) -> None:
+    def custom_field(self, field_id: str) -> str:
         if field_id not in BY_ID or not BY_ID[field_id].custom:
             raise ApiError(400, f"no custom field '{field_id}'")
-        self.renamed[field_id] = name
+        return field_id
+
+    def rename_field(self, field_id: str, name: str) -> None:
+        self.renamed[self.custom_field(field_id)] = name
+
+    def hide_field(self, field_id: str, hidden: bool) -> None:
+        self.hidden_fields = (self.hidden_fields - {field_id}) | ({self.custom_field(field_id)} if hidden else set())
 
     def touched(self, issue_id: int) -> None:
         """An issue was written: search sees it now, or after the lag."""

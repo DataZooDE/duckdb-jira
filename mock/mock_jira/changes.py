@@ -26,6 +26,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"administer_only": ["SUP"]}     (may be administered but not browsed: /project/search without action=browse lists it)
 {"archive_issue": "SUP-2"}   {"archive_project": "SUP"}    (read by id, found by no search; /project/search lists an
     archived project only with status=archived)
+{"hide_field": "customfield_10038"}   {"show_field": "customfield_10038"}   (out of /field, issues and JQL; values stay)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -53,7 +54,7 @@ VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "a
          "project_type", "edit_comment", "delete_comment", "edit_worklog", "delete_worklog", "edit_silently", "rename_status",
          "rename_sprint", "set_updated", "freeze_index", "thaw_index", "unlist",
          "hide_projects", "hide_issues", "administer_only",
-         "archive_issue", "archive_project")
+         "archive_issue", "archive_project", "hide_field", "show_field")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -313,6 +314,10 @@ def apply(store, changes: Any) -> None:
         elif "archive_project" in wanted:
             if not store.rows("UPDATE project SET archived = true WHERE key = ? RETURNING key", [wanted["archive_project"]]):
                 raise ApiError(400, f"no project '{wanted['archive_project']}'")
+        elif "hide_field" in wanted:
+            store.hide_field(wanted["hide_field"], True)
+        elif "show_field" in wanted:
+            store.hide_field(wanted["show_field"], False)
         elif "rename_status" in wanted:
             rename(store, "status", wanted["rename_status"], wanted["to"])
         elif "rename_sprint" in wanted:
