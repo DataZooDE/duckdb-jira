@@ -22,6 +22,8 @@ a fault. One change or a list of them, each a verb with its argument:
 {"set_updated": {"SUP-1": "2031-05-06T07:08:00.000+0000"}}       (also the future)
 {"freeze_index": true} ... {"thaw_index": true}     (no search filter takes in a write in between)
 {"unlist": ["SUP-1"]}     (no search lists them unless it reconciles them; replaces the list, [] shows all again)
+{"hide_projects": ["SUP"]}   {"hide_issues": ["SUP-2"]}      (the login of now sees them no more; [] shows all again)
+{"administer_only": ["SUP"]}     (may be administered but not browsed: /project/search without action=browse lists it)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -47,7 +49,8 @@ VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "a
          "add_users", "delete_project",
          "rename_project", "add_issues", "add_link", "delete_link", "add_attachment",
          "project_type", "edit_comment", "delete_comment", "edit_worklog", "delete_worklog", "edit_silently", "rename_status",
-         "rename_sprint", "set_updated", "freeze_index", "thaw_index", "unlist")
+         "rename_sprint", "set_updated", "freeze_index", "thaw_index", "unlist",
+         "hide_projects", "hide_issues", "administer_only")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -245,6 +248,13 @@ def rename(store, table: str, name: str, to: str) -> None:
         raise ApiError(400, f"no {table} '{name}'")
 
 
+def known_projects(store, keys: list[str]) -> frozenset[str]:
+    for key in keys:
+        if store.one("SELECT id FROM project WHERE key = ?", [key]) is None:
+            raise ApiError(400, f"no project '{key}'")
+    return frozenset(keys)
+
+
 def check(changes: Any) -> list[dict[str, Any]]:
     changes = changes if isinstance(changes, list) else [changes]
     for wanted in changes:
@@ -289,6 +299,12 @@ def apply(store, changes: Any) -> None:
             store.thaw()
         elif "unlist" in wanted:
             store.unlisted = frozenset(issue(key)["id"] for key in wanted["unlist"])
+        elif "hide_projects" in wanted:
+            store.hidden_projects = known_projects(store, wanted["hide_projects"])
+        elif "administer_only" in wanted:
+            store.administer_only = known_projects(store, wanted["administer_only"])
+        elif "hide_issues" in wanted:
+            store.hidden_issues = frozenset(issue(key)["id"] for key in wanted["hide_issues"])
         elif "rename_status" in wanted:
             rename(store, "status", wanted["rename_status"], wanted["to"])
         elif "rename_sprint" in wanted:

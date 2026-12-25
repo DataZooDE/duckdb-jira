@@ -16,6 +16,7 @@ class User:
     sees_restricted: bool = False
     may_delete: bool = False
     administers: bool = False  # Jira, and with it every project
+    hidden_issues: frozenset[int] = frozenset()  # that a test hid (changes.py)
 
 
 ANONYMOUS = User("")

@@ -15,7 +15,8 @@ from .render import Renderer
 from .store import Store
 
 PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue",
-              "projectKey", "projectId", "permissions"} | search.MEMBERS
+              "projectKey", "projectId", "permissions",
+              "action"} | search.MEMBERS
 
 
 @dataclass
@@ -57,6 +58,8 @@ def create_app(data: str = "default") -> Flask:
         g.needs_login = needs_login
         if g.fault and "do" in g.fault.spec:
             changes.apply(site.store, g.fault.spec["do"])
+        g.user = replace(g.user, hidden_issues=site.store.hidden_issues,
+                         hidden_projects=g.user.hidden_projects | site.store.hidden_projects | site.store.administer_only)
         if g.fault and (instead := g.fault.instead()) is not None:
             return instead
         g.render = Renderer(site.store, g.user.time_zone, request.host_url, site.control.locale,

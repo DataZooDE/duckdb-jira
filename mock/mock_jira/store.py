@@ -71,6 +71,10 @@ class Store:
             self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
             self.frozen = False  # the index takes nothing in until it is thawed
             self.unlisted: frozenset[int] = frozenset()  # issues that no search lists, unless it reconciles them
+            # what a test takes away from the login of now (changes.py)
+            self.hidden_projects: frozenset[str] = frozenset()
+            self.hidden_issues: frozenset[int] = frozenset()
+            self.administer_only: frozenset[str] = frozenset()  # projects that it may administer but not browse
             self.renamed = dict(self.field_names)  # field id -> the label it has now
 
     def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -96,7 +100,8 @@ class Store:
     def visible(user: User) -> str:
         """SQL condition on issue: what the user may browse."""
         hidden = ", ".join(f"'{key}'" for key in sorted(user.hidden_projects)) or "''"
-        return (f"project NOT IN (SELECT id FROM project WHERE key IN ({hidden}))"
+        issues = "".join(f" AND id <> {int(i)}" for i in sorted(user.hidden_issues))
+        return (f"project NOT IN (SELECT id FROM project WHERE key IN ({hidden})){issues}"
                 + ("" if user.sees_restricted else " AND NOT restricted"))
 
     def issues(self, user: User, ids_or_keys: list[str]) -> list[dict[str, Any]]:

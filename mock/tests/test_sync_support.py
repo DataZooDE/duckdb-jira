@@ -114,3 +114,43 @@ def test_reset_shows_the_index_everything_again(client, mock, search):
     mock.post("/reset")
     change(mock, {"edit": "SUP-2", "fields": {"labels": ["after"]}})
     assert "SUP-1" in search("project = SUP") and search("labels = after") == ["SUP-2"]
+
+
+# ---------------------------------------------------------------- what the login of now may see
+
+def projects(by, **params):
+    return [p["key"] for p in by.get(f"{API}/project/search", params=params).json()["values"]]
+
+
+def bulk(by, *keys):
+    r = by.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": list(keys), "fields": ["summary"]})
+    assert r.status_code == 200, r.text
+    return [i["key"] for i in r.json()["issues"]], r.json()["issueErrors"]
+
+
+@pytest.mark.assumption("J-27")
+def test_hidden_projects_and_issues(client, mock, search):
+    change(mock, {"hide_projects": ["DEV"]}, {"hide_issues": ["SUP-2"]})
+    assert projects(client, action="browse") == ["HR", "SUP"] == projects(client)
+    assert bulk(client, "DEV-1", "SUP-2", "SUP-3") == (["SUP-3"], [])
+    assert search("project in (SUP, DEV)").count("SUP-2") == 0 and search("project = SUP AND key != SUP-3")
+    assert client.get(f"{API}/issue/SUP-2").status_code == 404
+    change(mock, {"edit": "SUP-2", "fields": {"labels": ["unseen"]}})  # the changes of a test still reach them
+    change(mock, {"hide_projects": []}, {"hide_issues": []})
+    assert projects(client) == ["DEV", "HR", "SUP"]
+    assert bulk(client, "DEV-1", "SUP-2")[0] == ["DEV-1", "SUP-2"]
+
+
+def test_a_fault_can_hide_a_project_between_two_requests(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/issue/bulkfetch", "do": {"hide_projects": ["SUP"]}}])
+    assert bulk(client, "SUP-3") == ([], [])
+
+
+@pytest.mark.assumption("J-77")
+def test_browse_leaves_out_a_project_that_the_user_only_administers(client, mock):
+    change(mock, {"administer_only": ["DEV"]})
+    assert projects(client) == ["DEV", "HR", "SUP"] == projects(client, action="view")
+    assert projects(client, action="browse") == ["HR", "SUP"]
+    assert bulk(client, "DEV-1") == ([], [])
+    r = client.get(f"{API}/project/search", params={"action": "rule"})
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown action 'rule'"])
