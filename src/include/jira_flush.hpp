@@ -54,6 +54,7 @@ struct Step {
 	std::string page_token;               //!< FIND_CREATED: of the page before
 	size_t start_at = 0;                  //!< FIND_CHILD
 	Millis wait = 0;                      //!< before it, and it can be cancelled
+	Millis until = -1;                    //!< a later answer is of no use; -1: always of use
 	bool silent = false;                  //!< SEND: with notifyUsers=false
 	//! SEND: an answer 429, and a request that was not sent, come back instead of being repeated: what was read before
 	//! must be read again. For deletes, transitions and rich text.
