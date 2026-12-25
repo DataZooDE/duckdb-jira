@@ -117,3 +117,31 @@ def test_a_removed_link_moves_both_ends(client, mock):
 def test_permissions_by_the_id_of_a_project(client):
     r = client.get(f"{API}/mypermissions", params={"projectId": "10001", "permissions": "ADMINISTER_PROJECTS"})
     assert r.status_code == 200 and r.json()["permissions"]["ADMINISTER_PROJECTS"]["havePermission"]
+
+
+EMPTY = {"type": "doc", "version": 1, "content": []}
+
+
+@pytest.mark.assumption("J-130")
+def test_a_create_refuses_a_null_priority(client):
+    new = {"project": {"key": "SUP"}, "issuetype": {"name": "Task"}, "summary": "m", "priority": None}
+    r = client.post(f"{API}/issue", json={"fields": new})
+    assert (r.status_code, r.json()["errors"]) == (400, {"priority": "Specify the Priority (name) in the string format"})
+    r = client.post(f"{API}/issue/bulk", json={"issueUpdates": [{"fields": new}]})
+    assert (r.status_code, list(r.json()["errors"][0]["elementErrors"]["errors"])) == (400, ["priority"])
+
+
+@pytest.mark.assumption("J-131")
+def test_a_create_stores_an_empty_document_as_null(client):
+    assert fields(client, create(client, description=EMPTY))["description"] is None
+
+
+@pytest.mark.assumption("J-131")
+def test_an_edit_to_nothing_gives_an_empty_document(client):
+    full = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "x"}]}]}
+    url = create(client)
+    for nothing in (None, EMPTY):
+        assert client.put(url, json={"fields": {"description": full}}).status_code == 204
+        assert client.put(url, json={"fields": {"description": nothing}}).status_code == 204
+        assert fields(client, url)["description"] == EMPTY
+    assert client.put(url, json={"fields": {"description": ""}}).status_code == 400

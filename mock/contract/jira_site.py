@@ -57,6 +57,15 @@ class Redactor:
 REDACT = Redactor()
 
 
+def refusal(r: httpx.Response) -> str:
+    """The status and the fields that an answer refuses, without its texts: those can hold content of the site."""
+    try:
+        named = sorted(r.json()["errors"])
+    except Exception:  # no JSON, or another shape
+        named = []
+    return f"HTTP {r.status_code}" + (f", refused: {', '.join(named)}" if named else "")
+
+
 class Site:
     def __init__(self, url: str, user: str, token: str, project: str) -> None:
         self.project = project
@@ -91,7 +100,7 @@ class Site:
         while True:
             r = self.page(jql, **{"maxResults": 1000, "fields": ["id"], **more},
                           **({"nextPageToken": token} if token else {}))
-            assert r.status_code == 200, REDACT(f"{jql}: HTTP {r.status_code} {r.text[:300]}")
+            assert r.status_code == 200, f"search: {refusal(r)}"
             found += [i["id"] for i in r.json()["issues"]]
             token = r.json().get("nextPageToken")
             if not token:
@@ -104,7 +113,7 @@ class Site:
 
     def create(self, summary: str, **more: Any) -> dict[str, str]:
         r = self.post(f"{API}/issue", self.fields(summary, **more))
-        assert r.status_code == 201, REDACT(f"create: HTTP {r.status_code} {r.text[:300]}")
+        assert r.status_code == 201, f"create: {refusal(r)}"
         return self.own(r.json())
 
     def create_many(self, updates: list[dict[str, Any]]) -> httpx.Response:
@@ -120,7 +129,7 @@ class Site:
 
     def edit(self, issue: str, **fields: Any) -> None:
         r = self.request("PUT", f"{API}/issue/{issue}", {"notifyUsers": "false"}, {"fields": fields})
-        assert r.status_code == 204, REDACT(f"edit: HTTP {r.status_code} {r.text[:300]}")
+        assert r.status_code == 204, f"edit: {refusal(r)}"
 
     def delete(self, issue: str) -> int:
         return self.request("DELETE", f"{API}/issue/{issue}", {"deleteSubtasks": "true"}).status_code

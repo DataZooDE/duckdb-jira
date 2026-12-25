@@ -46,7 +46,7 @@ FROM jw.issues WHERE key = 'DEV-6';
 ----
 Every "kind"	true	Highest	Priya Raman	Tomasz Wrona	DEV-1	[API, Firmware]	true	2027-03-31	2.5	true	S2	[EMEA]	[2]	Task
 
-# --- NULL clears each of them
+# --- NULL clears each of them; Jira keeps a cleared document as an empty one (J-131)
 
 statement ok
 UPDATE jw.issues SET description = NULL, assignee = NULL, components = NULL, labels = NULL, due_date = NULL, story_points = NULL, promised_at = NULL, severity_10035 = NULL, regions = NULL
@@ -60,7 +60,7 @@ applied	matched
 query IIIIIIIII
 SELECT description, assignee, len(components.id), len(labels), due_date, story_points, promised_at, severity_10035, len(regions.id) FROM jw.issues WHERE key = 'DEV-6';
 ----
-NULL	NULL	0	0	NULL	NULL	NULL	NULL	0
+(empty)	NULL	0	0	NULL	NULL	NULL	NULL	0
 
 # --- an id and a name that disagree: Jira goes by the id, and the log says so
 
@@ -160,4 +160,4 @@ UPDATE jw.issues SET description = NULL WHERE key = 'DEV-7';
 query I
 SELECT description FROM docs.issues WHERE key = 'DEV-7';
 ----
-NULL
+{"type":"doc","version":1,"content":[]}

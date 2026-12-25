@@ -84,7 +84,8 @@ def test_edit(client):
                    params={"notifyUsers": "false"})
     assert (r.status_code, r.content) == (204, b"")
     after = read(client, "SUP-2")
-    assert (after["summary"], after["labels"], after["assignee"], after["description"]) == ("Neu", [], None, None)
+    assert (after["summary"], after["labels"], after["assignee"], after["description"]) == (
+        "Neu", [], None, {"type": "doc", "version": 1, "content": []})  # J-131
     assert after["updated"] > before["updated"] and after["status"] == before["status"]
     assert client.put(f"{API}/issue/SUP-2", json={"fields": {"status": {"name": "Done"}}}).status_code == 400
     assert client.put(f"{API}/issue/SUP-99999", json={"fields": {}}).status_code == 404

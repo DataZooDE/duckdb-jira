@@ -21,6 +21,15 @@ from .write_fields import FieldError, FieldWriter, check_document, parse_time
 MAX_CREATE = 50
 MULTI_VALUED = {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}  # measured for all fields of a site (J-66)
 SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", "transitions", "versionedRepresentations"}
+EMPTY_DOCUMENT = json.dumps({"type": "doc", "version": 1, "content": []})
+
+
+def documents(values: dict[str, Any], nothing: str | None) -> dict[str, Any]:
+    """A document without content is stored by a create as null, and by an edit, also one to null, as an empty one (J-131)."""
+    for name, value in values.items():
+        if BY_ID[name].kind == "adf" and (value is None or not json.loads(value)["content"]):
+            values[name] = nothing
+    return values
 
 
 def register(app: Flask, site) -> None:
@@ -39,8 +48,12 @@ def register(app: Flask, site) -> None:
     # ---------------------------------------------------------------- create
     def create_one(update: dict[str, Any]) -> dict[str, str]:
         writer = FieldWriter(store, g.user)
-        values, errors = writer.prepare(update.get("fields", {}))
+        sent = update.get("fields", {})
+        values, errors = writer.prepare(sent)
+        if not errors and "priority" in sent and sent["priority"] is None:  # J-130
+            errors = {"priority": "Specify the Priority (name) in the string format"}
         if not errors:
+            documents(values, None)
             if not (values.get("summary") or "").strip():
                 raise ApiError(400, "Summary: Summary is required.", summary="Summary is required.")
             errors = {n: m for n, m in (("project", "valid project is required"), ("issuetype", "Specify a valid issue type"))
@@ -106,6 +119,7 @@ def register(app: Flask, site) -> None:
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
             raise ApiError(400, **errors)
+        documents(values, EMPTY_DOCUMENT)
         actions = updates.prepare(store, row, sent.get("update"))
         asked = "ignore" if g.fault and g.fault.spec.get("ignore") else notify.asked_silently(site.control)
         if asked != "ignore":
