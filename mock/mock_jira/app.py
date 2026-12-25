@@ -72,8 +72,8 @@ def create_app(data: str = "default") -> Flask:
         return None
 
     def asked_issues() -> set[str]:
-        """The issues that a bulkfetch asks for, by what was written and by id and key."""
-        if not request.path.endswith("/issue/bulkfetch"):
+        """The issues that a bulkfetch, of issues or of changelogs, asks for: by what was written and by id and key."""
+        if not request.path.endswith(("/issue/bulkfetch", "/changelog/bulkfetch")):
             return set()
         sent = request.get_json(silent=True)
         written = [str(i) for i in sent.get("issueIdsOrKeys", [])] if isinstance(sent, dict) else []

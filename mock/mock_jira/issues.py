@@ -209,6 +209,11 @@ def register(app: Flask, site) -> None:
         return add_child("worklog", id_or_key, sent.get("properties"), notify.asked_silently(site.control), comment=comment, started=started, seconds=sent["timeSpentSeconds"])
 
     # ---------------------------------------------------------------- many issues at once
+    def omitted(row: dict[str, Any]) -> bool:
+        """A fault leaves this issue out of the answer, and no error names it (J-35, J-79)."""
+        names = {str(i).upper() for i in g.fault.spec.get("omit", [])} if g.fault else set()
+        return bool(names & {str(row["id"]), row["key"]})
+
     @app.post(f"{API}/issue/bulkfetch")
     def bulk_fetch() -> Response:
         sent = body()
@@ -221,7 +226,7 @@ def register(app: Flask, site) -> None:
         if not 0 < len(ids) <= limit:
             raise BareError(400, f"You are requesting to load too many issues. You may only load a maximum of {limit:,} issues by ID "
                                  "or key at a time.")
-        rows = store.issues(g.user, ids)
+        rows = [r for r in store.issues(g.user, ids) if not omitted(r)]
         failing = {str(i).upper() for i in g.fault.spec.get("issue_errors", [])} if g.fault else set()
         failed = [r for r in rows if failing & {str(r["id"]), r["key"]}]
         asked = sent.get("properties") or []
@@ -257,7 +262,7 @@ def register(app: Flask, site) -> None:
         if len(sent.get("fieldIds") or []) > 10:
             raise ApiError(400, "Mock: at most 10 field ids can be given.")
         known_fields(sent.get("fieldIds") or [])
-        found = [r["id"] for r in store.issues(g.user, ids)]
+        found = [r["id"] for r in store.issues(g.user, ids) if not omitted(r)]
         rows = store.rows("SELECT *, epoch_us(created) AS us FROM changelog WHERE issue_id IN (SELECT unnest(?::BIGINT[])) "
                           "ORDER BY issue_id, created DESC, id DESC",
                           [found])

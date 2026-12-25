@@ -154,3 +154,31 @@ def test_browse_leaves_out_a_project_that_the_user_only_administers(client, mock
     assert bulk(client, "DEV-1") == ([], [])
     r = client.get(f"{API}/project/search", params={"action": "rule"})
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["mock strict mode: unknown action 'rule'"])
+
+
+# ---------------------------------------------------------------- issues that an answer leaves out without saying so
+
+def changelog_of(client, *keys):
+    r = client.post(f"{API}/changelog/bulkfetch", json={"issueIdsOrKeys": list(keys)})
+    assert r.status_code == 200, r.text
+    return {int(i["issueId"]) for i in r.json()["issueChangeLogs"]}
+
+
+@pytest.mark.assumption("J-35")
+def test_a_bulk_fetch_can_leave_issues_out_without_an_error(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/issue/bulkfetch", "omit": ["SUP-2"], "times": 2}])
+    assert bulk(client, "SUP-3") == (["SUP-3"], [])  # does not ask for it, and does not count
+    sup2, = ids(client, "SUP-2")
+    assert bulk(client, "SUP-2", "SUP-3") == (["SUP-3"], [])
+    assert bulk(client, str(sup2)) == ([], [])
+    assert bulk(client, "SUP-2") == (["SUP-2"], [])
+
+
+@pytest.mark.assumption("J-79")
+def test_the_bulk_changelog_can_leave_issues_out_on_its_own(client, mock):
+    two, three = ids(client, "DEV-2", "DEV-3")
+    assert changelog_of(client, "DEV-2", "DEV-3") == {two, three}
+    mock.post("/faults", json=[{"path": f"{API}/changelog/bulkfetch", "omit": [str(two)]}])
+    assert bulk(client, "DEV-2")[0] == ["DEV-2"]
+    assert changelog_of(client, "DEV-2", "DEV-3") == {three}
+    assert changelog_of(client, "DEV-2", "DEV-3") == {two, three}

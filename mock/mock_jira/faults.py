@@ -2,7 +2,8 @@
 
 do (changes made before the request is carried out, see changes.py), revoke (the asker's login stops working, from this
 request on), issue_errors (ids or keys that an issue/bulkfetch cannot deliver; only a request that asks for one of them counts; with
-message), status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
+message), omit (ids or keys that an issue/bulkfetch or changelog/bulkfetch leaves out without saying so; only a request
+that asks for one of them counts), status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
 arrive), set (members of the JSON answer to replace; null removes one), delay_ms.
 
 status and html answer instead of the request; with "after": true it is carried out first, and they replace its answer.
@@ -28,7 +29,7 @@ from .changes import check
 from .errors import ApiError, error
 
 MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke", "exact", "after", "elements",
-           "element_status", "reorder", "ignore"}
+           "element_status", "reorder", "ignore", "omit"}
 
 
 class Fault:
@@ -90,7 +91,7 @@ class Faults:
                 named = fits(path, f["path"]) or fits(by_id(path), by_id(f["path"]))
                 if f["times"] <= 0 or not named or f.get("method", method) != method:
                     continue
-                if "issue_errors" in f and not asked & {str(i).upper() for i in f["issue_errors"]}:
+                if any(n in f and not asked & {str(i).upper() for i in f[n]} for n in ("issue_errors", "omit")):
                     continue
                 if f["skip"] > 0:
                     f["skip"] -= 1
