@@ -35,6 +35,8 @@ struct FetchedPage {
 	//! In neither list. For KEYS at most so many, as an old and a new key can lead to the same issue.
 	size_t gone = 0;
 	size_t outside = 0; //!< of another project
+	//! IDS: those of `gone` and `outside`, in the order asked for. KEYS: none, as nobody can tell which key it was.
+	std::vector<std::string> unread;
 };
 
 //! The body of a 200, which is moved from. False with an error text; out is only written on success. For IDS each asked

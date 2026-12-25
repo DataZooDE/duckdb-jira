@@ -72,6 +72,8 @@ SentFilters SentNow(ClientContext &context, Site &site, const IssueScanBind &bin
 string DescribeJql(const IssueScanBind &bind);
 
 using MakeBlock = std::function<std::unique_ptr<datazoo::http::PageSource>(std::vector<std::string> ids_or_keys)>;
+//! For scan.unread, before anything is read: null if nobody listens (jira_unread.hpp).
+shared_ptr<UnreadScan> BeginUnread(ClientContext &context, const SentFilters &sent);
 //! The issues that `sent` names, or else those that a search lists, in blocks of scan.rule.
 void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
                 const MakeBlock &make);

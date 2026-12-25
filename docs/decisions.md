@@ -335,6 +335,19 @@ The search answer can also carry `warnings`, among them that the result was cut 
   of a filter that finds nothing. So `issuekey` is filtered by DuckDB alone. A filter without a value (an empty list) reads nothing.
 - **A heavy page of changes is not asked for in smaller ones** (`maxResults` is not sent): an answer over the size limit is an error.
 
+## What a scan did not get (package S9 of `jira_sync`)
+
+- **A report per query, not a set per connection.** A connection of our own listens (`UnreadIssues::Listen`); DuckDB's `QueryBegin` starts a new report, and `Take()` hands out the one
+  of the last query, once. So whoever forgets to take it, or runs another statement in between, gets one that is empty *and not complete*, never that of another query.
+- **`complete` is said, not assumed.** Only if the query succeeded, and every scan of it asked by id and handed out its last row. After a LIMIT that stopped it, an error or an interrupt some blocks were never
+  asked for, and an empty set would read as "nothing is missing".
+- **Not complete either:** a scan by key, as an issue can come under another key than the one asked for; one that a search alone answers; and a changelog of listed issues.
+- **`issueErrors` are not in it:** such an issue is asked for again, and if it never comes, the query fails with its id.
+- **The changelog says nothing about `changelog/bulkfetch`** (J-79). By id, `issue/bulkfetch` comes first and shows what is missing; an issue that only the changelog left out looks like
+  one without changes. `jira_sync` has to compare with the history that it has.
+- **Rows of an issue in the report can have come:** its list of comments has several pages, and it went between two of them.
+- **Users pay nothing:** without a listener a scan looks once whether there is one, and its blocks and listing are the ones from before. With one they are wrapped.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of
