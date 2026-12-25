@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 #include "jira_sync_plan.hpp"
@@ -140,9 +141,9 @@ std::string Text(const RunKind &kind) {
 
 //! A mirror of 40 rows; everything was read and compared at `last`.
 std::string KindAt(const SyncOptions &options, int64_t last, int64_t rows_now = 40,
-                   const std::vector<std::string> &added = {}) {
+                   const std::vector<std::string> &added = {}, const ProjectChange &projects = {}) {
 	const MirrorState state = {last, last, last, 40};
-	return Text(KindOfRun(options, &state, rows_now, added, NOW, TARGET));
+	return Text(KindOfRun(options, &state, rows_now, added, projects, NOW, TARGET));
 }
 
 } // namespace
@@ -150,11 +151,11 @@ std::string KindAt(const SyncOptions &options, int64_t last, int64_t rows_now = 
 TEST_CASE("a run is full without a state, without a target, or if asked for", "[sync]") {
 	SyncOptions options;
 	const MirrorState state = {NOW - DAY, NOW - DAY, NOW - DAY, 40};
-	CHECK(Text(KindOfRun(options, nullptr, -1, {}, NOW, TARGET)) == "full |");
-	CHECK(Text(KindOfRun(options, nullptr, 40, {"a"}, NOW, TARGET)) == "full |");
-	CHECK(Text(KindOfRun(options, &state, -1, {"a"}, NOW, TARGET)) == "full |");
+	CHECK(Text(KindOfRun(options, nullptr, -1, {}, {}, NOW, TARGET)) == "full |");
+	CHECK(Text(KindOfRun(options, nullptr, 40, {"a"}, {}, NOW, TARGET)) == "full |");
+	CHECK(Text(KindOfRun(options, &state, -1, {"a"}, {}, NOW, TARGET)) == "full |");
 	options.full = true;
-	CHECK(Text(KindOfRun(options, &state, 38, {"a"}, NOW, TARGET)) == "full |"); // more than a refresh
+	CHECK(Text(KindOfRun(options, &state, 38, {"a"}, {}, NOW, TARGET)) == "full |"); // more than a refresh
 }
 
 TEST_CASE("everything is read again when the time has come", "[sync]") {
@@ -215,9 +216,9 @@ TEST_CASE("the ids are compared as often as the options say", "[sync]") {
 	const MirrorState state = {NOW, NOW - DAY, NOW - 3 * DAY, 40};
 	options = SyncOptions();
 	options.reconcile_every = 2 * DAY;
-	CHECK(Text(KindOfRun(options, &state, 40, {}, NOW, TARGET)) == "|");
+	CHECK(Text(KindOfRun(options, &state, 40, {}, {}, NOW, TARGET)) == "|");
 	options.refresh_every = 3 * DAY;
-	CHECK(Text(KindOfRun(options, &state, 40, {}, NOW, TARGET)) == "refresh compare |");
+	CHECK(Text(KindOfRun(options, &state, 40, {}, {}, NOW, TARGET)) == "refresh compare |");
 }
 
 TEST_CASE("a new column or a target that was changed is a refresh with a note", "[sync]") {
@@ -243,6 +244,29 @@ TEST_CASE("a new column or a target that was changed is a refresh with a note", 
 	CHECK(KindAt(SyncOptions(), NOW - 7 * DAY, 38, {"team"}) == "refresh compare |");
 }
 
+TEST_CASE("new projects are a refresh, and dropped ones need a comparison", "[sync]") {
+	SyncOptions options;
+	options.reconcile_every = 2 * DAY;
+	const ProjectChange grown = {{{"7", "NEW"}}, {}}, shrunk = {{}, {{"1", "OLD"}}};
+	const std::string note = "added project NEW: everything was read again";
+	CHECK(KindAt(options, NOW, 40, {}, grown) == "refresh compare |" + note);
+	CHECK(KindAt(options, NOW - 7 * DAY, 40, {}, grown) == "refresh compare |" + note); // the mirror has grown
+	CHECK(KindAt(options, NOW, 40, {}, {{{"7", "NEW"}, {"8", "OPS"}}, {}}) ==
+	      "refresh compare |added projects NEW, OPS: everything was read again");
+	CHECK(KindAt(options, NOW, 38, {"team"}, grown) ==
+	      "refresh compare |added team: everything was read again; " + note +
+	          "; lake.main.issues had 38 rows, not the 40 of the last run: everything was read again");
+
+	// without it the issues would stay, though the binding does not have their project any more
+	CHECK(KindAt(options, NOW) == "|");
+	CHECK(KindAt(options, NOW, 40, {}, shrunk) == "compare |");
+	options.reconcile_scheduled = options.refresh_scheduled = false;
+	options.deletes = "none";
+	CHECK(KindAt(options, NOW, 40, {}, shrunk) == "compare |");
+	options.full = true;
+	CHECK(KindAt(options, NOW, 40, {}, grown) == "full |");
+}
+
 // Issues that a run did not find
 
 TEST_CASE("the fate of an issue, for every combination of the proofs", "[sync]") {
@@ -251,34 +275,42 @@ TEST_CASE("the fate of an issue, for every combination of the proofs", "[sync]")
 	struct Row {
 		Evidence evidence; // fetched, matches, in_scope, archived
 		Fate with_query, without;
+		bool can_be_dropped; // else a dropped project changes nothing
 	};
 	const Row rows[] = {
 	    // neither has it; in_scope says nothing then
-	    {{false, false, false, false}, DELETED, DELETED},
-	    {{false, false, true, false}, DELETED, DELETED},
-	    {{false, false, false, true}, ARCHIVED, ARCHIVED},
-	    {{false, false, true, true}, ARCHIVED, ARCHIVED},
+	    {{false, false, false, false, false}, DELETED, DELETED, true},
+	    {{false, false, true, false, false}, DELETED, DELETED, true},
+	    {{false, false, false, true, false}, ARCHIVED, ARCHIVED, true},
+	    {{false, false, true, true, false}, ARCHIVED, ARCHIVED, true},
 	    // only the search
-	    {{false, true, false, false}, CONTRADICTION, CONTRADICTION},
-	    {{false, true, true, false}, CONTRADICTION, CONTRADICTION},
-	    {{false, true, false, true}, CONTRADICTION, CONTRADICTION},
-	    {{false, true, true, true}, CONTRADICTION, CONTRADICTION},
+	    {{false, true, false, false, false}, CONTRADICTION, CONTRADICTION, false},
+	    {{false, true, true, false, false}, CONTRADICTION, CONTRADICTION, false},
+	    {{false, true, false, true, false}, CONTRADICTION, CONTRADICTION, false},
+	    {{false, true, true, true, false}, CONTRADICTION, CONTRADICTION, false},
 	    // only bulkfetch
-	    {{true, false, false, false}, LEFT, LEFT},
-	    {{true, false, true, false}, LEFT, CONTRADICTION}, // without a query there is nothing to leave but PROJECTS
-	    {{true, false, false, true}, ARCHIVED, ARCHIVED},
-	    {{true, false, true, true}, ARCHIVED, ARCHIVED},
+	    {{true, false, false, false, false}, LEFT, LEFT, true},
+	    // without a query there is nothing to leave but PROJECTS
+	    {{true, false, true, false, false}, LEFT, CONTRADICTION, false},
+	    {{true, false, false, true, false}, ARCHIVED, ARCHIVED, true},
+	    {{true, false, true, true, false}, ARCHIVED, ARCHIVED, false},
 	    // both
-	    {{true, true, false, false}, KEEP, KEEP}, // came back into PROJECTS between the two requests
-	    {{true, true, true, false}, KEEP, KEEP},
-	    {{true, true, false, true}, ARCHIVED, ARCHIVED},
-	    {{true, true, true, true}, ARCHIVED, ARCHIVED},
+	    {{true, true, false, false, false}, KEEP, KEEP, false}, // came back into PROJECTS between the two requests
+	    {{true, true, true, false, false}, KEEP, KEEP, false},
+	    {{true, true, false, true, false}, ARCHIVED, ARCHIVED, false},
+	    {{true, true, true, true, false}, ARCHIVED, ARCHIVED, false},
 	};
 	for (auto &row : rows) {
 		const auto &e = row.evidence;
 		CAPTURE(e.fetched, e.matches, e.in_scope, e.archived);
 		CHECK(static_cast<int>(FateOf(e, true)) == static_cast<int>(row.with_query));
 		CHECK(static_cast<int>(FateOf(e, false)) == static_cast<int>(row.without));
+		auto dropped = e;
+		dropped.dropped = true;
+		CHECK(static_cast<int>(FateOf(dropped, true)) ==
+		      static_cast<int>(row.can_be_dropped ? Fate::DROPPED : row.with_query));
+		CHECK(static_cast<int>(FateOf(dropped, false)) ==
+		      static_cast<int>(row.can_be_dropped ? Fate::DROPPED : row.without));
 	}
 }
 
@@ -295,13 +327,35 @@ TEST_CASE("the changes that Jira did not bring", "[sync]") {
 
 namespace {
 
-std::string Consent(const Losses &losses, const SyncOptions &options = SyncOptions()) {
+//! Losses by the key of the project; its id is "id-" and the key.
+struct Lost {
+	size_t covered;
+	std::map<std::string, size_t> gone;
+	std::vector<std::string> hidden;
+	size_t left;
+	size_t arriving = 0, dropped = 0;
+};
+
+std::string ConsentTo(const Losses &losses, const SyncOptions &options) {
 	try {
 		CheckLosses(losses, options, TARGET, "j");
 	} catch (std::invalid_argument &e) {
 		return e.what();
 	}
 	return "allowed";
+}
+
+std::string Consent(const Lost &lost, const SyncOptions &options = SyncOptions()) {
+	Losses losses = {lost.covered, {}, {}, lost.left, lost.arriving};
+	for (auto &project : lost.gone) {
+		const auto &key = project.first;
+		const bool hidden = std::count(lost.hidden.begin(), lost.hidden.end(), key) > 0;
+		losses.by_project[key.empty() ? "" : "id-" + key] = {key, project.second, hidden};
+	}
+	if (lost.dropped > 0) {
+		losses.dropped["id-OLD"] = lost.dropped;
+	}
+	return ConsentTo(losses, options);
 }
 
 SyncOptions Limit(int64_t max_delete) {
@@ -399,7 +453,7 @@ TEST_CASE("the text for too many issues", "[sync]") {
 TEST_CASE("a project that is not visible any more needs a consent of its own", "[sync]") {
 	const std::string sup = "the user of secret 'j' does not see project SUP any more, which has 40 issues in "
 	                        "lake.main.issues. If the project was deleted: accept_missing_projects := ['SUP']";
-	const Losses one = {400, {{"SUP", 40}}, {"SUP"}, 0};
+	const Lost one = {400, {{"SUP", 40}}, {"SUP"}, 0};
 	CHECK(Consent(one) == sup);
 	auto options = Limit(1000);
 	options.accept_empty = true;
@@ -436,7 +490,7 @@ TEST_CASE("a project that is not visible any more needs a consent of its own", "
 }
 
 TEST_CASE("several projects that are not visible any more", "[sync]") {
-	const Losses two = {400, {{"DEV", 3}, {"SUP", 40}, {"OPS", 5}}, {"SUP", "DEV"}, 0};
+	const Lost two = {400, {{"DEV", 3}, {"SUP", 40}, {"OPS", 5}}, {"SUP", "DEV"}, 0};
 	CHECK(
 	    Consent(two) ==
 	    "the user of secret 'j' does not see projects DEV, SUP any more, which have 43 issues in lake.main.issues. If "
@@ -459,6 +513,110 @@ TEST_CASE("a hidden project that lost nothing or has no name is no question of c
 	options.accept_missing_projects = {""};
 	CHECK(Consent({400, {{"", 20}}, {""}, 0}, options) == "allowed");
 	CHECK(Consent({400, {{"", 21}}, {""}, 0}, options).find("21 of the 400 issues") == 0);
+}
+
+TEST_CASE("a mirror that ends empty through a loss needs accept_empty", "[sync]") {
+	const std::string gone = " gone from Jira (deleted, or hidden from the user of secret 'j')";
+	const std::string right = ". If that is right: accept_empty := true";
+	SyncOptions accept;
+	accept.accept_empty = true;
+
+	const Lost most = {20, {{"DEV", 19}}, {}, 1};
+	CHECK(Consent(most) ==
+	      "nothing of the 20 issues in lake.main.issues would stay: 19 are" + gone + ", 1 left the query" + right);
+	CHECK(Consent(most, Limit(1000)) == Consent(most));
+	CHECK(Consent(most, accept) == "allowed");
+	CHECK(Consent({1000, {{"DEV", 999}}, {}, 1}, accept) == "allowed"); // no second consent for the number
+	CHECK(Consent({40, {{"DEV", 1}}, {}, 39}) ==
+	      "nothing of the 40 issues in lake.main.issues would stay: 1 is" + gone + ", 39 left the query" + right);
+
+	CHECK(Consent({40, {{"DEV", 1}}, {}, 38}) == "allowed");    // one stays
+	CHECK(Consent({40, {{"DEV", 1}}, {}, 39, 5}) == "allowed"); // the next sprint has begun: it does not end empty
+	CHECK(Consent({40, {}, {}, 40}) == "allowed");              // only the query: no loss
+	// but all gone is all gone, whatever is new
+	CHECK(Consent({10, {{"DEV", 10}}, {}, 0, 5}).find("all 10 issues") == 0);
+}
+
+TEST_CASE("the issues of dropped projects have their consent, but do not empty a mirror", "[sync]") {
+	const auto lost = [](size_t covered, size_t gone, size_t left, size_t arriving, size_t dropped) {
+		return Lost {covered, {{"DEV", gone}}, {}, left, arriving, dropped};
+	};
+	const std::string would = "nothing of the 40 issues in lake.main.issues would stay: ";
+	const std::string right = ". If that is right: accept_empty := true";
+	CHECK(Consent(lost(400, 0, 0, 0, 399)) == "allowed");
+	CHECK(Consent(lost(400, 0, 0, 0, 399), Limit(0)) == "allowed");
+	CHECK(Consent(lost(40, 0, 0, 0, 40)) == would + "40 are in projects that are not in PROJECTS any more" + right);
+	CHECK(Consent(lost(40, 0, 39, 0, 1)) ==
+	      would + "1 is in a project that is not in PROJECTS any more, 39 left the query" + right);
+	CHECK(Consent(lost(40, 0, 0, 3, 40)) == "allowed"); // the other projects had no issue until now
+
+	// all that would have stayed is gone, though something new comes
+	CHECK(Consent(lost(40, 5, 0, 3, 35)) ==
+	      would +
+	          "5 are gone from Jira (deleted, or hidden from the user of secret 'j'), 35 are in projects that are "
+	          "not in PROJECTS any more" +
+	          right);
+	CHECK(Consent(lost(40, 4, 0, 0, 35)) == "allowed");
+
+	// 5 % of what stays in the mirror
+	CHECK(Consent(lost(1000, 20, 0, 0, 900)) == "allowed");
+	CHECK(Consent(lost(1000, 21, 0, 0, 900)).find("21 of the 1000 issues") == 0);
+	CHECK(Consent(lost(1000, 21, 0, 0, 900)).find("up to 20 by itself") != std::string::npos);
+	CHECK(Consent(lost(1000, 50, 0, 0, 0)) == "allowed");
+
+	// deletes := 'none' keeps the deleted ones, so only the others can empty it
+	SyncOptions none;
+	none.deletes = "none";
+	CHECK(Consent(lost(40, 0, 0, 0, 40), none) != "allowed");
+	CHECK(Consent(lost(40, 1, 0, 0, 39), none) == "allowed");
+}
+
+TEST_CASE("a consent does not excuse another project with the same key", "[sync]") {
+	SyncOptions options;
+	options.accept_missing_projects = {"SUP"};
+	// SUP was deleted, and a new project has its key: that one is visible, so its issues count
+	Losses losses = {400, {{"1", {"SUP", 40, true}}, {"7", {"SUP", 20, false}}}, {}, 0, 0};
+	CHECK(ConsentTo(losses, options) == "allowed");
+	losses.by_project["7"].deleted = 21;
+	CHECK(ConsentTo(losses, options) ==
+	      "21 of the 400 issues in lake.main.issues are gone from Jira: deleted, or hidden from the user of secret 'j' "
+	      "(SUP: 21). A run removes up to 20 by itself. Check what the user may see; if they were deleted: max_delete "
+	      ":= 21");
+	losses.by_project["8"] = {"SUP", 1, false}; // names that tell them apart
+	CHECK(ConsentTo(losses, options).find("(SUP (7): 21, SUP (8): 1)") != std::string::npos);
+	losses.by_project.erase("8");
+
+	// both are hidden: the key says nothing, so the ids must
+	losses.by_project["7"].hidden = true;
+	const std::string both = "the user of secret 'j' does not see projects SUP (1), SUP (7) any more, which have 61 "
+	                         "issues in lake.main.issues. If the projects were deleted: accept_missing_projects := "
+	                         "['1', '7']";
+	CHECK(ConsentTo(losses, options) == both);
+	options.accept_missing_projects = {"SUP", "1"};
+	CHECK(ConsentTo(losses, options) ==
+	      "the user of secret 'j' does not see project SUP (7) any more, which has 21 issues in lake.main.issues. If "
+	      "the project was deleted: accept_missing_projects := ['1', '7']");
+	options.accept_missing_projects = {"1", "7"};
+	CHECK(ConsentTo(losses, options) == "allowed");
+
+	// a key that is not known
+	losses = {400, {{"9", {"", 3, true}}}, {}, 0, 0};
+	options.accept_missing_projects = {""};
+	CHECK(ConsentTo(losses, options) ==
+	      "the user of secret 'j' does not see project 9 any more, which has 3 issues in lake.main.issues. If the "
+	      "project was deleted: accept_missing_projects := ['9']");
+	options.accept_missing_projects = {"9"};
+	CHECK(ConsentTo(losses, options) == "allowed");
+}
+
+TEST_CASE("the note about dropped projects", "[sync]") {
+	const Losses losses = {400, {}, {{"1", 12}, {"2", 1}}, 0, 0};
+	CHECK(NoteOfDropped({}, losses) == "");
+	CHECK(NoteOfDropped({{}, {{"1", "OLD"}}}, losses) ==
+	      "project OLD is not in PROJECTS any more: its 12 issues were removed");
+	CHECK(NoteOfDropped({{}, {{"1", "OLD"}, {"2", ""}, {"3", "OPS"}}}, losses) ==
+	      "project OLD is not in PROJECTS any more: its 12 issues were removed; project 2 is not in PROJECTS any more: "
+	      "its 1 issue was removed; project OPS is not in PROJECTS any more: it had no issues");
 }
 
 TEST_CASE("issues that left the query need no consent, and deletes := 'none' removes nothing as gone", "[sync]") {
@@ -740,15 +898,25 @@ Binding Mirror() {
 	return binding;
 }
 
-std::string Refused(const Binding &then, const Binding &now) {
+//! "same", with "+id=key" for new projects and "-id=key" for dropped ones; or the error.
+std::string Refused(const Binding &then, const Binding &now, const Names &accepted = {}) {
 	std::string error = "untouched";
-	const bool same = SameMirror(then, now, TARGET, error);
+	ProjectChange projects;
+	const bool same = SameMirror(then, now, accepted, TARGET, error, projects);
 	CHECK(same == (error == "untouched"));
+	CHECK((same || (projects.added.empty() && projects.dropped.empty())));
 	std::string source = "untouched";
 	const bool same_source = SameSource(then, now, TARGET, source);
 	CHECK(same_source == (source == "untouched"));
 	CHECK((same_source || source == error)); // SameMirror sees what SameSource sees, with the same text
-	return same ? "same" : error;
+	std::string change;
+	for (auto &project : projects.added) {
+		change += " +" + project.first + "=" + project.second;
+	}
+	for (auto &project : projects.dropped) {
+		change += " -" + project.first + "=" + project.second;
+	}
+	return (same ? "same" : error) + change;
 }
 
 std::string Mirrors(const std::string &then, const std::string &now) {
@@ -793,18 +961,65 @@ TEST_CASE("the projects of a mirror are compared by id, in any order", "[sync]")
 	now.project_keys = {"NEW", "SUP", "NEW"}; // a new key
 	CHECK(Refused(then, now) == "same");
 
-	now.project_ids = {"1"};
-	now.project_keys = {"DEV"};
-	CHECK(Refused(then, now) == Mirrors("the projects DEV, SUP", "DEV"));
-	CHECK(Refused(now, then) == Mirrors("the projects DEV", "DEV, SUP"));
+	// all projects and some: nobody can tell which ones are missing, now or later
 	CHECK(Refused(then, Mirror()) == Mirrors("the projects DEV, SUP", "all"));
 	CHECK(Refused(Mirror(), then) == Mirrors("the projects all", "DEV, SUP"));
+	CHECK(Refused(Mirror(), then, {"DEV", "SUP"}) == Mirrors("the projects all", "DEV, SUP"));
 
-	then = now;
-	now.project_ids = {"7"}; // DEV was deleted, and another project has its key
+	// no project in common: another mirror, probably a wrong target
+	now.project_ids = {"7"};
+	now.project_keys = {"OPS"};
+	CHECK(Refused(then, now, {"DEV", "SUP"}) == Mirrors("the projects DEV, SUP", "OPS"));
+	then.project_ids = {"1"};
+	then.project_keys = now.project_keys = {"DEV"}; // DEV was deleted, and another project has its key
 	CHECK(Refused(then, now) == Mirrors("the projects DEV (1)", "DEV (7)"));
 	now.project_keys = {};
 	CHECK(Refused(then, now) == Mirrors("the projects DEV", "7"));
+}
+
+TEST_CASE("a mirror follows PROJECTS that grow, and those that shrink with consent", "[sync]") {
+	const auto with = [](const Names &ids, const Names &keys) {
+		auto binding = Mirror();
+		binding.project_ids = ids;
+		binding.project_keys = keys;
+		return binding;
+	};
+	const auto two = with({"2", "1"}, {"DEV", "OLD"}), one = with({"2"}, {"DEV"});
+	CHECK(Refused(one, two) == "same +1=OLD");
+	CHECK(Refused(two, one) == "lake.main.issues also mirrors project OLD, which is not in PROJECTS any more. Put it "
+	                           "back, or remove its issues from the mirror: accept_missing_projects := ['OLD']");
+	CHECK(Refused(two, one, {"DEV", ""}) == Refused(two, one));
+	CHECK(Refused(two, one, {"OLD"}) == "same -1=OLD");
+	CHECK(Refused(two, one, {"1"}) == "same -1=OLD");
+	CHECK(Refused(two, with({"2", "3"}, {"DEV", "NEW"}), {"OLD"}) == "same +3=NEW -1=OLD");
+	CHECK(Refused(two, with({"2", "3"}, {"DEV", "NEW"})) == Refused(two, one)); // the new one excuses nothing
+
+	const auto four = with({"4", "2", "1", "3"}, {"SUP", "DEV", "OLD"}); // the key of 3 is not known
+	const std::string three = "lake.main.issues also mirrors projects 3, OLD, SUP, which are not in PROJECTS any more. "
+	                          "Put them back, or remove their issues from the mirror: accept_missing_projects := ['3', "
+	                          "'OLD', 'SUP']";
+	CHECK(Refused(four, one) == three);
+	CHECK(Refused(four, one, {"3", "OLD", "SUP"}) == "same -1=OLD -3= -4=SUP");
+	// the line to copy keeps the consent that was given
+	CHECK(Refused(four, one, {"3", "OLD"}) ==
+	      "lake.main.issues also mirrors project SUP, which is not in PROJECTS any more. Put it back, or remove its "
+	      "issues from the mirror: accept_missing_projects := ['3', 'OLD', 'SUP']");
+
+	// OLD was deleted and another project has its key: PROJECTS names it, but means the new one
+	const auto reused = with({"2", "9"}, {"DEV", "OLD"});
+	CHECK(Refused(two, reused) == "lake.main.issues also mirrors project OLD (1), which is not in PROJECTS any more. "
+	                              "Put it back, or remove its issues from the mirror: accept_missing_projects := "
+	                              "['OLD']");
+	CHECK(Refused(two, reused, {"OLD"}) == "same +9=OLD -1=OLD");
+
+	// any other difference comes first: with it, it is another mirror
+	auto other = one;
+	other.query = "project = OPS";
+	CHECK(Refused(two, other, {"OLD"}) == Mirrors("the query 'project = SUP'", "'project = OPS'"));
+	other = one;
+	other.all_fields = false;
+	other.columns = Issues({SUMMARY});
+	CHECK(Refused(two, other, {"OLD"}) == Mirrors("the fields all", "summary"));
 }
 
 TEST_CASE("the fields of a mirror are compared by id, in any order", "[sync]") {

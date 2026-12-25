@@ -18,10 +18,10 @@ namespace {
 
 const size_t NAMED = 5; // projects in a text; the others are counted
 
-std::string Join(const std::vector<std::string> &items) {
+std::string Join(const std::vector<std::string> &items, const std::string &between = ", ") {
 	std::string text;
 	for (auto &item : items) {
-		text += (text.empty() ? "" : ", ") + item;
+		text += (text.empty() ? "" : between) + item;
 	}
 	return text;
 }
@@ -158,13 +158,63 @@ std::string NoteOfGone(const SyncColumn &gone, const std::vector<SyncColumn> &av
 	return note;
 }
 
-//! For texts, `all` if there are no projects; `with_ids` where the keys alone do not show the difference.
-std::string ProjectsOf(const Binding &binding, bool with_ids) {
-	std::set<std::string> names;
+using Keys = std::map<std::string, std::string>; // of projects, by id
+
+//! For texts. The key alone if it says which project is meant.
+std::string ProjectName(const Keys::value_type &project, bool is_clear) {
+	return project.second.empty() ? project.first
+	       : is_clear             ? project.second
+	                              : project.second + " (" + project.first + ")";
+}
+
+//! What accept_missing_projects has to name before these projects go.
+struct Consent {
+	std::set<std::string> missing;   //!< ids without it
+	std::vector<std::string> names;  //!< of those, for a text
+	std::vector<std::string> accept; //!< for the line to copy, with what was accepted already
+};
+
+//! `others`: keys that other projects have now.
+Consent AskFor(const Keys &projects, const std::vector<std::string> &accepted,
+               const std::set<std::string> &others = {}) {
+	std::map<std::string, size_t> uses;
+	for (auto &project : projects) {
+		uses[project.second]++;
+	}
+	std::map<std::string, Keys::value_type> by_name; // sorted for the text
+	for (auto &project : projects) {
+		const auto &key = project.second;
+		by_name.emplace(ProjectName(project, uses[key] == 1 && others.count(key) == 0), project);
+	}
+	const auto is_accepted = [&](const std::string &name) {
+		return std::find(accepted.begin(), accepted.end(), name) != accepted.end();
+	};
+	Consent consent;
+	for (auto &named : by_name) {
+		const auto &id = named.second.first, &key = named.second.second;
+		const auto &name = key.empty() || uses[key] > 1 ? id : key; // a key that two of them have means neither
+		consent.accept.push_back("'" + name + "'");
+		if (!is_accepted(name) && !is_accepted(id)) {
+			consent.missing.insert(id);
+			consent.names.push_back(named.first);
+		}
+	}
+	return consent;
+}
+
+Keys KeysOf(const Binding &binding) {
+	Keys keys;
 	for (size_t i = 0; i < binding.project_ids.size(); i++) {
-		const auto &id = binding.project_ids[i];
-		const auto key = i < binding.project_keys.size() ? binding.project_keys[i] : "";
-		names.insert(key.empty() ? id : with_ids ? key + " (" + id + ")" : key);
+		keys[binding.project_ids[i]] = i < binding.project_keys.size() ? binding.project_keys[i] : "";
+	}
+	return keys;
+}
+
+//! For texts, `all` if there are no projects; `with_ids` where the keys alone do not show the difference.
+std::string ProjectsOf(const Keys &projects, bool with_ids) {
+	std::set<std::string> names;
+	for (auto &project : projects) {
+		names.insert(ProjectName(project, !with_ids));
 	}
 	return names.empty() ? "all" : Join({names.begin(), names.end()});
 }
@@ -205,6 +255,32 @@ bool IsDue(int64_t last, int64_t every, int64_t now) {
 	return to - from >= static_cast<uint64_t>(every); // unsigned: the distance can be more than an int64_t holds
 }
 
+//! The text for a mirror that would lose all that it has.
+std::string NothingLeft(const Losses &losses, size_t gone, size_t dropped, const std::string &target,
+                        const std::string &secret) {
+	const auto hidden = "deleted, or hidden from the user of secret '" + secret + "'";
+	if (gone >= losses.covered) {
+		return (gone == 1 ? "the only issue in " + target + " is"
+		                  : "all " + std::to_string(gone) + " issues in " + target + " are") +
+		       " gone from Jira: " + hidden + ". If " + (gone == 1 ? "it was" : "they were") +
+		       " deleted: accept_empty := true";
+	}
+	std::vector<std::string> why;
+	if (gone > 0) {
+		why.push_back(std::to_string(gone) + (gone == 1 ? " is" : " are") + " gone from Jira (" + hidden + ")");
+	}
+	if (dropped > 0) {
+		why.push_back(std::to_string(dropped) +
+		              (dropped == 1 ? " is in a project that is" : " are in projects that are") +
+		              " not in PROJECTS any more");
+	}
+	if (losses.left > 0) {
+		why.push_back(std::to_string(losses.left) + " left the query");
+	}
+	return "nothing of the " + Count(losses.covered, "issue") + " in " + target + " would stay: " + Join(why) +
+	       ". If that is right: accept_empty := true";
+}
+
 } // namespace
 
 bool SameSource(const Binding &then, const Binding &now, const std::string &target, std::string &error) {
@@ -222,12 +298,6 @@ bool SameSource(const Binding &then, const Binding &now, const std::string &targ
 		                now.query.empty() ? "no query" : "'" + now.query + "'");
 		return false;
 	}
-	using Ids = std::set<std::string>;
-	if (Ids(then.project_ids.begin(), then.project_ids.end()) != Ids(now.project_ids.begin(), now.project_ids.end())) {
-		const bool alike = ProjectsOf(then, false) == ProjectsOf(now, false);
-		error = Differs(target, "the projects " + ProjectsOf(then, alike), ProjectsOf(now, alike));
-		return false;
-	}
 	if (then.adf != now.adf) {
 		error = Differs(target, then.adf ? "rich text as 'adf'" : "rich text as 'text'", now.adf ? "'adf'" : "'text'");
 		return false;
@@ -235,7 +305,8 @@ bool SameSource(const Binding &then, const Binding &now, const std::string &targ
 	return true;
 }
 
-bool SameMirror(const Binding &then, const Binding &now, const std::string &target, std::string &error) {
+bool SameMirror(const Binding &then, const Binding &now, const std::vector<std::string> &accepted,
+                const std::string &target, std::string &error, ProjectChange &projects) {
 	if (!SameSource(then, now, target, error)) {
 		return false;
 	}
@@ -244,6 +315,36 @@ bool SameMirror(const Binding &then, const Binding &now, const std::string &targ
 		error = Differs(target, "the fields " + FieldsOf(then), FieldsOf(now));
 		return false;
 	}
+	const auto before = KeysOf(then), after = KeysOf(now);
+	ProjectChange change;
+	std::set<std::string> keys_now;
+	for (auto &project : after) {
+		keys_now.insert(project.second);
+		if (before.count(project.first) == 0) {
+			change.added.insert(project);
+		}
+	}
+	for (auto &project : before) {
+		if (after.count(project.first) == 0) {
+			change.dropped.insert(project);
+		}
+	}
+	const bool all_and_some = before.empty() != after.empty();
+	if (all_and_some || (!before.empty() && change.dropped.size() == before.size())) { // nothing in common
+		const bool alike = ProjectsOf(before, false) == ProjectsOf(after, false);
+		error = Differs(target, "the projects " + ProjectsOf(before, alike), ProjectsOf(after, alike));
+		return false;
+	}
+	const auto consent = AskFor(change.dropped, accepted, keys_now);
+	if (!consent.missing.empty()) {
+		const bool one = consent.missing.size() == 1;
+		error = target + " also mirrors project" + (one ? " " : "s ") + Join(consent.names) + ", which " +
+		        (one ? "is" : "are") + " not in PROJECTS any more. Put " + (one ? "it" : "them") + " back, or remove " +
+		        (one ? "its" : "their") + " issues from the mirror: accept_missing_projects := [" +
+		        Join(consent.accept) + "]";
+		return false;
+	}
+	projects = change;
 	return true;
 }
 
@@ -297,7 +398,8 @@ ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vecto
 }
 
 RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t rows_now,
-                  const std::vector<std::string> &columns_added, int64_t now, const std::string &target) {
+                  const std::vector<std::string> &columns_added, const ProjectChange &projects, int64_t now,
+                  const std::string &target) {
 	RunKind kind = {};
 	if (options.full || !state || rows_now < 0) {
 		kind.full = true;
@@ -308,17 +410,24 @@ RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t 
 	if (!columns_added.empty()) {
 		reasons.push_back("added " + Join(columns_added) + ": everything was read again");
 	}
+	std::string grown;
+	if (!projects.added.empty()) {
+		grown = std::string("added project") + (projects.added.size() == 1 ? " " : "s ") +
+		        ProjectsOf(projects.added, false) + ": everything was read again";
+		reasons.push_back(grown);
+	}
 	if (rows_now != state->rows) {
 		reasons.push_back(target + " had " + Count(rows_now, "row") + ", not the " + std::to_string(state->rows) +
 		                  " of the last run: everything was read again");
 	}
 	kind.refresh = due || !reasons.empty();
-	kind.compare = kind.refresh || (!KeepsDeleted(options) && options.reconcile_scheduled &&
-	                                IsDue(state->last_reconcile, options.reconcile_every, now));
-	if (!due) {
-		for (auto &reason : reasons) {
-			kind.note += (kind.note.empty() ? "" : "; ") + reason;
-		}
+	kind.compare = kind.refresh || !projects.dropped.empty() ||
+	               (!KeepsDeleted(options) && options.reconcile_scheduled &&
+	                IsDue(state->last_reconcile, options.reconcile_every, now));
+	if (due) {
+		kind.note = grown; // the mirror is another one from now on
+	} else {
+		kind.note = Join(reasons, "; ");
 	}
 	return kind;
 }
@@ -360,6 +469,10 @@ int64_t NextWatermark(const RunKind &kind, int64_t before, int64_t newest_read, 
 }
 
 Fate FateOf(const Evidence &evidence, bool has_query) {
+	const bool belongs = evidence.matches || (evidence.fetched && evidence.in_scope);
+	if (evidence.dropped && !belongs) {
+		return Fate::DROPPED;
+	}
 	if (!evidence.fetched) {
 		if (evidence.matches) {
 			return Fate::CONTRADICTION;
@@ -377,74 +490,83 @@ Fate FateOf(const Evidence &evidence, bool has_query) {
 
 void CheckLosses(const Losses &losses, const SyncOptions &options, const std::string &target,
                  const std::string &secret) {
-	if (KeepsDeleted(options)) {
+	size_t dropped = 0, gone = 0;
+	for (auto &project : losses.dropped) {
+		dropped += project.second;
+	}
+	Keys hidden, visible;
+	if (!KeepsDeleted(options)) {
+		for (auto &project : losses.by_project) {
+			const auto &lost = project.second;
+			if (lost.deleted > 0) {
+				gone += lost.deleted;
+				(lost.hidden && !project.first.empty() ? hidden : visible)[project.first] = lost.key;
+			}
+		}
+	}
+	if (gone == 0 && dropped == 0) {
 		return;
 	}
-	const std::set<std::string> hidden(losses.hidden_projects.begin(), losses.hidden_projects.end());
-	const std::set<std::string> accepted(options.accept_missing_projects.begin(),
-	                                     options.accept_missing_projects.end());
-	size_t gone = 0, counted = 0, refused_issues = 0; // counted: for the limit
-	std::vector<std::string> refused, to_accept;
-	std::vector<std::pair<std::string, size_t>> projects; // of the counted ones
-	for (auto &project : losses.by_project) {
-		const auto &key = project.first;
-		const auto issues = project.second;
-		if (issues == 0) {
-			continue;
+	const auto deleted_of = [&](const std::string &id) {
+		return losses.by_project.at(id).deleted;
+	};
+
+	const auto consent = AskFor(hidden, options.accept_missing_projects);
+	if (!consent.missing.empty()) {
+		size_t issues = 0;
+		for (auto &id : consent.missing) {
+			issues += deleted_of(id);
 		}
-		gone += issues;
-		if (key.empty() || hidden.count(key) == 0) {
-			counted += issues;
-			projects.push_back(project);
-			continue;
-		}
-		to_accept.push_back("'" + key + "'");
-		if (accepted.count(key) == 0) {
-			refused.push_back(key);
-			refused_issues += issues;
-		}
-	}
-	if (gone == 0) {
-		return;
-	}
-	if (!refused.empty()) {
-		const bool one = refused.size() == 1;
+		const bool one = consent.missing.size() == 1;
 		throw std::invalid_argument("the user of secret '" + secret + "' does not see project" + (one ? " " : "s ") +
-		                            Join(refused) + " any more, which " + (one ? "has " : "have ") +
-		                            Count(refused_issues, "issue") + " in " + target + ". If the project" +
+		                            Join(consent.names) + " any more, which " + (one ? "has " : "have ") +
+		                            Count(issues, "issue") + " in " + target + ". If the project" +
 		                            (one ? " was" : "s were") + " deleted: accept_missing_projects := [" +
-		                            Join(to_accept) + "]");
+		                            Join(consent.accept) + "]");
 	}
-	const auto why = " gone from Jira: deleted, or hidden from the user of secret '" + secret + "'";
-	if (gone >= losses.covered) {
-		if (options.accept_empty) {
-			return;
+
+	const auto stays_in_projects = losses.covered - std::min(dropped, losses.covered);
+	const bool all_gone = gone > 0 && gone >= stays_in_projects;
+	const bool ends_empty = gone + dropped + losses.left >= losses.covered && losses.arriving == 0;
+	if (all_gone || ends_empty) {
+		if (!options.accept_empty) {
+			throw std::invalid_argument(NothingLeft(losses, gone, dropped, target, secret));
 		}
-		const bool one = gone == 1;
-		throw std::invalid_argument((one ? "the only issue in " : "all " + std::to_string(gone) + " issues in ") +
-		                            target + (one ? " is" : " are") + why + ". If " + (one ? "it was" : "they were") +
-		                            " deleted: accept_empty := true");
+		return;
+	}
+
+	size_t counted = 0;
+	std::map<std::string, size_t> keys;
+	for (auto &project : visible) {
+		counted += deleted_of(project.first);
+		keys[project.second]++;
 	}
 	const auto limit = options.limited ? static_cast<size_t>(std::max<int64_t>(options.max_delete, 0))
-	                                   : std::max<size_t>(losses.covered / 20, 20);
+	                                   : std::max<size_t>(stays_in_projects / 20, 20);
 	if (counted <= limit) {
 		return;
 	}
-	std::stable_sort(projects.begin(), projects.end(),
-	                 [](const std::pair<std::string, size_t> &a, const std::pair<std::string, size_t> &b) {
-		                 return a.second > b.second;
-	                 });
+	std::vector<std::pair<std::string, size_t>> projects;
+	for (auto &project : visible) {
+		projects.emplace_back(project.first.empty() ? "unknown project"
+		                                            : ProjectName(project, keys[project.second] == 1),
+		                      deleted_of(project.first));
+	}
+	std::sort(projects.begin(), projects.end(),
+	          [](const std::pair<std::string, size_t> &a, const std::pair<std::string, size_t> &b) {
+		          return a.second != b.second ? a.second > b.second : a.first < b.first;
+	          });
 	std::vector<std::string> named;
 	for (size_t i = 0; i < projects.size() && i < NAMED; i++) {
-		named.push_back((projects[i].first.empty() ? "unknown project" : projects[i].first) + ": " +
-		                std::to_string(projects[i].second));
+		named.push_back(projects[i].first + ": " + std::to_string(projects[i].second));
 	}
 	if (projects.size() > NAMED) {
 		named.push_back("and " + std::to_string(projects.size() - NAMED) + " more");
 	}
 	const bool one = counted == 1;
 	auto text = std::to_string(counted) + " of the " + std::to_string(losses.covered) + " issues in " + target +
-	            (one ? " is" : " are") + why + " (" + Join(named) + "). " +
+	            (one ? " is" : " are") + " gone from Jira: deleted, or hidden from the user of secret '" + secret +
+	            "' (" + Join(named) + "). " +
 	            (options.limited ? "max_delete allows " + std::to_string(options.max_delete) + "."
 	                             : "A run removes up to " + std::to_string(limit) + " by itself.") +
 	            " Check what the user may see; if " + (one ? "it was" : "they were") +
@@ -454,6 +576,19 @@ void CheckLosses(const Losses &losses, const SyncOptions &options, const std::st
 		        (losses.left == 1 ? "it needs" : "they need") + " no consent";
 	}
 	throw std::invalid_argument(text);
+}
+
+std::string NoteOfDropped(const ProjectChange &projects, const Losses &losses) {
+	std::vector<std::string> notes;
+	for (auto &project : projects.dropped) {
+		const auto found = losses.dropped.find(project.first);
+		const auto issues = found == losses.dropped.end() ? 0 : found->second;
+		notes.push_back("project " + ProjectName(project, true) + " is not in PROJECTS any more: " +
+		                (issues == 0
+		                     ? "it had no issues"
+							 : "its " + Count(issues, "issue") + (issues == 1 ? " was" : " were") + " removed"));
+	}
+	return Join(notes, "; ");
 }
 
 std::vector<std::string> MissingChanges(const std::vector<std::string> &mirrored,
