@@ -3,7 +3,7 @@
 extension:
   name: jira
   version: 2026.12.23
-  description: Jira Cloud as a SQL catalog -- issues with custom fields as columns, projects, boards, sprints, statuses, comments, worklogs, links and the history of changes; filters run in Jira where that cannot lose rows; read-only
+  description: Jira Cloud as a SQL catalog -- issues with custom fields as columns, projects, boards, sprints, statuses, comments, worklogs, links and the history of changes; filters run in Jira where that cannot lose rows; INSERT, UPDATE and DELETE sent at COMMIT, read-only by default
   language: C++
   build: cmake
   license: BSL 1.1
