@@ -24,6 +24,8 @@ a fault. One change or a list of them, each a verb with its argument:
 {"unlist": ["SUP-1"]}     (no search lists them unless it reconciles them; replaces the list, [] shows all again)
 {"hide_projects": ["SUP"]}   {"hide_issues": ["SUP-2"]}      (the login of now sees them no more; [] shows all again)
 {"administer_only": ["SUP"]}     (may be administered but not browsed: /project/search without action=browse lists it)
+{"archive_issue": "SUP-2"}   {"archive_project": "SUP"}    (read by id, found by no search; /project/search lists an
+    archived project only with status=archived)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -50,7 +52,8 @@ VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "a
          "rename_project", "add_issues", "add_link", "delete_link", "add_attachment",
          "project_type", "edit_comment", "delete_comment", "edit_worklog", "delete_worklog", "edit_silently", "rename_status",
          "rename_sprint", "set_updated", "freeze_index", "thaw_index", "unlist",
-         "hide_projects", "hide_issues", "administer_only")
+         "hide_projects", "hide_issues", "administer_only",
+         "archive_issue", "archive_project")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -305,6 +308,11 @@ def apply(store, changes: Any) -> None:
             store.administer_only = known_projects(store, wanted["administer_only"])
         elif "hide_issues" in wanted:
             store.hidden_issues = frozenset(issue(key)["id"] for key in wanted["hide_issues"])
+        elif "archive_issue" in wanted:
+            store.archived_issues[issue(wanted["archive_issue"])["id"]] = now()
+        elif "archive_project" in wanted:
+            if not store.rows("UPDATE project SET archived = true WHERE key = ? RETURNING key", [wanted["archive_project"]]):
+                raise ApiError(400, f"no project '{wanted['archive_project']}'")
         elif "rename_status" in wanted:
             rename(store, "status", wanted["rename_status"], wanted["to"])
         elif "rename_sprint" in wanted:

@@ -57,7 +57,7 @@ def register(app: Flask, site) -> None:
         serious = [p.message for p in c.problems if not p.usual]
         if g.strict and serious:
             raise ApiError(400, *("mock strict mode: " + m for m in serious))
-        return store.rows(f"SELECT * FROM {table} WHERE {store.visible(g.user)} AND {c.where} ORDER BY {c.order}", c.params)
+        return store.rows(f"SELECT * FROM {table} WHERE {store.visible(g.user)} AND {store.searched()} AND {c.where} ORDER BY {c.order}", c.params)
 
     def body() -> dict[str, Any]:
         if request.method == "POST":

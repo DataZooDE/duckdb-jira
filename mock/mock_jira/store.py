@@ -75,6 +75,7 @@ class Store:
             self.hidden_projects: frozenset[str] = frozenset()
             self.hidden_issues: frozenset[int] = frozenset()
             self.administer_only: frozenset[str] = frozenset()  # projects that it may administer but not browse
+            self.archived_issues: dict[int, dt.datetime] = {}  # issue id -> when it was archived (J-78)
             self.renamed = dict(self.field_names)  # field id -> the label it has now
 
     def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -103,6 +104,11 @@ class Store:
         issues = "".join(f" AND id <> {int(i)}" for i in sorted(user.hidden_issues))
         return (f"project NOT IN (SELECT id FROM project WHERE key IN ({hidden})){issues}"
                 + ("" if user.sees_restricted else " AND NOT restricted"))
+
+    def searched(self) -> str:
+        """SQL condition on issue: no search finds an archived one, nor one of an archived project (J-78)."""
+        ids = "".join(f" AND id <> {int(i)}" for i in sorted(self.archived_issues))
+        return f"project NOT IN (SELECT id FROM project WHERE archived){ids}"
 
     def issues(self, user: User, ids_or_keys: list[str]) -> list[dict[str, Any]]:
         """The ones that exist and that the user may browse, by id."""

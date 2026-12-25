@@ -182,3 +182,33 @@ def test_the_bulk_changelog_can_leave_issues_out_on_its_own(client, mock):
     assert bulk(client, "DEV-2")[0] == ["DEV-2"]
     assert changelog_of(client, "DEV-2", "DEV-3") == {three}
     assert changelog_of(client, "DEV-2", "DEV-3") == {two, three}
+
+
+# ---------------------------------------------------------------- archived
+
+@pytest.mark.assumption("J-78")
+def test_an_archived_issue_is_read_by_id_and_found_by_no_search(client, mock, search):
+    sup2, = ids(client, "SUP-2")
+    asked = {"issueIdsOrKeys": ["SUP-2", "SUP-3"], "fields": ["project", "archiveddate"]}
+    change(mock, {"archive_issue": "SUP-2"})
+    assert "SUP-2" not in search("project = SUP") and "SUP-2" not in search("project = SUP", reconcileIssues=[sup2])
+    listed = client.post(f"{API}/search/jql", json={"jql": "project = SUP", "maxResults": 5000}).json()["issues"]
+    assert {"id": str(sup2)} not in listed
+    two, three = client.post(f"{API}/issue/bulkfetch", json=asked).json()["issues"]
+    assert two["fields"]["archiveddate"][:2] == "20" and three["fields"]["archiveddate"] is None
+    assert "archiveddate" in fields_of(client, "SUP-2", "*all") and "archiveddate" not in fields_of(client, "SUP-3", "*all")
+
+
+@pytest.mark.assumption("J-151")
+def test_an_archived_project_is_listed_only_on_request_and_keeps_its_issues(client, mock, search):
+    sup1, = ids(client, "SUP-1")
+    change(mock, {"archive_project": "SUP"})
+    assert projects(client, action="browse") == ["DEV", "HR"]
+    r = client.get(f"{API}/project/search", params={"status": ["live", "archived"], "action": "browse"}).json()["values"]
+    assert [p["key"] for p in r if p.get("archived")] == ["OLD", "SUP"]
+    assert search("project in (SUP, HR)", reconcileIssues=[sup1]) == search("project = HR")
+    assert client.post(f"{API}/search/approximate-count", json={"jql": "project = SUP"}).json() == {"count": 0}
+    assert bulk(client, "SUP-1") == (["SUP-1"], [])
+    assert fields_of(client, "SUP-1", "project", "archiveddate")["archiveddate"] is None
+    mock.post("/reset")
+    assert "SUP-1" in search("project = SUP")
