@@ -78,9 +78,9 @@ struct RunKind {
 	std::string note; //!< why there is a refresh that was not due; and new projects, always
 };
 
-//! `state` is null for the first run, `rows_now` is -1 if the target does not exist. `columns_added`: ColumnPlan::added,
-//! and `target` as SyncTarget::Text() writes it, both for the note. A last time that lies ahead of `now` by more than the
-//! span was taken from a wrong clock and counts as due.
+//! `state` is null for the first run, `rows_now` is -1 if the target does not exist. `columns_added`:
+//! ColumnPlan::added, and `target` as SyncTarget::Text() writes it, both for the note. A last time that lies ahead of
+//! `now` by more than the span was taken from a wrong clock and counts as due.
 RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t rows_now,
                   const std::vector<std::string> &columns_added, const ProjectChange &projects, int64_t now,
                   const std::string &target);
