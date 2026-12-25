@@ -24,6 +24,14 @@ OLD = 9000  # archived, without issues; a low id leaves the next ones to the pro
 TASK, BUG, STORY, EPIC, SUBTASK = 10001, 10002, 10003, 10004, 10005
 TODO, PROGRESS, DONE = 10010, 10011, 10012
 
+# The one workflow with rules: a defect in support goes step by step, and has two ways to Done (J-72).
+# status: (transition id, name, target) of what is open from there
+WORKFLOWS = {(SUP, BUG): {
+    TODO: ((21, "In Progress", PROGRESS),),
+    PROGRESS: ((11, "To Do", TODO), (31, "Close", DONE), (41, "Reject", DONE)),
+    DONE: ((11, "To Do", TODO),),
+}}
+
 BUGS = ["Druckanzeige zeigt falschen Wert bei Kälte", "Seal leaks above 8 bar", "Firmware update hangs at 99 %",
         "Pump restarts after power loss 🔥", "Login page shows \"null\"", "Dichtung löst sich", "Vibration at 2,900 rpm",
         "Export to CSV drops umlauts (ä, ö, ü)"]

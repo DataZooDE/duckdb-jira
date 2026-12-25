@@ -1,4 +1,4 @@
-"""Issues by id: read, create, edit, delete, transitions, comments, worklogs, changelogs."""
+"""Issues by id: read, create, edit, delete, comments, worklogs, changelogs."""
 
 from __future__ import annotations
 
@@ -12,47 +12,23 @@ from . import changes
 from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
+from .payload import body, issue_of, known_fields, known_members
 from .properties import add_properties, properties_of, with_properties
-from .render import LINK_TYPES, link_change, unknown_fields, wanted_fields
+from .render import LINK_TYPES, link_change, wanted_fields
 from .store import now
 from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
-NOT_FOUND = "Issue does not exist or you do not have permission to see it."
 MAX_CREATE = 50
 MULTI_VALUED = {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}  # measured for all fields of a site (J-66)
 SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", "transitions", "versionedRepresentations"}
 
 
-def body() -> dict[str, Any]:
-    sent = request.get_json(silent=True)
-    if not isinstance(sent, dict):
-        raise ApiError(400, "Invalid request payload. Refer to the REST API documentation and try again.")
-    return sent
-
-
-def known_members(sent: dict[str, Any], *members: str) -> None:
-    unknown = sorted(set(sent) - set(members))
-    if g.strict and unknown:
-        raise ApiError(400, f"mock strict mode: unknown member '{unknown[0]}'")
-
-
-def known_fields(names: list[str]) -> None:
-    if g.strict and unknown_fields(names):
-        raise ApiError(400, f"mock strict mode: unknown field '{unknown_fields(names)[0]}'")
-
-
 def register(app: Flask, site) -> None:
     store = site.store
 
-    def issue_of(id_or_key: str) -> dict[str, Any]:
-        row = store.issue(g.user, id_or_key)
-        if row is None:
-            raise ApiError(404, NOT_FOUND)
-        return row
-
     @app.get(f"{API}/issue/<id_or_key>")
     def read(id_or_key: str) -> Response:
-        row = issue_of(id_or_key)
+        row = issue_of(store, id_or_key)
         if site.control.comments_inside is None:
             g.render.inside["comment"] = 100  # observed: an issue by itself brings more comments than one in a list
         out = g.render.issue(row, wanted_fields([request.args.get("fields", "*all")]))
@@ -113,7 +89,7 @@ def register(app: Flask, site) -> None:
     # ---------------------------------------------------------------- change
     @app.put(f"{API}/issue/<id_or_key>")
     def edit(id_or_key: str) -> Response:
-        row = issue_of(id_or_key)
+        row = issue_of(store, id_or_key)
         sent = body()
         if g.strict and set(sent) - {"fields", "properties"}:
             raise ApiError(400, "mock strict mode: only 'fields' and 'properties' of an edit are known")
@@ -127,11 +103,11 @@ def register(app: Flask, site) -> None:
         if request.args.get("returnIssue") != "true":
             return Response(status=204)
         wanted = list(sent.get("fields") or {}) or wanted_fields(["*all"])  # observed: the edited fields, or all
-        return jsonify(g.render.issue(issue_of(str(row["id"])), wanted))
+        return jsonify(g.render.issue(issue_of(store, str(row["id"])), wanted))
 
     @app.delete(f"{API}/issue/<id_or_key>")
     def delete(id_or_key: str) -> Response:
-        row = issue_of(id_or_key)
+        row = issue_of(store, id_or_key)
         if not g.user.may_delete:
             raise ApiError(403, "You do not have permission to delete issues in this project.")
         children = store.rows("SELECT i.id FROM issue i JOIN issuetype t ON t.id = i.issuetype WHERE i.parent = ? AND t.subtask",
@@ -143,26 +119,6 @@ def register(app: Flask, site) -> None:
             changes.delete(store, id_)
         return Response(status=204)
 
-    @app.get(f"{API}/issue/<id_or_key>/transitions")
-    def transitions(id_or_key: str) -> Response:
-        issue_of(id_or_key)
-        return jsonify({"expand": "transitions", "transitions": [
-            {"id": str(10 * n + 1), "name": s["name"], "to": g.render.named("status", s["id"]), "hasScreen": False,
-             "isGlobal": True, "isInitial": False, "isAvailable": True, "isConditional": False, "isLooped": False}
-            for n, s in enumerate(store.rows("SELECT id, name FROM status ORDER BY id"), 1)]})
-
-    @app.post(f"{API}/issue/<id_or_key>/transitions")
-    def transition(id_or_key: str) -> Response:
-        row = issue_of(id_or_key)
-        wanted = str(body().get("transition", {}).get("id"))
-        target = {str(10 * n + 1): s for n, s in enumerate(store.rows("SELECT id, category FROM status ORDER BY id"), 1)}.get(wanted)
-        if target is None:
-            raise ApiError(400, f"Transition id '{wanted}' is not valid for this issue.")
-        done, at = target["category"] == "done", now()
-        changes.change(store, g.render, g.user, row, {"resolution": 10000 if done else None, "status": target["id"],
-                                                      "resolutiondate": at if done else None, "statuscategorychangedate": at})
-        return Response(status=204)
-
     @app.post(f"{API}/issueLink")
     def add_link() -> Response:
         """The issue given as `inwardIssue` is the source: it "blocks" the other one (J-53)."""
@@ -171,7 +127,7 @@ def register(app: Flask, site) -> None:
         kind = sent.get("type", {}).get("name")
         if kind not in LINK_TYPES:
             raise ApiError(404, f"Mock: no issue link type with name '{kind}' found.")
-        source, target = (issue_of(str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
+        source, target = (issue_of(store, str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
         if source["id"] == target["id"]:  # J-69, not measured; the text is invented
             raise ApiError(400, "Mock: an issue cannot be linked to itself.")
         store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
@@ -183,7 +139,7 @@ def register(app: Flask, site) -> None:
 
     # ---------------------------------------------------------------- comments and worklogs
     def children(what: str, id_or_key: str) -> Response:
-        row = issue_of(id_or_key)
+        row = issue_of(store, id_or_key)
         rows = store.rows(f"SELECT * FROM {what} WHERE issue_id = ? ORDER BY id", [row["id"]])
         most = 100 if what == "comment" else 5000  # measured: both the default and the most
         out = [getattr(g.render, what)(r) for r in rows]
@@ -194,7 +150,7 @@ def register(app: Flask, site) -> None:
         return jsonify({"startAt": p["startAt"], "maxResults": p["maxResults"], "total": p["total"], what + "s": p["values"]})
 
     def add_child(what: str, id_or_key: str, properties: Any = None, **values: Any) -> Response:
-        row, at = issue_of(id_or_key), now()
+        row, at = issue_of(store, id_or_key), now()
         id_ = store.insert(what, issue_id=row["id"], author=g.user.account_id, created=at, updated=at, **values)
         add_properties(store, what, id_, properties)
         changes.bump(store, row["id"])
@@ -256,7 +212,7 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/issue/<id_or_key>/changelog")
     def changelog(id_or_key: str) -> Response:
-        rows = store.rows("SELECT * FROM changelog WHERE issue_id = ? ORDER BY created, id", [issue_of(id_or_key)["id"]])
+        rows = store.rows("SELECT * FROM changelog WHERE issue_id = ? ORDER BY created, id", [issue_of(store, id_or_key)["id"]])
         return jsonify(page([history(r, g.render.time(r["created"]), json.loads(r["items"])) for r in rows], 100))
 
     @app.post(f"{API}/changelog/bulkfetch")

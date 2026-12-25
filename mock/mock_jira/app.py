@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, control, issues, metadata, search, seed, support
+from . import changes, control, issues, metadata, search, seed, support, workflow
 from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
@@ -113,6 +113,7 @@ def create_app(data: str = "default") -> Flask:
     metadata.register(app, site)
     search.register(app, site)
     issues.register(app, site)
+    workflow.register(app, site)
     return app
 
 

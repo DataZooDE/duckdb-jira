@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-71: what has been checked
+# API assumptions J-1 … J-72: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -110,6 +110,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-68 | Every status that an issue shows, and each `to_id` of its history, is in `/status`. A deleted status is not. | Measured (team, 2026-12-25) on issues of the run. A deleted status is **not checked** | `test_every_status_of_an_issue_and_of_its_history…` |
 | J-69 | An issue cannot be linked to itself; the same two issues can have two links of different type. | Measured (team, 2026-12-25) | `test_no_link_to_itself…` |
 | J-71 | With issue linking switched off, or not permitted, `issuelinks` is missing in `/field`. | **Not checked**; needs an administrator | `test_links.py`, `links.test` |
+| J-72 | A workflow can differ by issue type, offers only the transitions of the present status, and names them as it likes; several can lead to one status. A transition that is not open now is 400. The mock's rules are invented: a Bug in SUP goes To Do, In Progress, Done (`Close` 31 or `Reject` 41), back to To Do from In Progress and from Done. | **Not checked**; the text of the 400 for an existing transition of another status is assumed | `test_workflow.py` |
 
 ## Measured times (M-2)
 

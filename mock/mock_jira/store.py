@@ -45,8 +45,10 @@ TABLES = {
 
 class Store:
     def __init__(self, data=seed) -> None:
-        """data: the module that fills the site; FIELD_NAMES are the labels it gives to custom fields."""
+        """data: the module that fills the site; FIELD_NAMES are the labels it gives to custom fields, WORKFLOWS the rules of
+        the transitions by project and issue type."""
         self.field_names: dict[str, str] = getattr(data, "FIELD_NAMES", {})
+        self.workflows: dict = getattr(data, "WORKFLOWS", {})
         self.lock = threading.RLock()
         self.con = duckdb.connect(config={"allocator_background_threads": True})
         for table, columns in TABLES.items():
