@@ -99,6 +99,7 @@ Line numbers are of main at 4989080. "§9" is `duckdb-layer.md:418-444`. P-10 (t
 | **P-13** | Our transaction on the target begins after the reading, so after a claim that was taken over meanwhile: nothing in the database would stop the first run. | tried on DuckDB 1.5.6 and 2.0.1: such an UPDATE goes through | The state is updated `WHERE run_id = <mine>`; no row means that the run fails |
 | **P-13b** | A load of 7 hours in an hourly job would be robbed of its claim, start anew and be robbed again. | `sn_sync.cpp:161` | A thread renews the claim once an hour, and stops the run early if it is lost |
 | **P-24** | In one DuckLake, two mirrors that commit at the same time collide in `sync_state`, though they change different rows: one loses hours of reading. | tried with `ducklake` on 1.5.6 and 2.0.1: `Transaction conflict`; a DuckDB file does not have it | Everything is in temporary tables, so the apply is repeated, up to 5 times, with the claim checked each time. The claim itself is retried as well |
+| **P-24b** | In a DuckLake two *first* runs on one target can both claim it: there is no primary key, and two transactions that each insert a row do not collide. | tried with `ducklake` on 2.0.1: both commit, two rows | Such a claim also sets the comment of `_jira.sync_state`; two transactions that alter a table do collide |
 
 **ServiceNow is safe here** (an earlier version of this document said it is not). Its transaction on the target begins before the long reading (`sn_sync.cpp:572`, `count(*)`), so
 the UPDATE of the state row at its end conflicts with the claim or the end of the other run. Tried with its own statements on 1.5.6 and 2.0.1, as a file and as a
@@ -210,6 +211,9 @@ no target, or `full := true`. A run with a dropped project compares ids, whateve
 | `_jira.sync_issues` | `target, issue_id, project_id, read_again` |
 | `_jira.sync_runs` | `run_id, target, started, finished, mode, committed, rows_read, inserted, updated, unchanged, left_query, deleted, restored, deletes_by, watermark, error, note` |
 
+A row of `sync_state` whose `columns` are NULL is the claim of a first run; nothing is mirrored yet. In `sync_issues` an issue without a `project_id` has never come and only waits to be read again.
+`restored` counts new rows of issues whose `updated` is older than the window of the run; they are not in `inserted`.
+
 "Mirrored" means: in the target for `issues`, in `sync_issues` for the others. `full` clears the target's rows in `sync_issues` first.
 
 ## 5. Texts
@@ -225,6 +229,7 @@ Errors begin with `jira_sync: `. In the examples the mirror is `lake.main.issues
 | E3 | four parts, or an empty one | `the target is database.schema.table, not 'a.b.c.d'` |
 | E4 | unknown database | `the database 'lake' of the target is not attached` |
 | E5 | target in Jira | `the target must be a table in a DuckDB database, not in the Jira catalog 'j'` |
+| E5b | temporary target | `the target must not be temporary: the next run could not find it` |
 | E6 | a list | `'sprints' is a short list that is read whole each time, so there is nothing to keep up to date. Copy it: CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints` |
 | E7 | another table | `there is no table 'isues' to mirror; choose issues, comments, worklogs, changelog or links` |
 | E8 | `deletes` | `deletes is 'auto' or 'none', not 'some'`; for `audit`: `...not 'audit': Jira has no list of deleted issues that every user can read, and 'auto' compares the ids instead`; for `reconcile`: `...not 'reconcile': 'auto' compares the ids already, as often as reconcile_every says` |
@@ -250,6 +255,7 @@ Errors begin with `jira_sync: `. In the examples the mirror is `lake.main.issues
 | E22 | project gone | `the user of secret 'j' does not see project SUP any more, which has 40 issues in lake.main.issues. If the project was deleted: accept_missing_projects := ['SUP']`; if two of them have the same key, `SUP (10001)` and the ids in the line to copy |
 | E23 | all gone | `all 40 issues in lake.main.issues are gone from Jira: deleted, or hidden from the user of secret 'j'. If they were deleted: accept_empty := true`; with others: `nothing of the 40 issues in lake.main.issues would stay: 1 is gone from Jira (deleted, or hidden from the user of secret 'j'), 39 left the query. If that is right: accept_empty := true`, also `2 are in projects that are not in PROJECTS any more` |
 | E24 | `full` finds nothing | `full := true found no issue and would empty lake.main.issues, which has 40. If that is right: accept_empty := true` |
+| E27 | a column of the mirror was dropped by hand | `lake.main.issues has no column 'points' any more; full := true loads it anew`, unless the run is a refresh, which fills it |
 | E25 | claim lost | `another run has taken over lake.main.issues, as this one gave no sign of life for 3 hours` |
 
 E13 can also come here, when the query was broken during the run. Errors of the scans and of the database come with their own texts.
@@ -360,7 +366,7 @@ Not needed: M-25 (`WAS`, `CHANGED` look back one year): the sync writes neither,
 | P-13b renewal | `test_sync_store.cpp` with a short interval: `alive_at` moves while a query runs; a lost claim interrupts it | S6 |
 | P-22 field gone and back | `sync_schema.test`: gone, refresh: values are there; back: every row filled; N5 in both runs, and with a new field of that name | S3, S7 |
 | P-23 archived | `sync_deletes.test`: archived project: rows stay, N8, the other projects are updated | S7 |
-| P-24 conflict | `test_sync_store.cpp` with a forced conflict; `stock_ducklake.sh`: two mirrors at once in one lake, ten times | S6, S10 |
+| P-24, P-24b conflict | `test_sync_store.cpp` with a forced conflict, and its hidden tests `[ducklake]`; `stock_ducklake.sh`: two mirrors at once in one lake, ten times | S6, S10 |
 | rows of the target | `sync_basic.test`: a row deleted by hand comes back, N7 | S7 |
 | `COMMIT` is not interrupted | `test_internal.cpp`: `RunToTheEnd` under an interrupt | S4 |
 | other alias | `sync_basic.test`: the file attached under another name: `incremental` | S6, S7 |
