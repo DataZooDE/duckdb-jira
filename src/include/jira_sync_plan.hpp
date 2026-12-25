@@ -57,13 +57,15 @@ ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vecto
 struct RunKind {
 	bool full;        //!< nothing of the mirror is kept
 	bool refresh;     //!< everything is read, and the differences are applied
-	bool compare;     //!< the ids are compared; always with refresh
+	bool compare;     //!< the ids are compared; always with refresh, never with full: there is nothing to compare
 	std::string note; //!< why there is a refresh that was not due
 };
 
-//! `rows_now`: of the target, -1 if it does not exist. `state` is null for the first run.
-RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t rows_now, bool columns_added,
-                  int64_t now);
+//! `state` is null for the first run, `rows_now` is -1 if the target does not exist. `columns_added`: ColumnPlan::added,
+//! and `target` as SyncTarget::Text() writes it, both for the note. A last time that lies ahead of `now` by more than the
+//! span was taken from a wrong clock and counts as due.
+RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t rows_now,
+                  const std::vector<std::string> &columns_added, int64_t now, const std::string &target);
 
 //! The Date header of an answer ("Tue, 05 Jan 2027 09:30:45 GMT"). False if it is not that.
 bool ParseHttpDate(const std::string &text, int64_t &utc_micros);
