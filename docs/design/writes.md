@@ -176,7 +176,7 @@ A required field without a default is an error while staging only if the UPDATE 
 `2 transitions lead SUP-7 to 'Done': 'Close' (31), 'Reject' (41). Nothing was sent. Choose one: SET jira_transition = 'Close', then run the UPDATE again`. If it names none of them, `; jira_transition is 'Foo'` follows the list.
 
 **P-14. Own writes in other tables.** `comments`, `worklogs`, `changelog` and `links` list their issues through the same `ReadBlocks` (`jira_issue_scan.cpp:655`) as `issues`. *Fix:* the remembered ids are added there, once for all; DuckDB checks all filters again.
-Ways `SEARCH` and `COUNT` (`:450-459`) ask first whether ids are remembered. The stories pass without all this, as the mock's search does not lag by default: the write stories run a second time with `index_lag` 60.
+Ways `SEARCH` and `COUNT` ask first whether ids are remembered; they keep their search, leave these ids out of it and read them beside it. The stories pass without all this, as the mock's search does not lag by default: the write stories run a second time with `index_lag` 60.
 
 **P-15. Statements that die inside DuckDB.** `DELETE ... RETURNING customfield_x` (2.0.1) and `RETURNING rowid` (both lines) are internal errors before `PlanDelete` runs (decisions.md, "Virtual columns").
 *Fix:* a spike in package 9: does `pre_optimize_function` run early enough to see `return_chunk`? UPDATE and DELETE of `comments` and `worklogs`: `Jira comments can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE`.
@@ -302,7 +302,7 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 | 3 | **Flush**, and `ParseBulkCreate` (P-4, P-8) | `jira_flush`, `jira_bulk_create` | `test_flush.cpp`: a create whose answer is lost is never given out again; then the three of P-19 | 2, 4 | **delicate** |
 | 4 | **Ways** and which field goes where | `jira_transitions` | `test_transitions.cpp`: two ways are error 15, with `jira_transition` one is taken | 0 | **delicate** |
 | 5 | Requests and small rules: `BodyMistake`, labels (P-12), pause for one issue (L-1) | `jira_write_api`, `jira_request_rules`, `jira_error`, `jira_retry` | `test_retry.cpp`: a 429 for one issue does not pause the site | 0 | defined |
-| 6 | Own writes seen at once | `jira_issue_scan`, `jira_query` | `test/duckdb/test_scan.cpp`: a remembered issue is found although the search lags | 7 | defined |
+| 6 | Own writes seen at once. **Done** on 2.0.1, mock-verified (decisions.md) | `jira_issue_scan`, `jira_query`, `jira_listing` | `test/duckdb/test_recent_scan.cpp`: a remembered issue is found although the search lags | 7 | done |
 | 7 | **`SiteWriter`**, 180 s, login of the staging; `RecentIssues` in `LoginState`. **Done** on 2.0.1 | `jira_site`, `jira_site_write`, `jira_recent`, `test_site.cpp`, `test_site_write.cpp` | a request during `CommitTransaction` on both lines, with the secret dropped after staging | 5 | **delicate** |
 | 8 | First the ATTACH gate; then transaction manager, executor, settling, log, INSERT of issues | `jira_commit`, `jira_last_commit`, `jira_write`, `jira_catalog` | `write_basic.test`: ROLLBACK sends nothing; COMMIT sends exactly one request | 1, 3, 7 | **delicate** |
 | 9 | UPDATE and DELETE; caps, guards, `RETURNING` spike, names of users, rich text guard | `jira_write`, `jira_commit`, `jira_optimizer`, `jira_names` | `write_basic.test`: an UPDATE sends only the column it names | 8 | defined, but the spike |
@@ -378,7 +378,7 @@ Everything whose failure would lose, double or misreport data, or write where it
 | two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp` | 7, 14 |
 | `jira_request` cannot delete through a body, also with a key twice | unit `test_request_rules`; mock `request_write` | 5, 13 |
 | `jira_request` after a lost answer; its issue is seen at once | mock `request_write` | 13 |
-| own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_scan.cpp`; stories with `index_lag` 60 | 6, 14 |
+| own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_recent_scan.cpp`; stories with `index_lag` 60 | 6, 14 |
 | no comment to a customer | mock `write_children` | 11 |
 | no token or e-mail address in the log and in texts | unit `test_flush`; mock `write_outcomes` | 3, 14 |
 | a writable ATTACH to a real site is refused until package 15 | mock `attach` | 8 |

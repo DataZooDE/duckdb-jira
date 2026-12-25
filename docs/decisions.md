@@ -355,6 +355,22 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **Rows of an issue in the report can have come:** its list of comments has several pages, and it went between two of them.
 - **Users pay nothing:** without a listener a scan looks once whether there is one, and its blocks and listing are the ones from before. With one they are wrapped.
 
+## Own writes are seen at once (package 6 of the writes)
+
+- **Ids are added to what a search lists, DuckDB decides.** It checks every filter of the five tables again, so a wrong candidate costs a fetch and no wrong row. The one thing it cannot
+  check is the user's JQL in `jira_query` (and `jira_approximate_count`): there nothing is added.
+- **No search page brings a remembered issue.** The listing leaves it out and gives it a block of its own at the end, the same in `ReadBlocks` for all five tables. So none comes twice, what was deleted
+  or left `PROJECTS` is dropped by `issue/bulkfetch`, and `count(*)` counts it only if it is there. The rows of those issues therefore come last.
+- **`LIMIT` and `count(*)` keep their search** and read the remembered issues beside it. *Rejected:* listing everything while ids are remembered: after one `INSERT`, every `LIMIT 10` would read the whole project.
+- **`jira_query` with a condition or `ORDER BY` sends the newest 50 as `reconcileIssues`**, on every page (J-17, J-19). Older changes can be missing or out of place until the search has caught up.
+  Without both it means all issues, and is read as the table is. *Rejected:* adding ids and dropping the order, and one search per 50 ids.
+- **`jira_approximate_count` counts the ids of a search while ids are remembered**, as the estimate takes no `reconcileIssues`: a request per 5000 issues instead of one. With more than 50 it can be behind.
+- **In `changelog` a remembered issue is fetched before its changes are asked for**, as for one that a filter names: what `changelog/bulkfetch` does with an issue that is gone is not known (J-79).
+- **A remembered key** (`jira_request` knows only the path) is looked up with `issue/bulkfetch` at the start of each scan that needs it, 100 at a time.
+- **Nobody else pays:** with nothing remembered the requests are those from before. A scan by id or key, and one that no row can match, do not ask what is remembered.
+- **For the report of what did not come** the added ids are asked ids: a remembered issue that was deleted is in it.
+- *Not known:* that a real site reconciles an issue that its search has never listed, and sorts it by its present values. The mock does both.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of

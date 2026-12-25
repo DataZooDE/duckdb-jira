@@ -499,8 +499,9 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	if (unread && !are_named) {
 		unread->CannotTell(); // changelog/bulkfetch names no issue that it left out (J-79)
 	}
-	ReadBlocks(options, *scan, bind.issues, sent, [scan, are_named](std::vector<std::string> issues) {
-		return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(issues), are_named));
+	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> issues, bool listed) {
+		// issue/bulkfetch first for what no search listed: what changelog/bulkfetch does with no issue is not known (J-79)
+		return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(issues), !listed));
 	});
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");
 	return std::move(state);

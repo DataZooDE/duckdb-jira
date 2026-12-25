@@ -31,6 +31,8 @@ extern std::atomic<int64_t> names_seconds_ahead; // jira_names.cpp: the clock of
 
 namespace {
 
+constexpr size_t MOST_RECONCILED = 50;                        // in one search (J-17)
+constexpr size_t MOST_KEYS = 100;                             // of those changed lately, looked up at once
 constexpr const char *LISTING_ORDER = "created ASC, key ASC"; // neither an edit nor a move shifts an issue in it
 constexpr size_t MOST_WHOLE = 100;                            // issues on a page that has more than their ids (J-2)
 constexpr size_t MOST_IDS = 5000;                             // and on one of ids alone
@@ -95,8 +97,9 @@ struct Reading : public Fetching {
 	ClientContext &context; //!< for Decode, which runs only while the query does
 	const shared_ptr<const Metadata> metadata;
 	const RichText rich_text;
-	const bool keep_order; //!< the rows of a block come in the order it was given in
-	bool counts;           //!< rows without values: nothing of the issues is read
+	const bool keep_order;            //!< the rows of a block come in the order it was given in
+	bool counts;                      //!< rows without values: nothing of the issues is read
+	std::set<string> not_from_search; //!< a block reads them, as the search may show them as they were
 	vector<Output> outputs;
 
 	void Decode(yyjson_val *issue, DataChunk &output, idx_t row) const {
@@ -243,6 +246,7 @@ public:
 		ListedPage next;
 		const auto step = pages.Accept(answer, next);
 		if (issues) {
+			LeaveOut(next);
 			page = std::move(next);
 			CheckIssues();
 			size = most;
@@ -269,6 +273,19 @@ public:
 	}
 
 private:
+	//! Those that a block reads.
+	void LeaveOut(ListedPage &listed) const {
+		size_t kept = 0;
+		for (size_t i = 0; i < listed.ids.size(); i++) {
+			if (!scan->not_from_search.count(listed.ids[i])) {
+				listed.ids[kept] = listed.ids[i];
+				listed.issues[kept++] = listed.issues[i];
+			}
+		}
+		listed.ids.resize(kept);
+		listed.issues.resize(kept);
+	}
+
 	//! What ReadFetchedPage checks in a block.
 	void CheckIssues() const {
 		if (scan->counts) {
@@ -381,7 +398,7 @@ SentFilters SendFilters(ClientContext &context, Site &site, const IssueScanBind 
 		}
 	};
 	const bool push = PushdownIsOn(context);
-	const bool own_jql = !bind.jql.where.empty() || bind.keep_order; // it decides too
+	const bool own_jql = bind.HasOwnJql(); // it decides too
 	const auto named = std::find_if(bind.filters.begin(), bind.filters.end(), [&](const IssueFilter &filter) {
 		return push && !own_jql && NamesIssues(filter.pred);
 	});
@@ -551,6 +568,29 @@ void ReadSearch(PagedScanOptions &options, const shared_ptr<Reading> &scan, Sear
 	};
 }
 
+//! One range per block of these issues, after the ranges that there are already. They count as asked at once: a
+//! range that is never opened must not look as if it had been read.
+void AddBlocks(PagedScanOptions &options, const std::vector<std::string> &ids, size_t size,
+               const shared_ptr<UnreadScan> &unread, const MakeBlock &make) {
+	const auto before = options.ranges;
+	const auto open = options.open;
+	const auto blocks = (ids.size() + size - 1) / size;
+	options.ranges += blocks;
+	if (unread) {
+		unread->Expect(blocks, ids.size());
+	}
+	options.open = [before, open, ids, size, unread, make](size_t range) {
+		if (range < before) {
+			return open(range);
+		}
+		const auto first = (range - before) * size, end = MinValue(first + size, ids.size());
+		auto block = make(std::vector<std::string>(ids.begin() + static_cast<std::ptrdiff_t>(first),
+		                                           ids.begin() + static_cast<std::ptrdiff_t>(end)),
+		                  false);
+		return unread ? UnreadScan::Follow(unread, std::move(block)) : std::move(block);
+	};
+}
+
 unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<IssueScanBind>();
 	auto state = make_uniq<IssueScanState>();
@@ -566,14 +606,24 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
 	const auto way = WayOf(bind, sent);
+	const MakeBlock make = [scan](std::vector<std::string> block, bool) {
+		return std::unique_ptr<PageSource>(new IssueBlock(scan, std::move(block)));
+	};
 	if (way == Way::SEARCH || (way == Way::COUNT && scan->counts)) {
 		SearchRequest search;
 		search.jql = JqlOf(bind, sent, LISTING_ORDER);
+		const bool beside = !bind.HasOwnJql() && !sent.recent.empty();
+		if (bind.HasOwnJql()) {
+			search.reconcile = ToReconcile(sent.recent);
+		} else {
+			scan->not_from_search.insert(sent.recent.begin(), sent.recent.end());
+		}
 		ReadSearch(options, scan, std::move(search), bind);
+		if (beside) {
+			AddBlocks(options, sent.recent, scan->rule.first, unread, make);
+		}
 	} else {
-		ReadBlocks(options, *scan, bind, sent, [scan](std::vector<std::string> block) {
-			return std::unique_ptr<PageSource>(new IssueBlock(scan, std::move(block)));
-		});
+		ReadBlocks(options, *scan, bind, sent, make);
 	}
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");
 	return std::move(state);
@@ -655,7 +705,62 @@ void ChooseIssues(ClientContext &context, IssueScanBind &bind, const vector<uniq
 
 SentFilters SentNow(ClientContext &context, Site &site, const IssueScanBind &bind) {
 	const bool holds = Now() - bind.sent.at < std::chrono::seconds(SENT_HOLDS_SECONDS) && PushdownIsOn(context);
-	return holds ? bind.sent : SendFilters(context, site, bind);
+	auto sent = holds ? bind.sent : SendFilters(context, site, bind);
+	if (!sent.nothing && sent.ids_or_keys.empty()) { // else no search is asked
+		sent.recent = ChangedLately(context, site);
+	}
+	return sent;
+}
+
+vector<string> ChangedLately(ClientContext &context, Site &site) {
+	vector<string> ids;
+	std::vector<std::string> keys;
+	size_t place = 0; // of the ids of the keys: where the newest key stood
+	uint64_t number;
+	for (auto &name : site.Recent().Of(Now())) {
+		if (ParseIssueId(name, number)) {
+			ids.push_back(name);
+		} else if (IsIssueKey(StringUtil::Upper(name))) {
+			place = keys.empty() ? ids.size() : place;
+			keys.push_back(StringUtil::Upper(name));
+		}
+	}
+	if (keys.empty()) {
+		return ids;
+	}
+	vector<string> of_keys;
+	for (size_t first = 0; first < keys.size(); first += MOST_KEYS) {
+		const std::vector<std::string> asked(keys.begin() + static_cast<std::ptrdiff_t>(first),
+		                                     keys.begin() +
+		                                         static_cast<std::ptrdiff_t>(MinValue(first + MOST_KEYS, keys.size())));
+		auto answer = site.Send(context, site.Api().Fetch(asked, {"project"}));
+		if (!site.Proven(answer)) { // who is not logged in finds no issue
+			site.ProveLogin(context, answer.Header("x-aaccountid"));
+		}
+		FetchedPage page;
+		string error;
+		if (!ReadFetchedPage(std::move(answer.body), asked, Asked::KEYS, ProjectScope(), page, error)) {
+			throw IOException(error);
+		}
+		for (auto &issue : page.issues) {
+			of_keys.push_back(JsonText(issue, "id"));
+		}
+		for (auto &undelivered : page.again) { // there, so the block of the scan asks again
+			if (ParseIssueId(undelivered, number)) {
+				of_keys.push_back(undelivered);
+			}
+		}
+	}
+	ids.insert(ids.begin() + static_cast<std::ptrdiff_t>(place), of_keys.begin(), of_keys.end());
+	std::set<string> there;
+	ids.erase(std::remove_if(ids.begin(), ids.end(), [&](const string &id) { return !there.insert(id).second; }),
+	          ids.end());
+	return ids;
+}
+
+std::vector<std::string> ToReconcile(const vector<string> &recent) {
+	return {recent.begin(),
+	        recent.begin() + static_cast<std::ptrdiff_t>(MinValue<size_t>(MOST_RECONCILED, recent.size()))};
 }
 
 string DescribeJql(const IssueScanBind &bind) {
@@ -692,46 +797,47 @@ void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScan
                 const MakeBlock &make_block) {
 	auto &names = sent.ids_or_keys;
 	const auto unread = scan.unread;
-	auto make = make_block;
-	if (unread) {
-		make = [unread, make_block, listed = names.empty()](std::vector<std::string> ids) {
-			if (listed) {
-				unread->Expect(1, ids.size());
-			}
-			return UnreadScan::Follow(unread, make_block(std::move(ids)));
-		};
-	}
 	if (names.empty()) {
+		auto make = make_block;
+		if (unread) {
+			make = [unread, make_block](std::vector<std::string> ids, bool listed) {
+				unread->Expect(1, ids.size());
+				return UnreadScan::Follow(unread, make_block(std::move(ids), listed));
+			};
+		}
 		SearchRequest search;
 		search.jql = JqlOf(bind, sent, LISTING_ORDER);
 		search.max = MOST_IDS;
+		std::vector<std::string> beside;
+		if (bind.HasOwnJql()) {
+			search.reconcile = ToReconcile(sent.recent);
+		} else {
+			beside.assign(sent.recent.begin(), sent.recent.end());
+		}
+		const auto make_range = [make](bool listed) {
+			return [make, listed](std::vector<IssueListing::Listed> block) {
+				std::vector<std::string> ids;
+				for (auto &issue : block) {
+					ids.push_back(std::move(issue.id));
+				}
+				return make(std::move(ids), listed);
+			};
+		};
 		options.listing = std::make_shared<IssueListing>(scan.site, std::move(search), scan.scope, scan.rule,
-		                                                 [make](std::vector<IssueListing::Listed> block) {
-			                                                 std::vector<std::string> ids;
-			                                                 for (auto &issue : block) {
-				                                                 ids.push_back(std::move(issue.id));
-			                                                 }
-			                                                 return make(std::move(ids));
-		                                                 });
+		                                                 make_range(true), std::move(beside), make_range(false));
 		if (unread) {
 			options.listing = std::make_shared<FollowedListing>(unread, std::move(options.listing));
 		}
 		return;
 	}
-	const auto size = scan.rule.first;
-	options.ranges = (names.size() + size - 1) / size;
+	options.ranges = 0;
+	AddBlocks(options, {names.begin(), names.end()}, scan.rule.first, unread, make_block);
 	if (unread) {
-		unread->Expect(options.ranges, names.size());
 		unread->ExpectNoMore();
 		if (sent.asked == Asked::KEYS) {
 			unread->CannotTell(); // an issue can come under another key
 		}
 	}
-	options.open = [make, names, size](size_t range) {
-		const auto first = range * size, end = MinValue(first + size, names.size());
-		return make(std::vector<std::string>(names.begin() + static_cast<std::ptrdiff_t>(first),
-		                                     names.begin() + static_cast<std::ptrdiff_t>(end)));
-	};
 }
 
 void RefuseCopies(TableFunction &function) {
