@@ -100,6 +100,11 @@ def test_the_lead_of_a_project_comes_only_if_asked(client):
 
 
 @pytest.mark.assumption("J-59")  # assumed, not checked on a site: without status only live projects are listed
+def test_projects_by_id(client):
+    r = client.get(f"{API}/project/search", params={"id": "10001"})
+    assert [p["key"] for p in r.json()["values"]] == ["SUP"]
+
+
 def test_archived_projects_come_only_if_asked(client, mock):
     plain = client.get(f"{API}/project/search").json()["values"]
     assert [p["key"] for p in plain] == ["DEV", "HR", "SUP"] and not any("archived" in p for p in plain)

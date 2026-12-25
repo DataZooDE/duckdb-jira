@@ -72,12 +72,14 @@ def register(app: Flask, site) -> None:
         status = request.args.getlist("status") or ["live"]
         if g.strict and set(status) - {"live", "archived"}:
             raise ApiError(400, f"mock strict mode: unknown status '{sorted(set(status) - {'live', 'archived'})[0]}'")
+        wanted = request.args.getlist("id")
         action = request.args.get("action", "view")  # view: browse or administer (J-77)
         if g.strict and action not in ("view", "browse", "edit", "create"):
             raise ApiError(400, f"mock strict mode: unknown action '{action}'")
         return jsonify(page([g.render.project(p["id"]) | ({"archived": True} if p["archived"] else {})
                              | ({"lead": g.render.person(p["lead"])} if "lead" in asked else {})
-                             for p in projects(tuple(status), administered=action == "view")]))
+                             for p in projects(tuple(status), administered=action == "view")
+                             if not wanted or str(p["id"]) in wanted]))
 
     @app.get(f"{API}/project/<key>")
     def project(key: str) -> Response:

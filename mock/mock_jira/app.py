@@ -68,7 +68,7 @@ def create_app(data: str = "default") -> Flask:
                             (20 if site.control.comments_inside is None else site.control.comments_inside,
                              site.control.worklogs_inside))
         g.render.user, g.render.hidden_ends, g.render.linking = g.user, site.control.hidden_ends, site.control.linking
-        unknown = sorted(set(request.args) - PARAMETERS)
+        unknown = sorted(set(request.args) - PARAMETERS - ({"id"} if request.path == "/rest/api/3/project/search" else set()))
         if g.strict and unknown:
             return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")
         return None
