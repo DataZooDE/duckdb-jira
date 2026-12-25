@@ -1,6 +1,6 @@
 # Design: `jira_sync`
 
-Status: reviewed and revised 2026-12-25; the interfaces (package S1), the mock (S2), the decisions without DuckDB (S3), the internal connection (S4) what is asked of Jira besides the scans (S5), the store (S6), the report of the scans (S9) and the run for `issues` (S7) are there; the other tables (S8) are not. It replaces §9 of [duckdb-layer.md](duckdb-layer.md). The
+Status: reviewed and revised 2026-12-25; the interfaces (package S1), the mock (S2), the decisions without DuckDB (S3), the internal connection (S4) what is asked of Jira besides the scans (S5), the store (S6), the report of the scans (S9) and the run for all five tables (S7, S8) are there. It replaces §9 of [duckdb-layer.md](duckdb-layer.md). The
 model is `servicenow_sync` (`sn_sync.cpp` and `sn_internal.*` in duckdb-servicenow). J-x: [assumptions.md](../assumptions.md).
 M-x: a measurement, §7. `jira_sync` never writes to Jira.
 
@@ -76,7 +76,7 @@ Line numbers are of main at 4989080. "§9" is `duckdb-layer.md:418-444`. P-10 (t
 | **P-6** | Lost permission looks like deletion, and one number for everything makes the guard useless: a query such as `sprint IN openSprints()` rightly loses most of its issues every two weeks, so its owner sets `max_delete := 1000` for good. | `sn_sync.cpp:611`; J-27 not checked | Issues that left the query are not guarded, but counted in `note`, after the query was parsed once more: a sprint or field that it names may be gone. The guard is for gone issues. A project that is not visible any more, or a mirror that would end empty through a loss, need a consent of their own. Losses are counted by project id, as a key can belong to a new project. Issue security stays undetectable; the docs say so |
 | **P-6b** | The project of a removed row is not known in a mirror with `fields := ['summary']`. | §9: only `id`, `key`, `updated` are always mirrored | `project_id` in `_jira.sync_issues` |
 | **P-6c** | The list of visible projects may contain some that the user only administers. | `/project/search` is asked without `action` (`jira_site_api.cpp:123`); J-77 not checked | `action=browse`, and archived ones too |
-| **P-7** | The history of an issue could be wiped: `changelog/bulkfetch` names no errors at all. | `AcceptChanges` in `jira_changelog_table.cpp` notices only issues that were not asked for | History only grows. A change that comes is replaced as a whole; one that does not come stays as long as its issue. If Jira brings fewer changes than the mirror has, the issue is asked for once more in the same run |
+| **P-7** | The history of an issue could be wiped: `changelog/bulkfetch` names no errors at all. | `AcceptChanges` in `jira_changelog_table.cpp` notices only issues that were not asked for | History only grows. A change that comes is replaced as a whole; one that does not come stays as long as its issue. If Jira brings fewer changes than the mirror has, or none, the issue is asked for once more in the same run |
 | **P-23** | An archived project vanishes from every search: the check of projects would stop the nightly run for all projects. | J-59; J-78 not checked | Issues of an archived project stay as they are, with a `note`; so does a single archived issue, if Jira tells that it is one (M-33) |
 
 ### A change could be missed
@@ -154,7 +154,12 @@ So for `links` a run reads again every mirrored issue that has a link to one it 
 
 **Child tables, one run.** (1) `id, updated, project.id` of the changed issues; (2) the ids of all issues of the query; (3) the rows of changed, new and `read_again` issues,
 `WHERE issue_id IN getvariable('...')`, 10,000 ids at a time. That is reading by id, without a search (`by_name.test`). A comment written between (1) and (3) moves
-`updated` past the watermark and is read once more next time.
+`updated` past the watermark and is read once more next time. Between (2) and (3) come the two proofs, as for `issues`. An issue that does not come in (3), though it was there a moment ago, keeps its rows and is
+read again by the next run (N4). For `links`, (3) also reads the issues with a link to one that was found deleted.
+
+**An incomplete history.** `changelog/bulkfetch` does not say which issues it left out (J-79). In (3) an issue without any change, or with fewer than the mirror has, is asked for once more, also in a first
+load: one request per 1000 of them. If changes that the mirror has are still missing, the rows stay, the run says so (N11), and the next one reads the issue again. **What cannot be seen**: an issue left out twice whose new changes the mirror does not know, if it had none before; they
+come when the issue changes again, or with the refresh.
 
 **Lists** (`projects`, `users`, `statuses`, `versions`, `components`, `boards`, `sprints`) are read whole each time, so a mirror would save nothing. The refusal gives the line to
 copy, `CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints`: a read that fails leaves the old table.
@@ -271,7 +276,7 @@ Errors begin with `jira_sync: `. In the examples the mirror is `lake.main.issues
 
 E13 can also come here, when the query was broken during the run. Errors of the scans and of the database come with their own texts.
 
-**Notes**, joined by `; `, in the order N6 or N7, N5, N10, N1, N2, N8, N3, N4, N9. At most 5 ids or keys are named, then `and 7 more`:
+**Notes**, joined by `; `, in the order N6 or N7, N5, N10, N1, N2, N8, N3, N4, N11, N9. At most 5 ids or keys are named, then `and 7 more`:
 
 | # | Text |
 |---|---|
@@ -285,6 +290,7 @@ E13 can also come here, when the query was broken during the run. Errors of the 
 | N8 | `project OLD is archived: its 12 issues stay as they are` · `3 archived issues stay as they are` |
 | N9 | `overlap is less than 10 minutes: Jira's search was seen 2 to 6 minutes behind` |
 | N10 | `project OLD is not in PROJECTS any more: its 12 issues were removed` |
+| N11 | `Jira brought less of the history of 1 issue (10007) than the mirror has; the changes stay, and the next run reads it again` |
 
 ## 6. Modules
 

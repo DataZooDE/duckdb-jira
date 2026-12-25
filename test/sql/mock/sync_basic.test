@@ -246,12 +246,7 @@ SELECT mode, inserted FROM jira_sync('j', 'issues', target := 'pond.main.blank',
 ----
 full	81
 
-# --- not yet, or not a mirror
-
-statement error
-CALL jira_sync('j', 'comments', target := 'pond.main.comments');
-----
-jira_sync: this version mirrors issues; comments are not built yet
+# --- not a mirror
 
 statement ok
 CREATE TABLE pond.main.mine AS SELECT 42 AS answer;

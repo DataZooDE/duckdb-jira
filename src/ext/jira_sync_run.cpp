@@ -1,4 +1,5 @@
-// One run of jira_sync for the table issues: package S7 of docs/design/sync.md, where 4 has the steps.
+// One run of jira_sync: docs/design/sync.md, where 4 has the steps. For the other tables than issues it does the same
+// with the ids of the issues, and reads the rows of those that are new or changed at the end.
 //
 // What is read and what is known about the ids lies in temporary tables of the internal connection. The target changes
 // in SyncStore::Apply alone, which comes last: whatever fails before it leaves the mirror as it was.
@@ -27,9 +28,13 @@ const char *const WAITING = "_jira_waiting";   //!< the last run left them to th
 const char *const LISTED = "_jira_listed";     //!< what the query lists now
 const char *const UNREAD = "_jira_unread";     //!< asked for and not delivered, since the table was emptied
 const char *const WANTED = "_jira_wanted";     //!< to be read by id
+const char *const LOST = "_jira_lost";         //!< links to them went with them
+const char *const DOUBTED = "_jira_doubted";   //!< their history can be incomplete
 const char *const JUDGED = "_jira_judged"; //!< mirrored or waiting, and it is not known whether they still belong here
 //! A column more in READ_ROWS: the project of each issue, which `fields` need not name.
 const char *const PROJECT = "_jira_project";
+//! In a run for another table: id, updated and PROJECT of the issues read, whose rows READ_ROWS gets later.
+const char *const FOUND = "_jira_found";
 const char *const IDS = "_jira_ids"; //!< a variable
 
 const size_t MOST_IDS_READ = 10000; // by one statement
@@ -84,7 +89,8 @@ std::vector<SyncColumn> ColumnsOf(const Metadata &metadata) {
 struct Verdicts {
 	std::vector<std::string> keep, deleted, left;  //!< the last two: also DROPPED ones
 	std::vector<std::string> unclear, unclear_new; //!< CONTRADICTION: mirrored, not mirrored
-	std::map<string, size_t> archived; //!< by the id of the project that is archived; "": the issue itself is
+	std::map<string, size_t> archived;  //!< by the id of the project that is archived; "": the issue itself is
+	std::vector<std::string> shortened; //!< Jira brought less of their history than the mirror has
 	size_t left_query = 0, kept_deleted = 0;
 };
 
@@ -92,6 +98,7 @@ class IssueRun {
 public:
 	IssueRun(ClientContext &context, const SyncCall &call)
 	    : context(context), call(call), options(call.options), scope(call.attached.options.projects),
+	      is_child(call.table != SyncTable::ISSUES), issue_rows(is_child ? FOUND : READ_ROWS),
 	      mirror(call.target.Text()), parts(SplitJql(call.options.query)),
 	      start(BeginSync(context, call.attached, call.options.query, parts)), sql(context),
 	      unread(UnreadIssues::Listen(sql.Context())), store(context, sql, call.target) {
@@ -116,7 +123,7 @@ public:
 private:
 	//! In a transaction of the store: asks nobody anything. Can be called again.
 	void Decide(const StoredMirror &found) {
-		const auto available = ColumnsOf(*start.metadata);
+		const auto available = is_child ? ChildColumns(call) : ColumnsOf(*start.metadata);
 		const auto wanted = options.some_fields ? options.fields : std::vector<std::string>();
 		projects = ProjectChange();
 		columns = ColumnPlan();
@@ -171,6 +178,9 @@ private:
 		FindUnknown();
 		auto verdicts = Judge();
 		ReadKept(verdicts);
+		if (is_child) {
+			ReadChildren(verdicts);
+		}
 		CheckQuery();
 		Allow();
 		Finish(verdicts);
@@ -188,7 +198,10 @@ private:
 		}
 		project_name = project->name;
 		const auto type = start.metadata->types[static_cast<idx_t>(project - fields.begin())].ToString();
-		sql.Run("ALTER TABLE " + string(READ_ROWS) + " ADD COLUMN " + Quote(PROJECT) + " " + type);
+		if (is_child) {
+			sql.Run("CREATE OR REPLACE TEMPORARY TABLE " + string(FOUND) + " (id VARCHAR, updated TIMESTAMPTZ)");
+		}
+		sql.Run("ALTER TABLE " + issue_rows + " ADD COLUMN " + Quote(PROJECT) + " " + type);
 		for (auto table : {WAITING, LISTED, UNREAD, WANTED, JUDGED}) {
 			sql.Run("CREATE OR REPLACE TEMPORARY TABLE " + string(table) + " (issue_id VARCHAR)");
 		}
@@ -198,10 +211,18 @@ private:
 		}
 		const auto covered = Quote(call.target.db) + "._jira.sync_issues WHERE target = " + Literal(call.target.Key());
 		const auto target = Quote(call.target.db) + "." + Quote(call.target.schema) + "." + Quote(call.target.table);
-		sql.Run("INSERT INTO " + string(MIRRORED) +
-		        " SELECT t.id, any_value(c.project_id) FROM (SELECT DISTINCT id FROM " + target +
-		        " WHERE id IS NOT NULL) t LEFT JOIN (SELECT issue_id, project_id FROM " + covered +
-		        ") c ON c.issue_id = t.id GROUP BY t.id");
+		if (is_child) { // an issue without comments has no row
+			sql.Run("INSERT INTO " + string(MIRRORED) +
+			        " SELECT issue_id, any_value(project_id) FROM (SELECT issue_id, "
+			        "project_id FROM " +
+			        covered + " AND project_id IS NOT NULL UNION ALL SELECT DISTINCT issue_id, NULL FROM " + target +
+			        " WHERE issue_id IS NOT NULL) GROUP BY issue_id");
+		} else {
+			sql.Run("INSERT INTO " + string(MIRRORED) +
+			        " SELECT t.id, any_value(c.project_id) FROM (SELECT DISTINCT id FROM " + target +
+			        " WHERE id IS NOT NULL) t LEFT JOIN (SELECT issue_id, project_id FROM " + covered +
+			        ") c ON c.issue_id = t.id GROUP BY t.id");
+		}
 		sql.Run("INSERT INTO " + string(WAITING) + " SELECT DISTINCT issue_id FROM " + covered + " AND read_again");
 	}
 
@@ -225,20 +246,26 @@ private:
 		                         : "jira_query(" + Literal(call.attached.name) + ", " + Literal(options.query) + ")",
 		     where, ANY_NUMBER);
 		// Not that of issues which are read by their ids: the search can be behind for others that changed before them.
-		const auto newest = sql.One("SELECT max(\"updated\") FROM " + string(READ_ROWS));
+		const auto newest = sql.One("SELECT max(\"updated\") FROM " + issue_rows);
 		newest_read = newest.IsNull() ? NO_TIME : newest.GetValue<timestamp_tz_t>().value;
 	}
 
 	void Read(const string &source, const string &where, size_t asked) {
+		const ColumnPlan none;
+		const auto &plan = is_child ? none : columns;
 		string into, from;
-		for (auto &column : columns.columns) {
+		if (is_child) {
+			into = "id, updated, ";
+			from = "s.\"id\", s.\"updated\", ";
+		}
+		for (auto &column : plan.columns) {
 			into += column.gone ? "" : Quote(column.name) + ", ";
 		}
-		for (auto &name : columns.read) {
+		for (auto &name : plan.read) {
 			from += "s." + Quote(name) + ", ";
 		}
 		try {
-			sql.Run("INSERT INTO " + string(READ_ROWS) + " (" + into + Quote(PROJECT) + ") SELECT " + from + "s." +
+			sql.Run("INSERT INTO " + issue_rows + " (" + into + Quote(PROJECT) + ") SELECT " + from + "s." +
 			        Quote(project_name) + " FROM " + source + " AS s" + where);
 		} catch (std::exception &error) {
 			const ErrorData data(error);
@@ -248,16 +275,22 @@ private:
 			}
 			ErrorData(data.Type(), "jira_sync: " + data.RawMessage().substr(other.size())).Throw();
 		}
+		const bool some = TakeUnread(asked);
+		CheckNames();
+		if (some) { // one can have come all the same, if it was listed twice
+			sql.Run("DELETE FROM " + issue_rows + " WHERE id IN " + Only(UNREAD));
+		}
+		store.CheckClaim();
+	}
+
+	//! After each query that reads. Adds to UNREAD what did not come; false if there is nothing.
+	bool TakeUnread(size_t asked) {
 		const auto report = unread->Take();
 		if (!report.complete || (asked != ANY_NUMBER && report.asked != asked)) {
 			Mistake("it is not known whether all issues were read");
 		}
-		CheckNames();
-		if (!report.ids.empty()) { // one can have come all the same, if it was listed twice
-			Insert(UNREAD, {report.ids.begin(), report.ids.end()});
-			sql.Run("DELETE FROM " + string(READ_ROWS) + " WHERE id IN " + Only(UNREAD));
-		}
-		store.CheckClaim();
+		Insert(UNREAD, {report.ids.begin(), report.ids.end()});
+		return !report.ids.empty();
 	}
 
 	//! The scan finds a field by the name that it has at that moment.
@@ -272,7 +305,8 @@ private:
 		}
 		size_t at = 0;
 		bool same = ids[project_name] == "project";
-		for (auto &column : columns.columns) {
+		const ColumnPlan none;
+		for (auto &column : (is_child ? none : columns).columns) {
 			same = same && (column.gone || ids[columns.read[at++]] == column.field_id);
 		}
 		if (!same) {
@@ -281,12 +315,16 @@ private:
 	}
 
 	void ReadWanted() {
+		ForWanted([&](size_t asked) { Read(Table(), " WHERE s.\"id\" IN getvariable('" + string(IDS) + "')", asked); });
+	}
+
+	//! `read` finds the next issues of WANTED in the variable IDS.
+	void ForWanted(const std::function<void(size_t)> &read) {
 		const auto count = Count(WANTED);
 		for (size_t first = 0; first < count; first += MOST_IDS_READ) {
 			sql.Run("SET VARIABLE " + string(IDS) + " = (SELECT list(issue_id) FROM (FROM " + WANTED +
 			        " ORDER BY issue_id LIMIT " + to_string(MOST_IDS_READ) + " OFFSET " + to_string(first) + "))");
-			Read(Table(), " WHERE s.\"id\" IN getvariable('" + string(IDS) + "')",
-			     MinValue<size_t>(MOST_IDS_READ, count - first));
+			read(MinValue<size_t>(MOST_IDS_READ, count - first));
 		}
 	}
 
@@ -298,7 +336,7 @@ private:
 		const auto missing = [](const string &table) {
 			return "issue_id NOT IN " + Only(table);
 		};
-		const auto not_read = "issue_id NOT IN (SELECT id FROM " + string(READ_ROWS) + ")";
+		const auto not_read = "issue_id NOT IN (SELECT id FROM " + issue_rows + ")";
 		if (kind.compare) {
 			ListIssueIds(context, start, scope, parts,
 			             [this](const std::vector<std::string> &ids) { Insert(LISTED, ids); });
@@ -332,7 +370,7 @@ private:
 		ListIssueIds(context, start, ProjectScope(), changed,
 		             [this](const std::vector<std::string> &ids) { Insert(LISTED, ids); });
 		const auto others = Ids("SELECT issue_id FROM " + string(MIRRORED) + " WHERE issue_id IN " + Only(LISTED) +
-		                        " AND issue_id NOT IN (SELECT id FROM " + READ_ROWS + ")");
+		                        " AND issue_id NOT IN (SELECT id FROM " + issue_rows + ")");
 		const auto found = FetchExisting(context, start, others);
 		std::vector<std::string> judged;
 		for (auto &id : others) {
@@ -438,6 +476,54 @@ private:
 		ReadWanted();
 	}
 
+	// --- the rows of another table
+
+	//! Of every issue that was read. All of them in one go, so that no change of the changelog comes twice.
+	void ReadChildren(Verdicts &verdicts) {
+		if (call.table == SyncTable::LINKS && !verdicts.deleted.empty()) {
+			sql.Run("CREATE OR REPLACE TEMPORARY TABLE " + string(LOST) + " (issue_id VARCHAR)");
+			Insert(LOST, verdicts.deleted);
+			sql.Run("DELETE FROM " + string(WANTED));
+			sql.Run("INSERT INTO " + string(WANTED) + " " + LinkedToGone(call.target, "FROM " + string(LOST)));
+			Insert(LOST, verdicts.left);
+			sql.Run("DELETE FROM " + string(WANTED) + " WHERE issue_id IN " + Only(LOST) + " OR issue_id IN " +
+			        Only(UNREAD) + " OR issue_id IN (SELECT id FROM " + FOUND + ")");
+			ReadWanted();
+		}
+		const auto read = "SELECT id FROM " + string(FOUND);
+		ReadRowsOf(read);
+		if (call.table != SyncTable::CHANGELOG) {
+			return;
+		}
+		// Jira does not say which histories it left out (J-79): those that have less than the mirror are asked for once
+		// more, and so are the empty ones, as it looks the same
+		sql.Run("CREATE OR REPLACE TEMPORARY TABLE " + string(DOUBTED) + " AS SELECT id AS issue_id FROM " + FOUND +
+		        " WHERE id NOT IN (SELECT issue_id FROM " + READ_ROWS + ")" +
+		        (kind.full ? "" : " UNION " + WithMissingChanges(call.target, read)));
+		if (Count(DOUBTED) == 0) {
+			return;
+		}
+		sql.Run("DELETE FROM " + string(READ_ROWS) + " WHERE issue_id IN " + Only(DOUBTED));
+		ReadRowsOf("FROM " + string(DOUBTED));
+		if (!kind.full) {
+			const auto still = Ids(WithMissingChanges(call.target, read));
+			verdicts.shortened.assign(still.begin(), still.end());
+		}
+	}
+
+	void ReadRowsOf(const string &issues) {
+		sql.Run("CREATE OR REPLACE TEMPORARY TABLE " + string(WANTED) + " AS SELECT DISTINCT * FROM (" + issues +
+		        ") t(issue_id)");
+		ForWanted([&](size_t asked) {
+			ReadChildRows(sql, call, columns, IDS);
+			if (TakeUnread(asked)) { // it was there a moment ago: the next run finds out
+				sql.Run("DELETE FROM " + string(READ_ROWS) + " WHERE issue_id IN " + Only(UNREAD));
+				sql.Run("DELETE FROM " + string(FOUND) + " WHERE id IN " + Only(UNREAD));
+			}
+			store.CheckClaim();
+		});
+	}
+
 	// --- whether it may be stored
 
 	//! A sprint or a field that the query names can be gone by now. Then it finds nothing, without an error (J-6):
@@ -451,14 +537,14 @@ private:
 	void Allow() {
 		if (kind.full) {
 			const auto rows = stored.rows_now;
-			if (stored.exists && rows > 0 && Count(READ_ROWS) == 0 && !options.accept_empty) {
+			if (stored.exists && rows > 0 && Count(issue_rows) == 0 && !options.accept_empty) {
 				throw std::invalid_argument("full := true found no issue and would empty " + mirror + ", which has " +
 				                            to_string(rows) + ". If that is right: accept_empty := true");
 			}
 			return;
 		}
 		losses.arriving = static_cast<size_t>(
-		    sql.One("SELECT count(DISTINCT id) FROM " + string(READ_ROWS) + " WHERE id NOT IN " + Only(MIRRORED))
+		    sql.One("SELECT count(DISTINCT id) FROM " + issue_rows + " WHERE id NOT IN " + Only(MIRRORED))
 		        .GetValue<int64_t>());
 		CheckLosses(losses, options, mirror, start.site->Login().secret_name);
 	}
@@ -470,7 +556,7 @@ private:
 		        Quote(PROJECT) +
 		        ", 'id') AS project_id, \"updated\" AS "
 		        "updated FROM " +
-		        READ_ROWS + ") GROUP BY id");
+		        issue_rows + ") GROUP BY id");
 		if (!kind.full) {
 			InsertGone(verdicts.left, false);
 			InsertGone(verdicts.deleted, true);
@@ -478,6 +564,7 @@ private:
 		sql.Run("INSERT INTO " + string(READ_AGAIN) + " SELECT DISTINCT issue_id FROM " + UNREAD);
 		Insert(READ_AGAIN, verdicts.unclear);
 		Insert(READ_AGAIN, verdicts.unclear_new);
+		Insert(READ_AGAIN, verdicts.shortened);
 
 		ApplyPlan plan;
 		plan.kind = kind;
@@ -495,7 +582,7 @@ private:
 		plan.project_keys = ProjectKeys();
 
 		auto &record = result.record;
-		record.rows_read = static_cast<int64_t>(Count(READ_ISSUES));
+		record.rows_read = static_cast<int64_t>(Count(is_child ? READ_ROWS : READ_ISSUES));
 		record.deletes_by = kind.compare && options.deletes != "none" ? "reconcile" : "none";
 		record.note = Notes(verdicts);
 		result.watermark = plan.state.watermark;
@@ -509,7 +596,7 @@ private:
 		for (auto &row :
 		     sql.Run("SELECT project.id, arg_max(project.key, updated) FROM (SELECT " + Quote(PROJECT) +
 		             " AS project, coalesce(\"updated\", TIMESTAMPTZ '1970-01-01 00:00:00+00') AS updated FROM " +
-		             READ_ROWS + ") WHERE project.id IS NOT NULL AND project.key IS NOT NULL GROUP BY ALL")) {
+		             issue_rows + ") WHERE project.id IS NOT NULL AND project.key IS NOT NULL GROUP BY ALL")) {
 			keys[row[0].ToString()] = row[1].ToString();
 		}
 		for (auto &project : seen) {
@@ -556,6 +643,12 @@ private:
 		const auto unread_here = " FROM " + string(UNREAD) + " WHERE issue_id ";
 		add(NoteOfUnread(Ids("SELECT DISTINCT issue_id" + unread_here + "IN " + Only(MIRRORED)), true));
 		add(NoteOfUnread(Ids("SELECT DISTINCT issue_id" + unread_here + "NOT IN " + Only(MIRRORED)), false));
+		if (!verdicts.shortened.empty()) {
+			const bool one = verdicts.shortened.size() == 1;
+			add("Jira brought less of the history of " + Issues(verdicts.shortened.size()) + " (" +
+			    Named(verdicts.shortened) + ") than the mirror has; the changes stay, and the next run reads " +
+			    (one ? "it" : "them") + " again");
+		}
 		if (options.overlap < SHORT_OVERLAP) {
 			add("overlap is less than 10 minutes: Jira's search was seen 2 to 6 minutes behind");
 		}
@@ -608,7 +701,9 @@ private:
 	const SyncCall &call;
 	const SyncOptions &options;
 	const ProjectScope &scope;
-	const string mirror; //!< for texts
+	const bool is_child;     //!< another table than issues
+	const string issue_rows; //!< the table with id, updated and PROJECT of the issues read
+	const string mirror;     //!< for texts
 	const JqlParts parts;
 	const SyncStart start;
 	Internal sql;
@@ -631,10 +726,6 @@ private:
 } // namespace
 
 SyncResult RunSync(ClientContext &context, const SyncCall &call) {
-	if (call.table != SyncTable::ISSUES) {
-		throw NotImplementedException("jira_sync: this version mirrors issues; " + string(NameOf(call.table)) +
-		                              " are not built yet");
-	}
 	return IssueRun(context, call).Run();
 }
 
