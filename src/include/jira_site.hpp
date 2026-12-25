@@ -67,7 +67,8 @@ public:
 	//! What Send checks, for the pages of a scan: an answer that is not 2xx, not JSON or for nobody throws. Nobody
 	//! reads a body before this: it replaces half characters in JSON (jira_surrogates.hpp), which would make all of it
 	//! unreadable.
-	void CheckAnswer(const Request &request, Response &answer) const;
+	//! `may_repeat` false: for a change that can have been made, so no advice to try again.
+	void CheckAnswer(const Request &request, Response &answer, bool may_repeat = true) const;
 	//! For PageSource::Failed: throws why there is no answer.
 	[[noreturn]] void NoAnswer(const Request &request, const datazoo::http::Outcome &outcome) const;
 

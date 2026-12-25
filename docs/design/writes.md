@@ -189,6 +189,17 @@ on both lines, also for PREPARE and EXPLAIN and without the optimizer: there all
 Its body can delete: `BodyMistake` refuses, without `ALLOW_DELETE`, an `update` that does anything but `add` to `comment`, `worklog`, `issuelinks` or `attachment`, these four in `fields`, and a body that names a key twice at any level, as Jira may read the other one than we do.
 `remove` for other fields, such as a label, is a normal edit and stays allowed.
 
+As built (package 13):
+- A change is every call that a read-only catalog does not send. It goes through `SiteWriter`; a read goes as before. `ALLOW_DELETE` catalogs send every body as it is.
+- **One call written is one request per execution.** `EXPLAIN` and `PREPARE` send nothing, every `EXECUTE` sends once. A scan that DuckDB starts again, as in a recursive CTE, gets the answer of the first. The function cannot be serialized, so DuckDB
+  neither copies it into the places of a CTE (which stays materialized) nor merges two calls that say the same. Without these, both were seen to send twice or four times.
+- **The reverse holds too:** what DuckDB never runs, such as under `LIMIT 0` or `WHERE false`, is not sent; and a statement that fails after the call has started has still sent it.
+- The answer is returned as `http_status, headers, body`. An error says `The change may have been made: look before you run it again` unless Jira surely refused it: 400, 403, 404, 409, 413 or 422 in JSON, 401, 429, or a refused login, none of these as a page of a proxy (P-8).
+  Then there is no advice to try again. Without an answer: `Jira did not answer <method> <path>: <cause>. ...`; surely not sent: `jira_request: <method> <path> was not sent, so nothing changed: <cause>`.
+- A body that would delete: `jira_request: PUT <path>: <what>. It needs a catalog with ALLOW_DELETE: ATTACH ...`, also for a read-only catalog, so that the copied line works.
+- Remembered is the issue in `/rest/api/<2, 3, latest>/issue/<id or key>...` and `/rest/agile/1.0/issue/...`, after a success or an open outcome; the id if an edit answers with the issue. An issue made by `POST /issue` is in no path and is not remembered.
+- *Still to do with package 15:* README and reference.md say what a writable catalog sends, that `ROLLBACK` does not take it back and that the caps do not count it.
+
 **P-18. Names of users.** `/users/search` lists everybody and is 403 without the right to browse users (J-42; the 403 is not checked). *Fix:* read once per statement and only if a name was written; a 403 advises `{'id': '<account id>'}`: `UPDATE issues.assignee: secret 'j' may not list the users, so 'X' cannot be looked up. Write {'id': '<account id>'}; it is in assignee.id and reporter.id of the issues of that user`.
 Only active users count: `no active user is named 'X'. Write ...`, `2 active users are named 'X'. Write ...`.
 
@@ -312,7 +323,7 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 | 10 | **Transitions** from staging to verification, `jira_transition`. **Done** on 2.0.1, mock-verified; 1.5.6 follows with all packages | `jira_issue_change`, `jira_write`, `jira_issue_fetch`, `jira_settings` | `write_transitions.test`: a bug that cannot jump (error 14) | 9 | done |
 | 11 | INSERT into `comments` and `worklogs`, service desk (P-22) | `jira_child_write.cpp` (new), `jira_commit`, `jira_catalog` | `write_children.test`: a lost comment is found by its marker | 10 | defined |
 | 12 | INSERT into `links` | `jira_link_write.cpp` (new), `jira_flush`, `jira_write_api`, `jira_commit`, `jira_catalog` | `write_links.test`: `DEV-4 blocks DEV-6` reads back from both ends | 11 | defined |
-| 13 | Writing `jira_request` | `jira_request`, `request_write.test` | the pending tests, moved | 5, 8 | defined |
+| 13 | Writing `jira_request`. **Done** on 2.0.1, mock-verified | `jira_request`, `jira_request_rules`, `request_write.test` | the pending tests, moved | 5, 8 | done |
 | 14 | Faults, cancel, two transactions, external access; stories with `index_lag`; sanitizers; both lines | tests, fixes | `write_outcomes.test`: each row of P-8 | 6, 12, 13 | **delicate** |
 | 15 | Live: contract tests, stories on the site, README; then a writable ATTACH for real sites | `mock/contract`, README, `attach.test` | `team_writes` on the site | 14, §6 | defined |
 
@@ -382,7 +393,8 @@ Everything whose failure would lose, double or misreport data, or write where it
 | a project that is unknown or not among `PROJECTS`: refused before COMMIT | mock `write_guards` | 8 |
 | two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp`, `test_commit.cpp` | 7, 8, 14 |
 | `jira_request` cannot delete through a body, also with a key twice | unit `test_request_rules`; mock `request_write` | 5, 13 |
-| `jira_request` after a lost answer; its issue is seen at once | mock `request_write` | 13 |
+| `jira_request` after a lost answer; its issue is seen at once | unit `test_request_rules`; mock `request_write` | 13 |
+| a plan never sends a `jira_request` twice: `EXPLAIN`, `PREPARE`, restarted and copied scans | mock `request_write` | 13 |
 | own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_recent_scan.cpp`; stories with `index_lag` 60 | 6, 14 |
 | no comment to a customer | mock `write_children` | 11 |
 | no token or e-mail address in the log and in texts | unit `test_flush`; mock `write_outcomes` | 3, 14 |

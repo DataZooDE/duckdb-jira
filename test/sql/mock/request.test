@@ -1,14 +1,15 @@
 # name: test/sql/mock/request.test
 # description: jira_request(): one call of the site's REST API, and which calls a reading catalog may send
 # group: [jira]
-# What a writing catalog may send cannot be attached before slice 6: test/sql/pending/request_write.test; the rules
-# themselves are in test/cpp/test_request_rules.cpp.
+# What the writing catalogs send is in request_write.test; the rules themselves are in test/cpp/test_request_rules.cpp.
 
 require jira
 
 require json
 
 require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
 
 statement ok
 SET jira_allow_insecure_loopback = true;
@@ -91,26 +92,32 @@ EXPLAIN SELECT * FROM jira_request('j', 'GET', '/rest/api/3/myself');
 ----
 physical_plan	<REGEX>:.*GET /rest/api/3/myself.*
 
-# --- what a reading catalog does not send: no advice that would end in the next error (slice 6: test/sql/pending)
-
-foreach call 'POST','/rest/api/3/issue' 'PUT','/rest/api/3/issue/DEV-1' 'DELETE','/rest/api/3/issue/DEV-1'
+# --- what a reading catalog does not send: the ATTACH that would (more in request_write.test)
 
 statement error
-SELECT * FROM jira_request('j', ${call});
+SELECT * FROM jira_request('j', 'POST', '/rest/api/3/issue');
 ----
-Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false)
 
-endloop
+statement error
+SELECT * FROM jira_request('j', 'PUT', '/rest/api/3/issue/DEV-1');
+----
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false)
+
+statement error
+SELECT * FROM jira_request('j', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+Binder Error: 'j' does not allow deletes. To delete issues, attach the site once more: ATTACH '${JIRA_MOCK_HOST}' AS j_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true)
 
 statement error
 SELECT * FROM jira_request('jp', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
 ----
-Binder Error: jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless. Writing to Jira is not built yet, so this version cannot send it
+Binder Error: jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless. It needs a catalog with ALLOW_DELETE: ATTACH '${JIRA_MOCK_HOST}' AS jp_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])
 
 statement error
 SELECT * FROM jira_request('j', 'post', '/rest/api/3/project/DEV/archive');
 ----
-Binder Error: jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records, or is not known to be harmless. Writing to Jira is not built yet, so this version cannot send it
+Binder Error: jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records, or is not known to be harmless. It needs a catalog with ALLOW_DELETE: ATTACH '${JIRA_MOCK_HOST}' AS j_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true)
 
 # the refused requests did not arrive
 query I

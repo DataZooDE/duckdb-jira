@@ -348,17 +348,7 @@ foreach catalog jw jd
 statement error
 INSERT INTO ${catalog}.projects (key) VALUES ('NEW');
 ----
-Not implemented Error: INSERT INTO projects is not supported yet on an attached Jira site
-
-statement error
-SELECT * FROM jira_request('${catalog}', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"summary": "x"}}');
-----
-Binder Error: jira_request: PUT /rest/api/3/issue/DEV-1 changes something in Jira, which is not supported yet
-
-statement error
-SELECT * FROM jira_request('${catalog}', 'DELETE', '/rest/api/3/issue/DEV-1');
-----
-Binder Error: jira_request: DELETE /rest/api/3/issue/DEV-1 changes something in Jira, which is not supported yet
+Binder Error: INSERT INTO projects is not supported on an attached Jira site; change projects in Jira
 
 statement error
 CREATE TABLE ${catalog}.mine (a INTEGER);

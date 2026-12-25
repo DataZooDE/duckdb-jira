@@ -429,6 +429,15 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **For the report of what did not come** the added ids are asked ids: a remembered issue that was deleted is in it.
 - *Not known:* that a real site reconciles an issue that its search has never listed, and sorts it by its present values. The mock does both.
 
+## A changing `jira_request` is sent once (package 13 of the writes)
+
+- **It uses `SiteWriter`,** as a COMMIT does: a connection of its own, 180 s for the answer, and no second send after a lost one. It sends at once, outside the transaction.
+- **The function cannot be serialized.** DuckDB copies plans that way (a CTE used twice was sent twice) and merges two identical calls that way. Now each call written is sent once per execution, and such a CTE stays materialized.
+  *Rejected:* a guard by the text of the call, which would drop the second of two comments that the user wrote.
+- **A scan that is started again is answered from the first,** by the number of the query (a recursive CTE sent 4 times before).
+- **What is open is said, and then no advice to try again:** "the site is not available, try again later" beside "look before you run it again" would contradict itself.
+- **On a site that cannot be attached for writing yet, no ATTACH is offered:** it would end in the next error. The texts stay those of before.
+
 ## Contract suite on a real site
 
 - `guard.py` checks every request before it is sent: reads and writes only in the test project, changes only to issues of
