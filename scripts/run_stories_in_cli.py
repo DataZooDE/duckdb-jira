@@ -72,6 +72,10 @@ def same(expected: str, actual: str) -> bool:
     return expected == actual
 
 
+def changes(record: Record) -> bool:
+    return record.kind == "query" and re.match(r"(INSERT|UPDATE|DELETE)\b", record.sql) is not None
+
+
 def matches(record: Record, out: str, err: str) -> bool:
     if record.kind == "error":
         expected = "\n".join(record.expected)
@@ -81,6 +85,8 @@ def matches(record: Record, out: str, err: str) -> bool:
     if len(record.expected) == 1 and record.expected[0].startswith(PLAN + REGEX):
         # the CLI draws a plan in boxes and breaks long lines in them, so spaces do not count
         return re.fullmatch(record.expected[0][len(PLAN + REGEX):].replace(" ", ""), re.sub(r"[\s\u2500-\u257f]", "", out)) is not None
+    if changes(record):  # the CLI shows no result of a change, but counts its rows
+        out = "\n".join(re.findall(r"^changes:\s+(\d+)", out, re.M))
     rows = out.splitlines()
     return record.kind == "ok" or (len(rows) == len(record.expected) and all(map(same, record.expected, rows)))
 
@@ -99,7 +105,9 @@ def run(cli: str, extension: str, records: list[Record]) -> list[tuple[str, str]
         script = [f"LOAD '{extension}';", ".mode list", '.separator "\\t"', ".headers off", ".nullvalue NULL"]
         for number in range(len(records) + 1):  # the first mark ends the preparation
             if number:
-                script.append(statement(records[number - 1], Path(home)))
+                record = records[number - 1]
+                counted = changes(record)
+                script += [".changes on"] * counted + [statement(record, Path(home))] + [".changes off"] * counted
             script += [f".print {MARK}{number}", f".shell sh mark {number}"]
         # a file, as DuckDB 1.5 quotes every word after .shell, also a '>&2'
         Path(home, "mark").write_text(f"echo '{MARK}'$1 >&2\n")
