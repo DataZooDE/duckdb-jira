@@ -20,6 +20,8 @@ a fault. One change or a list of them, each a verb with its argument:
 {"edit_silently": "SUP-2", "fields": {...}}     (the value changes; `updated` and the history do not)
 {"rename_status": "To Do", "to": "Open"}        {"rename_sprint": "DEV Sprint 1", "to": "Sprint A"}      (by name)
 {"set_updated": {"SUP-1": "2031-05-06T07:08:00.000+0000"}}       (also the future)
+{"freeze_index": true} ... {"thaw_index": true}     (no search filter takes in a write in between)
+{"unlist": ["SUP-1"]}     (no search lists them unless it reconciles them; replaces the list, [] shows all again)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -45,7 +47,7 @@ VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "a
          "add_users", "delete_project",
          "rename_project", "add_issues", "add_link", "delete_link", "add_attachment",
          "project_type", "edit_comment", "delete_comment", "edit_worklog", "delete_worklog", "edit_silently", "rename_status",
-         "rename_sprint", "set_updated")
+         "rename_sprint", "set_updated", "freeze_index", "thaw_index", "unlist")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -281,6 +283,12 @@ def apply(store, changes: Any) -> None:
         elif "set_updated" in wanted:
             for key, at in wanted["set_updated"].items():
                 write(store, issue(key)["id"], {"updated": utc(at)})
+        elif "freeze_index" in wanted:
+            store.freeze()
+        elif "thaw_index" in wanted:
+            store.thaw()
+        elif "unlist" in wanted:
+            store.unlisted = frozenset(issue(key)["id"] for key in wanted["unlist"])
         elif "rename_status" in wanted:
             rename(store, "status", wanted["rename_status"], wanted["to"])
         elif "rename_sprint" in wanted:

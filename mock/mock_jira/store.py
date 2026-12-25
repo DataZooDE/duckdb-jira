@@ -69,6 +69,8 @@ class Store:
             self.con.execute("CREATE OR REPLACE TABLE searchable AS FROM issue")
             self.index_lag = 0.0
             self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
+            self.frozen = False  # the index takes nothing in until it is thawed
+            self.unlisted: frozenset[int] = frozenset()  # issues that no search lists, unless it reconciles them
             self.renamed = dict(self.field_names)  # field id -> the label it has now
 
     def rows(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -137,8 +139,22 @@ class Store:
             self.pending[issue_id] = time.monotonic() + self.index_lag
             self.catch_up()
 
+    def freeze(self) -> None:
+        with self.lock:
+            self.catch_up()
+            self.frozen = True
+
+    def thaw(self) -> None:
+        """The index takes in everything, also what its lag still holds back."""
+        with self.lock:
+            self.frozen = False
+            self.pending = dict.fromkeys(self.pending, 0.0)
+            self.catch_up()
+
     def catch_up(self) -> None:
         with self.lock:
+            if self.frozen:
+                return
             due = [i for i, at in self.pending.items() if at <= time.monotonic()]
             for issue_id in due:
                 del self.pending[issue_id]

@@ -75,3 +75,42 @@ def test_updated_can_be_set_also_to_the_future(client, mock, search):
     assert updated(client, "SUP-1") == "2031-05-06T09:08:00.000+0200"  # in the zone of who asks
     assert search('project = SUP AND updated >= "2031-01-01"') == ["SUP-1"]
     assert search('project = SUP AND updated < "2021-01-01"') == ["SUP-2"]
+
+
+# ---------------------------------------------------------------- an index that is behind, without sleeping
+
+def ids(client, *keys):
+    return [int(client.get(f"{API}/issue/{key}").json()["id"]) for key in keys]
+
+
+def test_a_frozen_index_sees_no_write_until_it_is_thawed(client, mock, search):
+    sup2, sup5 = ids(client, "SUP-2", "SUP-5")
+    change(mock, {"freeze_index": True})
+    change(mock, {"edit": "SUP-2", "fields": {"labels": ["fresh"]}}, {"delete": "SUP-5"}, {"add_issues": 1, "project": "SUP"})
+    assert fields_of(client, "SUP-2", "labels")["labels"] == ["fresh"]  # reading by id does not lag
+    assert search("labels = fresh") == [] and "SUP-41" not in search("project = SUP")
+    listed = client.post(f"{API}/search/jql", json={"jql": "project = SUP", "maxResults": 5000}).json()["issues"]
+    assert {"id": str(sup5)} in listed
+    assert search("labels = fresh", reconcileIssues=[sup2, sup5]) == ["SUP-2"]
+    change(mock, {"thaw_index": True})
+    assert search("labels = fresh") == ["SUP-2"]
+    assert "SUP-41" in search("project = SUP") and "SUP-5" not in search("project = SUP")
+
+
+def test_an_unlisted_issue_is_found_only_when_it_is_reconciled(client, mock, search):
+    sup1, = ids(client, "SUP-1")
+    count = lambda: client.post(f"{API}/search/approximate-count", json={"jql": "project = SUP"}).json()["count"]
+    before = count()
+    change(mock, {"unlist": ["SUP-1"]})
+    assert "SUP-1" not in search("project = SUP") and count() == before - 1
+    assert "SUP-1" in search("project = SUP", reconcileIssues=[sup1])
+    assert client.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": ["SUP-1"]}).json()["issues"][0]["key"] == "SUP-1"
+    change(mock, {"unlist": []})
+    assert "SUP-1" in search("project = SUP")
+
+
+def test_reset_shows_the_index_everything_again(client, mock, search):
+    change(mock, {"freeze_index": True}, {"unlist": ["SUP-1"]})
+    mock.post("/reset")
+    change(mock, {"edit": "SUP-2", "fields": {"labels": ["after"]}})
+    assert "SUP-1" in search("project = SUP") and search("labels = after") == ["SUP-2"]
