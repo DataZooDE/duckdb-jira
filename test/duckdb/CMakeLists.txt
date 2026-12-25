@@ -31,6 +31,8 @@ find_package(Catch2 3 CONFIG REQUIRED)
 file(GLOB_RECURSE DUCKDB_LIBS "${DUCKDB_BUILD}/libduckdb_*.a")
 # only DuckDB itself and its third parties, not extensions
 list(FILTER DUCKDB_LIBS EXCLUDE REGEX "/extension/|jemalloc")
+# but for the functions that the SQL of the internal connection calls (chr, current_setting)
+file(GLOB_RECURSE CORE_FUNCTIONS "${DUCKDB_BUILD}/libcore_functions_extension.a")
 file(GLOB THIRD_PARTY "${DUCKDB_SOURCE}/third_party/*/include")
 file(GLOB LOADER "${DUCKDB_SOURCE}/extension/loader/dummy_static_extension_loader.cpp") # 1.5 only
 
@@ -42,7 +44,8 @@ file(GLOB HTTP ${ROOT}/datazoo-http/src/http/*.cpp ${ROOT}/datazoo-http/src/http
 add_executable(jira_duckdb_tests ${SOURCES} ${HTTP} ${LOADER})
 target_include_directories(jira_duckdb_tests PRIVATE ${ROOT}/src/include)
 target_include_directories(jira_duckdb_tests SYSTEM PRIVATE ${ROOT}/datazoo-http/src/include ${ROOT}/duckdb-compat/include
-  ${DUCKDB_SOURCE}/src/include ${HTTPLIB} ${THIRD_PARTY})
+  ${DUCKDB_SOURCE}/src/include ${HTTPLIB} ${THIRD_PARTY}
+  ${DUCKDB_SOURCE}/extension/core_functions/include)
 target_compile_definitions(jira_duckdb_tests PRIVATE DATAZOO_HTTP_DUCKDB_2=${DUCKDB_2})
 target_link_libraries(jira_duckdb_tests PRIVATE Catch2::Catch2WithMain
-  -Wl,--start-group ${DUCKDB_LIBS} -Wl,--end-group OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+  -Wl,--start-group ${CORE_FUNCTIONS} ${DUCKDB_LIBS} -Wl,--end-group OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
