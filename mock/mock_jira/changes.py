@@ -14,6 +14,12 @@ a fault. One change or a list of them, each a verb with its argument:
 {"delete_project": "OLD"}                                                (its issues stay)
 {"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
 {"project_type": "SUP", "type": "service_desk"}
+{"edit_comment": "DEV-1", "id": "10001", "body": "text"}     {"delete_comment": "DEV-1", "id": "10001"}
+{"edit_worklog": "DEV-1", "id": "10001", "seconds": 60, "comment": "text"}    {"delete_worklog": "DEV-1"}
+    (without "id": the newest one of the issue)
+{"edit_silently": "SUP-2", "fields": {...}}     (the value changes; `updated` and the history do not)
+{"rename_status": "To Do", "to": "Open"}        {"rename_sprint": "DEV Sprint 1", "to": "Sprint A"}      (by name)
+{"set_updated": {"SUP-1": "2031-05-06T07:08:00.000+0000"}}       (also the future)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -21,6 +27,7 @@ The administrator makes them, and the search sees them after the index lag, like
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from typing import Any
 
@@ -37,7 +44,8 @@ from .write_fields import FieldWriter, change_item
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
          "add_users", "delete_project",
          "rename_project", "add_issues", "add_link", "delete_link", "add_attachment",
-         "project_type")
+         "project_type", "edit_comment", "delete_comment", "edit_worklog", "delete_worklog", "edit_silently", "rename_status",
+         "rename_sprint", "set_updated")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -191,6 +199,50 @@ def add_users(store, count: int) -> None:
                      time_zone="UTC", account_type="atlassian")
 
 
+def change_child(store, what: str, issue_id: int, wanted: dict[str, Any], remove: bool) -> None:
+    """Edits or removes a comment or worklog; both move `updated` of the issue (J-72)."""
+    found = store.one(f"SELECT id FROM {what} WHERE issue_id = ? AND id::VARCHAR = coalesce(?, id::VARCHAR) "
+                      "ORDER BY id DESC LIMIT 1", [issue_id, str(wanted["id"]) if "id" in wanted else None])
+    if found is None:
+        raise ApiError(400, f"no {what} '{wanted.get('id', '')}' of this issue")
+    if remove:
+        store.con.execute("DELETE FROM property WHERE kind = ? AND owner = ?", [what, found["id"]])
+        store.con.execute(f"DELETE FROM {what} WHERE id = ?", [found["id"]])
+    else:
+        values: dict[str, Any] = {"updated": now()}
+        if what == "comment":
+            values |= {"body": adf(wanted.get("body", "Edited")), "update_author": ADMIN.account_id}
+        else:
+            values |= {"seconds": wanted["seconds"]} if "seconds" in wanted else {}
+            values |= {"comment": adf(wanted["comment"])} if "comment" in wanted else {}
+        assignments = ", ".join(f'"{c}" = ?' for c in values)
+        store.con.execute(f"UPDATE {what} SET {assignments} WHERE id = ?", [*values.values(), found["id"]])
+    bump(store, issue_id)
+
+
+def write(store, issue_id: int, values: dict[str, Any]) -> None:
+    """Stores columns of an issue and nothing else: no `updated`, no history. Search sees them like any write."""
+    if values:
+        with store.lock:
+            assignments = ", ".join(f'"{n}" = ?' for n in values)
+            store.con.execute(f"UPDATE issue SET {assignments} WHERE id = ?", [*values.values(), issue_id])
+            store.touched(issue_id)
+
+
+def utc(written: str) -> dt.datetime:
+    try:
+        at = dt.datetime.fromisoformat(written)
+    except (TypeError, ValueError):
+        raise ApiError(400, f"no time '{written}'") from None
+    return at.astimezone(dt.timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def rename(store, table: str, name: str, to: str) -> None:
+    """A name that other records show changes; their `updated` does not."""
+    if not store.rows(f"UPDATE {table} SET name = ? WHERE name = ? RETURNING id", [to, name]):
+        raise ApiError(400, f"no {table} '{name}'")
+
+
 def check(changes: Any) -> list[dict[str, Any]]:
     changes = changes if isinstance(changes, list) else [changes]
     for wanted in changes:
@@ -208,15 +260,31 @@ def apply(store, changes: Any) -> None:
             raise ApiError(400, f"no issue '{id_or_key}'")
         return row
 
+    def values_of(row: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
+        values, errors = FieldWriter(store, ADMIN, past_sprints=True).prepare(sent)
+        if errors:
+            raise ApiError(400, **errors)
+        return values
+
     for wanted in check(changes):
         if "delete" in wanted:
             delete(store, issue(wanted["delete"])["id"])
         elif "edit" in wanted:
             row = issue(wanted["edit"])
-            values, errors = FieldWriter(store, ADMIN, past_sprints=True).prepare(wanted.get("fields", {}))
-            if errors:
-                raise ApiError(400, **errors)
-            change(store, render, ADMIN, row, values)
+            change(store, render, ADMIN, row, values_of(row, wanted.get("fields", {})))
+        elif "edit_silently" in wanted:
+            row = issue(wanted["edit_silently"])
+            write(store, row["id"], values_of(row, wanted.get("fields", {})))
+        elif verb := next((v for v in ("edit_comment", "delete_comment", "edit_worklog", "delete_worklog") if v in wanted), None):
+            action, what = verb.split("_")
+            change_child(store, what, issue(wanted[verb])["id"], wanted, action == "delete")
+        elif "set_updated" in wanted:
+            for key, at in wanted["set_updated"].items():
+                write(store, issue(key)["id"], {"updated": utc(at)})
+        elif "rename_status" in wanted:
+            rename(store, "status", wanted["rename_status"], wanted["to"])
+        elif "rename_sprint" in wanted:
+            rename(store, "sprint", wanted["rename_sprint"], wanted["to"])
         elif "move" in wanted:
             move(store, render, ADMIN, issue(wanted["move"]), wanted.get("to", ""))
         elif "add_status" in wanted:

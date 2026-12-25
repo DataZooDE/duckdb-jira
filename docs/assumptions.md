@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-149: what has been checked
+# API assumptions J-1 … J-150: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -166,6 +166,7 @@ package 15 of [design/writes.md](design/writes.md); "mock" says that the mock ha
 | J-129 | In a service desk project a new comment is shown to the customer, unless it has the property `sd.public.comment` with `{"internal": true}`. | **Not checked** (from Atlassian's documentation) |
 | J-130 | A create takes null for `duedate`, `description`, `parent`, `assignee` and `components` (stored as an empty list). Null for `priority` is a 400, `Specify the Priority (name) in the string format`. An issue without a parent has no member `parent`. | Measured | `test_verify.cpp` |
 | J-131 | A document without content is stored as null by a create, and as an empty document by an edit; an edit to null gives an empty document too. An empty string is a 400. | Measured | `test_verify.cpp` |
+| J-150 | Renaming a status or a sprint moves `updated` of no issue. | **Not checked** | `test_sync_support.py` |
 
 ## Not covered
 
