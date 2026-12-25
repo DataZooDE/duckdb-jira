@@ -7,6 +7,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 
 #include "datazoo/http/request.hpp"
 #include "duckdb.hpp"
@@ -25,13 +26,15 @@ enum class ListKind {
 	DATE,      //!< "2026-01-05"
 	TIMESTAMP, //!< TIMESTAMPTZ
 	USER,      //!< STRUCT(id, name)
-	RANGE      //!< VARCHAR: ListRange::of, the same for all rows of one list
+	RANGE,     //!< VARCHAR: ListRange::of, the same for all rows of one list
+	CATEGORY,  //!< VARCHAR: a status category by Jira's key; a filter with a word of the screen is refused
+	LOOKUP     //!< VARCHAR: what ListTable::lookup has for the member's id; NULL if it has nothing
 };
 
 struct ListColumn {
 	string name;
 	ListKind kind;
-	string member; //!< of the row; "location.projectKey" for a member of a member; not used by RANGE
+	string member; //!< of the row; "scope.project.id" for a member of a member, at any depth; not used by RANGE
 };
 
 //! The request for the rows from `start_at` on.
@@ -54,6 +57,9 @@ struct ListTable {
 	string filter;           //!< the column whose =, IN choose `only`
 	//! True: the list has no pages, one answer holds all of it (components of a project).
 	bool whole = false;
+	//! For the LOOKUP columns: id -> value. Asked when the scan starts, before the rows, and only if one of these
+	//! columns is read; may send requests (ReadList).
+	std::function<std::map<string, string>(ClientContext &, const Attached &)> lookup;
 	//! False: the row is not shown (PROJECTS).
 	std::function<bool(const Attached &, duckdb_yyjson::yyjson_val *row)> keep;
 	//! A 400 for the first page of a list that says this: the list has no rows (boards without sprints).
@@ -64,6 +70,12 @@ TableSpec ListSpec(ListTable table);
 
 //! A text, or a whole number as one, as an ID column shows it. Empty for anything else.
 string IdText(duckdb_yyjson::yyjson_val *value);
+
+//! The member of a row; "scope.project.id" for a member of a member. Null if it is not there.
+duckdb_yyjson::yyjson_val *MemberAt(duckdb_yyjson::yyjson_val *row, const string &member);
+
+//! All projects that the user sees, archived ones too (Jira lists only the live ones unless asked, J-59).
+ListPages EveryProject(const shared_ptr<Site> &site);
 
 //! Every row of one list, each once, in the order of the pages, after the login is proven; for `ranges`. `array` and
 //! `id` as in ListTable. The row lives only during the call.

@@ -6,6 +6,14 @@
 namespace duckdb {
 namespace jira {
 
+ListPages EveryProject(const shared_ptr<Site> &site) {
+	return [site](size_t start_at) {
+		auto request = site->Api().List(SiteList::PROJECTS, start_at);
+		request.target += "&status=live&status=archived";
+		return request;
+	};
+}
+
 namespace {
 
 //! All that the user sees, or those of PROJECTS.
@@ -17,14 +25,7 @@ ListTable Projects() {
 	                 {"style", ListKind::TEXT, "style"},   {"lead", ListKind::USER, "lead"},
 	                 {"archived", ListKind::FLAG, "archived"}};
 	table.ranges = [](ClientContext &, const Attached &attached, const vector<string> &) {
-		const auto site = attached.site;
-		// Jira lists only live projects unless asked for the others too (J-59).
-		return vector<ListRange> {{[site](size_t start_at) {
-			                           auto request = site->Api().List(SiteList::PROJECTS, start_at);
-			                           request.target += "&status=live&status=archived";
-			                           return request;
-		                           },
-		                           string()}};
+		return vector<ListRange> {{EveryProject(attached.site), string()}};
 	};
 	table.keep = [](const Attached &attached, duckdb_yyjson::yyjson_val *row) {
 		return attached.options.projects.Allows(JsonText(row, "id"));

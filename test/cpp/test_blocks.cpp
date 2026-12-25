@@ -45,7 +45,7 @@ TEST_CASE("the fields decide how many issues fit into a request", "[blocks]") {
 	CHECK(Is(RuleFor(Columns(1, FieldKind::RICH_TEXT)), 200, 1000));
 	CHECK(Is(RuleFor(Columns(1, FieldKind::JSON)), 200, 1000));
 	CHECK(Is(RuleFor(Columns(100, FieldKind::JSON)), 100, 100));
-	for (auto id : {"attachment", "comment", "worklog"}) {
+	for (auto id : {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}) {
 		CHECK(Is(RuleFor({{id, id, id, FieldKind::JSON}}), 100, 100));
 	}
 }

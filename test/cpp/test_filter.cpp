@@ -571,7 +571,7 @@ TEST_CASE("time bounds never cut off a matching instant", "[filter][property]") 
 TEST_CASE("a category as on the screen is a mistake, with the right SQL", "[filter]") {
 	const std::string start = "issues.status.category is 'new', 'indeterminate' or 'done', not ";
 	auto mistake = [](const Pred &p) {
-		return FindMistake(p, "status");
+		return FindMistake(p, "issues.status.category");
 	};
 	CHECK(mistake(Category(PredOp::NOT_IN, {"Done"})) == start + "'Done'. Write status.category <> 'done'");
 	CHECK(mistake(Category(PredOp::EQ, {"In Progress"})) ==
@@ -592,19 +592,26 @@ TEST_CASE("a category as on the screen is a mistake, with the right SQL", "[filt
 TEST_CASE("mistakes are found inside AND and OR, and nowhere else", "[filter]") {
 	const auto wrong = Category(PredOp::EQ, {"Done"});
 	for (auto op : {PredOp::AND, PredOp::OR}) {
-		CHECK(FindMistake(Group(op, {SUMMARY, Group(PredOp::OR, {Label("Done"), wrong})}), "status") ==
-		      FindMistake(wrong, "status"));
-		CHECK(FindMistake(Group(op, {SUMMARY, Category(PredOp::EQ, {"done"})}), "status").empty());
-		CHECK(FindMistake(Group(op, {}), "status").empty());
+		CHECK(FindMistake(Group(op, {SUMMARY, Group(PredOp::OR, {Label("Done"), wrong})}), "issues.status.category") ==
+		      FindMistake(wrong, "issues.status.category"));
+		CHECK(FindMistake(Group(op, {SUMMARY, Category(PredOp::EQ, {"done"})}), "issues.status.category").empty());
+		CHECK(FindMistake(Group(op, {}), "issues.status.category").empty());
 	}
 	for (auto &right : {"new", "indeterminate", "done", "undefined"}) { // a status can be without a category
-		CHECK(FindMistake(Category(PredOp::EQ, {right}), "status").empty());
+		CHECK(FindMistake(Category(PredOp::EQ, {right}), "issues.status.category").empty());
 	}
-	CHECK(FindMistake(Status(PredOp::EQ, {"Done"}), "status").empty());
-	CHECK(FindMistake(Category(PredOp::IS_NULL, {}), "status").empty());
-	CHECK(FindMistake(Category(PredOp::GT, {"Done"}), "status").empty());
-	CHECK(FindMistake(P("customfield_1", FieldKind::OPTION, FieldPart::NAME, PredOp::EQ, {"Done"}), "x").empty());
-	CHECK(FindMistake(Pred(), "status").empty());
+	CHECK(FindMistake(Status(PredOp::EQ, {"Done"}), "issues.status.category").empty());
+	CHECK(FindMistake(Category(PredOp::IS_NULL, {}), "issues.status.category").empty());
+	CHECK(FindMistake(Category(PredOp::GT, {"Done"}), "issues.status.category").empty());
+	CHECK(FindMistake(P("customfield_1", FieldKind::OPTION, FieldPart::NAME, PredOp::EQ, {"Done"}), "issues.x.category").empty());
+	CHECK(FindMistake(Pred(), "issues.status.category").empty());
+}
+
+TEST_CASE("the column of a mistake is named as the caller names it", "[filter]") {
+	CHECK(FindMistake(Category(PredOp::NOT_IN, {"Done"}), "statuses.category") ==
+	      "statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category <> 'done'");
+	CHECK(FindMistake(Category(PredOp::EQ, {"Closed"}), "statuses.category") ==
+	      "statuses.category is 'new', 'indeterminate' or 'done', not 'Closed'");
 }
 
 // The main property: the JQL of any filter finds every issue that SQL keeps. Below are a few issues, SQL's own rules

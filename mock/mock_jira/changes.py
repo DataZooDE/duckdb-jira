@@ -4,9 +4,14 @@ a fault. One change or a list of them, each a verb with its argument:
 {"delete": "SUP-2"}                 {"edit": "SUP-2", "fields": {...}}        {"move": "SUP-2", "to": "DEV"}
 {"rename_field": "customfield_10038", "name": "Coolant"}
 {"add_status": "Fertig", "category": "indeterminate", "issues": ["SUP-2"]}      (the issues are moved into it)
+    also "description": "...", and "project": "SUP" for a status of that team-managed project alone
 {"add_board": "SUP", "type": "simple", "sprints": ["Sprint 1"], "shows": [1]}   (shows: sprints of other boards)
 {"add_comment": "DEV-1", "count": 30}       {"add_worklog": "DEV-1"}       (count: 1 if not given)
+{"add_issues": 120, "project": "DEV"}
+{"add_link": "DEV-1", "to": "DEV-2", "type": "Blocks"}   (DEV-1 blocks; "to" can be a list, and name DEV-1 itself)
+{"delete_link": "DEV-1", "to": "DEV-2"}
 {"delete_project": "OLD"}                                                (its issues stay)
+{"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -22,13 +27,14 @@ from flask import request
 from .auth import ADMIN, User
 from .errors import ApiError
 from .fields import BY_ID
-from .render import CATEGORIES, Renderer
+from .render import CATEGORIES, LINK_TYPES, Renderer
 from .seed import adf
 from .store import now
 from .write_fields import FieldWriter, change_item
 
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
-         "add_users", "delete_project")
+         "add_users", "delete_project",
+         "rename_project", "add_issues", "add_link", "delete_link")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
@@ -91,7 +97,13 @@ def add_status(store, wanted: dict[str, Any], issues: list[dict[str, Any]], rend
     category = wanted.get("category", "new")
     if category not in CATEGORIES:
         raise ApiError(400, f"no status category '{category}'")
-    status = store.insert("status", name=wanted["add_status"], category=category)
+    project = None
+    if "project" in wanted:
+        project = store.one("SELECT id FROM project WHERE key = ?", [wanted["project"]])
+        if project is None:
+            raise ApiError(400, f"no project '{wanted['project']}'")
+    status = store.insert("status", name=wanted["add_status"], category=category, description=wanted.get("description"),
+                          project_id=project and project["id"])
     for row in issues:
         change(store, render, ADMIN, row, {"status": status})
 
@@ -116,6 +128,29 @@ def add_child(store, what: str, issue_id: int, count: int) -> None:
         values = {"body": adf(f"Added {n + 1}")} if what == "comment" else {"comment": None, "started": at, "seconds": 900}
         store.insert(what, issue_id=issue_id, author=ADMIN.account_id, created=at, updated=at, **values)
     bump(store, issue_id)
+
+
+def add_issues(store, count: int, key: str) -> None:
+    project = store.one("SELECT id FROM project WHERE key = ?", [key])
+    if project is None:
+        raise ApiError(400, f"no project '{key}'")
+    at = now()
+    lists = {f.id: [] for f in BY_ID.values() if f.kind in ("labels", "names", "options", "sprints")}
+    first = store.next_number(project["id"])
+    for number in range(first, first + count):
+        id_ = store.insert("issue", **lists, key=f"{key}-{number}", num=number, restricted=False, project=project["id"],
+                           issuetype=10001, summary=f"Added {number}", status=10010, priority=3, creator=ADMIN.account_id,
+                           reporter=ADMIN.account_id, created=at, updated=at, statuscategorychangedate=at)
+        store.touched(id_)
+
+
+def add_link(store, source: int, target: int, kind: str) -> None:
+    """Without the history that POST /issueLink writes."""
+    if kind not in LINK_TYPES:
+        raise ApiError(400, f"no link type '{kind}'")
+    store.insert("issuelink", blocker=source, blocked=target, kind=kind)
+    bump(store, source)
+    bump(store, target)
 
 
 def add_projects(store, wanted: int | list[str | dict[str, str]]) -> None:
@@ -162,6 +197,15 @@ def apply(store, changes: Any) -> None:
             add_status(store, wanted, [issue(key) for key in wanted.get("issues", [])], render)
         elif "add_board" in wanted:
             add_board(store, wanted)
+        elif "add_issues" in wanted:
+            add_issues(store, wanted["add_issues"], wanted.get("project", ""))
+        elif "add_link" in wanted:
+            targets = wanted.get("to")
+            for target in targets if isinstance(targets, list) else [targets]:
+                add_link(store, issue(wanted["add_link"])["id"], issue(target)["id"], wanted.get("type", "Blocks"))
+        elif "delete_link" in wanted:
+            store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ?",
+                              [issue(wanted["delete_link"])["id"], issue(wanted.get("to"))["id"]])
         elif "add_comment" in wanted:
             add_child(store, "comment", issue(wanted["add_comment"])["id"], wanted.get("count", 1))
         elif "add_worklog" in wanted:
@@ -170,6 +214,8 @@ def apply(store, changes: Any) -> None:
             add_projects(store, wanted["add_projects"])
         elif "delete_project" in wanted:
             store.con.execute("DELETE FROM project WHERE key = ?", [wanted["delete_project"]])
+        elif "rename_project" in wanted:
+            store.con.execute("UPDATE project SET key = ? WHERE key = ?", [wanted["to"], wanted["rename_project"]])
         elif "add_users" in wanted:
             add_users(store, wanted["add_users"])
         else:

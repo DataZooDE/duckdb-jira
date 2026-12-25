@@ -112,3 +112,47 @@ def test_a_project_can_be_removed(client, mock):
     change(mock, {"delete_project": "OLD"})
     r = client.get(f"{API}/project/search", params={"status": ["live", "archived"]}).json()
     assert [p["key"] for p in r["values"]] == ["DEV", "HR", "SUP"]
+
+
+@pytest.mark.assumption("J-64")  # the OpenAPI document; not checked on a site
+def test_the_statuses_of_a_team_managed_project_name_their_project(client, mock):
+    change(mock, {"add_status": "In Progress", "category": "indeterminate", "project": "SUP", "description": "Being worked on"},
+           {"add_status": "In Progress", "category": "indeterminate", "project": "DEV"})
+    found = client.get(f"{API}/status").json()
+    # the shared ones of the seed have neither member
+    assert [s["name"] for s in found if "scope" not in s and "description" not in s] == ["To Do", "In Progress", "Done"]
+    sup, dev = found[3:]
+    assert sup["scope"] == {"type": "PROJECT", "project": {"id": "10001"}} and dev["scope"]["project"]["id"] == "10000"
+    assert sup["name"] == dev["name"] == "In Progress" and sup["id"] != dev["id"]
+    assert sup["description"] == "Being worked on" and "description" not in dev
+
+
+@pytest.mark.assumption("J-64")  # that hidden ones are left out is not checked
+def test_statuses_of_projects_that_the_login_cannot_see_are_left_out(client, agent, mock):
+    change(mock, {"add_status": "Waiting", "project": "HR"}, {"add_status": "Triage", "project": "SUP"})
+    assert [s["name"] for s in client.get(f"{API}/status").json()][3:] == ["Waiting", "Triage"]
+    assert [s["name"] for s in agent.get(f"{API}/status").json()][3:] == ["Triage"]
+
+
+@pytest.mark.assumption("J-64")
+def test_the_statuses_of_one_project_by_issue_type(client, agent, mock):
+    change(mock, {"add_status": "Triage", "project": "SUP"})
+    # measured: a team-managed project uses statuses without a scope besides its own
+    shared = ["To Do", "In Progress", "Done"]
+    assert [client.get(f"{API}/project/{k}").json()["style"] for k in ("DEV", "SUP")] == ["classic", "next-gen"]
+    for key, names in (("DEV", shared), ("SUP", shared + ["Triage"])):
+        types = client.get(f"{API}/project/{key}/statuses").json()
+        assert [t["name"] for t in types] == ["Task", "Bug", "Story", "Epic", "Sub-task"]
+        assert all([s["name"] for s in t["statuses"]] == names for t in types)
+    assert agent.get(f"{API}/project/HR/statuses").status_code == 404
+
+
+def test_a_status_cannot_be_added_to_a_project_that_is_not_there(mock):
+    r = mock.post("/change", json={"add_status": "Triage", "project": "NONE"})
+    assert (r.status_code, r.json()["errorMessages"]) == (400, ["no project 'NONE'"])
+
+
+def test_a_project_can_be_renamed(client, mock):
+    change(mock, {"rename_project": "SUP", "to": "KUN"})
+    r = client.get(f"{API}/project/search").json()
+    assert [(p["id"], p["key"]) for p in r["values"]] == [("10000", "DEV"), ("10002", "HR"), ("10001", "KUN")]

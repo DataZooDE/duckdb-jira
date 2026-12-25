@@ -61,6 +61,16 @@ SELECT key FROM j.issues WHERE status.category <> 'Done';
 Binder Error: issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'
 ```
 
+The same for the column of the table `statuses`:
+
+```sql
+SELECT name FROM j.statuses WHERE category <> 'Done';
+```
+
+```text
+Binder Error: statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category <> 'done'
+```
+
 A NULL test on a list, which is never NULL:
 
 ```sql
@@ -101,6 +111,8 @@ Other messages:
 | `was changed after this statement had read it` | the secret was replaced meanwhile: run the statement again |
 | `is for another site, user or provider than when it was attached` | `DETACH` and `ATTACH` again |
 | `several Jira secrets for` | name one with `SECRET` in `ATTACH` |
+| `no field 'issuelinks'` | issue linking is switched off on the site, or your user may not see it; `links` has nothing to read |
+| `Jira's links of issue`, `Jira's link ... of issue` | Jira's answer could lose a link: run it again, and report it if it stays |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
 
 A sandboxed session sends nothing to Jira. DuckDB does not let you turn this back on in the same session:

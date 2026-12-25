@@ -125,7 +125,7 @@ def test_the_stories_of_each_slice(tmp_path):
         1: {"first_five_minutes", "quality_engineer"},
         2: {"support_lead"},
         3: {"scrum_master", "limited_user"},
-        4: {"flow_analyst"},
+        4: {"flow_analyst", "blocked_work"},
         6: {"team_writes", "workflow_rules", "bulk_import"},
         7: {"mirror_a_project", "nightly_mirror"},
     }

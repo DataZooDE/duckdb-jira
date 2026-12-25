@@ -1,0 +1,86 @@
+# name: test/sql/mock/block_limit.test
+# description: Jira gives some fields for 100 issues at a time only, and refuses a request for more (J-24, J-66)
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_issues": 150, "project": "DEV"}');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+CREATE MACRO blocks() AS TABLE
+SELECT len(from_json(json_extract(r, '$.body.issueIdsOrKeys'), '["json"]')) AS issues
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE json_extract_string(r, '$.path') = '/rest/api/3/issue/bulkfetch';
+
+# --- the links of an issue as a column of issues
+
+query II
+SELECT count(*) > 150, count(issue_links) = count(*) FROM j.issues;
+----
+true	true
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FILTER (len(issue_links::JSON::JSON[]) > 0) > 0 FROM j.issues;
+----
+true
+
+query II
+SELECT max(issues) <= 100, count(*) > 1 FROM blocks();
+----
+true	true
+
+# --- a field that Jira limits too, which the extension does not know: it asks for less, and loses no row
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"multi_valued": ["summary"]}');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+SELECT count(*) > 150, count(summary) = count(*) FROM (SELECT key, summary FROM j.issues);
+----
+true	true
+
+query II
+SELECT max(issues) > 100, count(*) FILTER (issues <= 100) > 1 FROM blocks();
+----
+true	true
+
+query I
+SELECT count(*) - count(DISTINCT id) FROM (SELECT id, summary FROM j.issues);
+----
+0
+
+# --- a request that is refused for another reason is still an error
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "status": 400, "times": 20}]');
+
+statement error
+SELECT summary FROM j.issues;
+----
+Jira 400 on POST /rest/api/3/issue/bulkfetch

@@ -42,8 +42,10 @@ changelog
 comments
 components
 issues
+links
 projects
 sprints
+statuses
 users
 versions
 worklogs
@@ -56,8 +58,10 @@ changelog	BASE TABLE
 comments	BASE TABLE
 components	BASE TABLE
 issues	BASE TABLE
+links	BASE TABLE
 projects	BASE TABLE
 sprints	BASE TABLE
+statuses	BASE TABLE
 users	BASE TABLE
 versions	BASE TABLE
 worklogs	BASE TABLE
@@ -156,7 +160,7 @@ summary	false
 statement error
 SELECT * FROM jira_describe('j', 'isues');
 ----
-Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, projects, users, versions, components, boards, sprints, comments, worklogs, changelog
+Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, projects, users, versions, components, boards, sprints, comments, worklogs, changelog, statuses
 
 statement error
 SELECT * FROM jira_describe('memory', 'issues');

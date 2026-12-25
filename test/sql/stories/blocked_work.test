@@ -1,0 +1,122 @@
+# name: test/sql/stories/blocked_work.test
+# description: STORY: a lead plans the week: which open issues wait for an open one, seen from either end
+# group: [jira_stories]
+# Holds on any site with open issues that block each other: answers are compared with the same question asked another way.
+
+#= from slice 4
+require jira
+
+require icu
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE j.links);
+----
+id	VARCHAR
+issue_id	VARCHAR
+issue_key	VARCHAR
+project_key	VARCHAR
+type	STRUCT(id VARCHAR, "name" VARCHAR)
+direction	VARCHAR
+relation	VARCHAR
+linked_issue_id	VARCHAR
+linked_issue_key	VARCHAR
+
+# which open issues wait for an open one?
+statement ok
+CREATE TABLE waiting AS
+SELECT i.key AS waits, i.summary, b.key AS blocker, b.status.name AS blocker_status
+FROM j.issues i
+JOIN j.links l ON l.issue_id = i.id
+JOIN j.issues b ON b.id = l.linked_issue_id
+WHERE l.type.name = 'Blocks' AND l.direction = 'inward' AND i.status.category <> 'done' AND b.status.category <> 'done';
+
+query I
+SELECT count(*) > 0 FROM waiting;
+----
+true
+
+# the same from the blocker's side: the same pairs
+statement ok
+CREATE TABLE blocking AS
+SELECT b.key AS waits, i.key AS blocker
+FROM j.issues i
+JOIN j.links l ON l.issue_id = i.id
+JOIN j.issues b ON b.id = l.linked_issue_id
+WHERE l.type.name = 'Blocks' AND l.direction = 'outward' AND i.status.category <> 'done' AND b.status.category <> 'done';
+
+query I
+SELECT count(*) FROM (
+  (SELECT waits, blocker FROM waiting EXCEPT ALL FROM blocking) UNION ALL (FROM blocking EXCEPT ALL SELECT waits, blocker FROM waiting));
+----
+0
+
+statement ok
+CREATE TABLE mine AS SELECT * FROM j.links;
+
+# each end has its own wording
+query I
+SELECT bool_and(relation = CASE direction WHEN 'outward' THEN 'blocks' ELSE 'is blocked by' END) FROM mine WHERE type.name = 'Blocks';
+----
+true
+
+# a link whose two ends can be seen is there twice, once from each
+query I
+SELECT count(*) FROM mine o
+WHERE o.direction = 'outward' AND o.linked_issue_id IN (SELECT id FROM j.issues)
+  AND NOT EXISTS (SELECT 1 FROM mine n WHERE n.direction = 'inward' AND n.id = o.id AND n.issue_id = o.linked_issue_id
+                  AND n.linked_issue_id = o.issue_id);
+----
+0
+
+# one row per link, whichever end was seen
+query I
+SELECT count(*) = (SELECT count(DISTINCT id) FROM mine WHERE direction IS NOT NULL) FROM (
+  SELECT DISTINCT id, type.name AS type,
+         CASE direction WHEN 'outward' THEN issue_key ELSE linked_issue_key END AS source,
+         CASE direction WHEN 'outward' THEN linked_issue_key ELSE issue_key END AS target
+  FROM mine WHERE direction IS NOT NULL);
+----
+true
+
+# only links that an issue of the project shows; the other end can be in another one
+query I
+SELECT count(*) FROM mine WHERE project_key IS DISTINCT FROM '${JIRA_STORY_PROJECT}';
+----
+0
+
+# all links of one issue, asked again and again
+statement ok
+PREPARE links_of AS SELECT count(*) = (SELECT count(*) FROM mine WHERE issue_key = $1) FROM j.links WHERE issue_key = $1;
+
+statement ok
+SET VARIABLE one = (SELECT min(waits) FROM waiting);
+
+query I
+EXECUTE links_of(getvariable('one'));
+----
+true
+
+# every value fitted its column
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0
+
+#= end

@@ -87,6 +87,46 @@ FROM (SELECT status, round(sum(epoch(coalesce(until, now()) - since)) / 3600, 1)
 ----
 true
 
+# how long work stood in each category. By the id of the status, not its name, so that a status which no issue has today
+# counts too
+statement ok
+CREATE TABLE stays_by_category AS
+WITH steps AS (
+  SELECT issue_id, to_id, created AS since, lead(created) OVER (PARTITION BY issue_id ORDER BY created, id::BIGINT) AS until
+  FROM j.changelog WHERE field_id = 'status')
+SELECT t.issue_id, t.since, t.until, s.category FROM steps t LEFT JOIN j.statuses s ON s.id = t.to_id;
+
+# every change has its status, and one only
+query I
+SELECT count(*) = (SELECT count(*) FROM moves) AND count(category) = count(*) FROM stays_by_category;
+----
+true
+
+query I
+SELECT count(*) > 0 AND bool_and(category IN ('new', 'indeterminate', 'done', 'undefined') AND hours >= 0)
+FROM (SELECT category, sum(epoch(coalesce(until, now()) - since)) / 3600 AS hours FROM stays_by_category GROUP BY ALL);
+----
+true
+
+# the last change leads into the category that the issue has now
+query I
+SELECT count(*) FROM stays_by_category s JOIN j.issues i ON i.id = s.issue_id
+WHERE s.until IS NULL AND s.category <> i.status.category;
+----
+0
+
+# every issue has its status in the table, so the join by id loses none
+query I
+SELECT count(*) FROM j.issues i ANTI JOIN j.statuses s ON s.id = i.status.id;
+----
+0
+
+# the word on the screen is no category: it would keep the closed ones
+statement error
+SELECT name FROM j.statuses WHERE category <> 'Done';
+----
+statuses.category is 'new', 'indeterminate' or 'done', not 'Done'. Write category <> 'done'
+
 # days from creation to done, per type
 statement ok
 CREATE TABLE lead_time AS

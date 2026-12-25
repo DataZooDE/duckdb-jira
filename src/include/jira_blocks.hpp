@@ -11,6 +11,9 @@
 namespace duckdb {
 namespace jira {
 
+//! What Jira gives of any field, in one issue/bulkfetch.
+constexpr size_t ISSUES_OF_ANY_FIELD = 100;
+
 //! Sizes of the first blocks, and at most.
 struct BlockRule {
 	size_t first, most;

@@ -24,6 +24,9 @@ class Control:
     worklogs_inside: int = 20  # measured
     max_page: int = 100  # observed: with any field besides id, a page holds at most 100 issues
     max_id_page: int = 5000  # with the field id alone
+    hidden_ends: str = "left_out"  # a link to an issue that the user cannot see; or "bare", "shown" (J-65, not measured)
+    multi_valued: frozenset[str] = frozenset()  # more fields that limit a bulkfetch to 100 issues (J-66)
+    linking: bool = True  # issue linking is switched on (J-71)
     max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
     log: list[dict[str, Any]] = field(default_factory=list)
     faults: Faults = field(default_factory=Faults)
@@ -58,8 +61,14 @@ def register(app: Flask, site) -> None:
                 if value not in TRANSLATIONS:
                     return error(400, f"the mock speaks {' and '.join(TRANSLATIONS)}, not '{value}'")
                 site.control.locale = value
-            elif name == "browse_users":
-                site.control.browse_users = bool(value)
+            elif name in ("browse_users", "linking"):
+                setattr(site.control, name, bool(value))
+            elif name == "multi_valued":
+                site.control.multi_valued = frozenset(value)
+            elif name == "hidden_ends":
+                if value not in ("left_out", "bare", "shown"):
+                    return error(400, f"hidden_ends is left_out, bare or shown, not '{value}'")
+                site.control.hidden_ends = value
             elif name in ("comments_inside", "worklogs_inside"):
                 setattr(site.control, name, int(value))
             elif name in ("max_page", "max_id_page", "max_list_page"):

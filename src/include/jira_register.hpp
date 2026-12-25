@@ -36,6 +36,8 @@ void AddReleaseTables(vector<TableSpec> &out);  // 3B versions, components
 void AddBoardTables(vector<TableSpec> &out);    // 3C boards, sprints
 void AddCommentTables(vector<TableSpec> &out);  // 4A comments, worklogs
 void AddChangelogTable(vector<TableSpec> &out); // 4B
+void AddStatusTable(vector<TableSpec> &out);    // jira_status_table.cpp
+void AddLinkTable(vector<TableSpec> &out);      // jira_link_table.cpp
 //! All of the above, collected once (jira_extension.cpp).
 const vector<TableSpec> &FixedTables();
 

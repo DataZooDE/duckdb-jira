@@ -53,7 +53,8 @@ struct Translation {
 };
 
 Translation Translate(const Pred &pred, const SiteFacts &facts);
-//! Error 8 for a category that is none; empty if all is well. Looks into AND and OR.
+//! Error 8 for a category that is none; empty if all is well. Looks into AND and OR. `column`: the full name, with the
+//! table: "issues.status.category", "statuses.category".
 std::string FindMistake(const Pred &pred, const std::string &column);
 
 } // namespace jira

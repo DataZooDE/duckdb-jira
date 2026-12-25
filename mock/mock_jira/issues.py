@@ -19,7 +19,7 @@ from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
 NOT_FOUND = "Issue does not exist or you do not have permission to see it."
 MAX_CREATE = 50
-MULTI_VALUED = {"comment", "worklog", "attachment"}
+MULTI_VALUED = {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}  # measured for all fields of a site (J-66)
 SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", "transitions", "versionedRepresentations"}
 
 
@@ -172,6 +172,8 @@ def register(app: Flask, site) -> None:
         if kind not in LINK_TYPES:
             raise ApiError(404, f"Mock: no issue link type with name '{kind}' found.")
         source, target = (issue_of(str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
+        if source["id"] == target["id"]:  # J-69, not measured; the text is invented
+            raise ApiError(400, "Mock: an issue cannot be linked to itself.")
         store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
         for row, other, phrase in ((source, target, "outward"), (target, source, "inward")):
             store.insert("changelog", issue_id=row["id"], author=g.user.account_id, created=now(),
@@ -234,7 +236,7 @@ def register(app: Flask, site) -> None:
         known_members(sent, "issueIdsOrKeys", "fields", "expand", "properties", "fieldsByKeys")
         ids, names = [str(i) for i in sent.get("issueIdsOrKeys", [])], sent.get("fields") or []
         known_fields(names)
-        eligible = (0 < len(names) <= 100 and not any(n.startswith(("*", "-")) or n in MULTI_VALUED for n in names)
+        eligible = (0 < len(names) <= 100 and not any(n.startswith(("*", "-")) or n in MULTI_VALUED | site.control.multi_valued for n in names)
                     and not SLOW_EXPANDS & set(sent.get("expand") or []))
         limit = 1000 if eligible else 100
         if not 0 < len(ids) <= limit:

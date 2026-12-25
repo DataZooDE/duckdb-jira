@@ -8,7 +8,7 @@
 </p>
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
-boards, sprints, comments, worklogs and the history of changes are tables. You filter, join and aggregate them with
+boards, sprints, statuses, comments, worklogs, links and the history of changes are tables. You filter, join and aggregate them with
 DuckDB, and filters are sent to Jira where that cannot lose rows.
 
 ## Quick start
@@ -82,7 +82,7 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 
 **History**
 - `changelog` has one row for each changed field, for time in status and other flow questions
-- Comments and worklogs are tables
+- Comments, worklogs and the links between issues are tables
 
 **Safety**
 - Read-only; the token is redacted in `duckdb_secrets()` and goes only to the site of the secret, over `https`
@@ -246,7 +246,7 @@ For work on the extension: [architecture](docs/architecture.md), [design](docs/d
 - **You see what your Jira user sees.** Hidden projects, issues and fields are missing without a word.
 - **A scan is not a snapshot**, and Jira's search lags behind its data: a filter sent to Jira can miss an issue that was
   just changed.
-- Comments, worklogs and history cost requests in proportion to the issues read: filter by project or issue.
+- Comments, worklogs, links and history cost requests in proportion to the issues read: filter by project or issue.
 
 The full list is in [the reference](docs/reference.md#limits).
 

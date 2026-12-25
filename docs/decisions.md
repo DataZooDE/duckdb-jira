@@ -271,6 +271,34 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **With `PROJECTS`, a board that is located in another project, or in none, is not shown.** A sprint made there and shown by a board inside is.
 - **Only the refusal "The board does not support sprints" is skipped.** Any other text is an error, so that no rows are missing without one.
 
+## Statuses ([design](design/statuses-and-links.md), slice A)
+
+- **`/status`, not `/statuses/search`:** the latter needs the right to administer. `/status` holds the statuses of
+  team-managed projects (J-64, measured 2026-12-25); those projects also use statuses without a scope. A hidden project
+  and a company-managed one are not checked.
+- **Two project columns.** NULL means "does not belong to one project", so a project whose key is unknown must not look like it: `project_id` is
+  set and `project_key` is NULL. The list of projects is read, before the statuses, only if `project_key` is read.
+- **One row per status**, not per project and status: the join with `issues` would multiply.
+- **`category` is flat text**, and the words of Jira's screen are an error, as for `issues`, sent or not.
+- **With `PROJECTS`: theirs and all shared ones.** Leaving out unused shared ones would break the join with `issues`, and
+  `/status` does not say who uses them.
+
+## Links ([design](design/statuses-and-links.md), slice B)
+
+- **One row per link and end** (decided by the user). A row per end means that a filter on `issue_key` asks for exactly the
+  issue that the row comes from. With one row per link, `source_key = 'HR-1'` would read HR-1, and lose a link that is
+  visible from its other end, without an error.
+- **Nothing about the other end is sent**, for the same reason.
+- **Blocks of 100 issues:** Jira refuses more for `issuelinks` (J-66). The same limit was missing for the column
+  `issue_links` of `issues`: with more than 100 issues the query failed. For a field that has the limit without being known
+  here, a refused block is asked for again in halves.
+- **Without the field `issuelinks` on the site it is an error**, also when no issue can match: an empty table would read
+  as "nothing is linked". The list of fields is the one that `issues` uses, read again after `jira_metadata_ttl`.
+- **An issue that comes without the field has no rows**; `issues.issue_links` is NULL there.
+- **The other end's summary, status and type are no columns:** with `PROJECTS` they would be content from outside.
+- **60 links of one issue came whole** (J-67). Nothing would say that Jira cut a longer list short.
+- **A block reader of its own**, not shared with comments: it has no own lists, no second look and no refused list.
+
 ## Comments and worklogs (package 4A)
 
 - **With `PROJECTS`, issues whose own list was read are looked up once more** (`bulkfetch` of the field `project`, one per block) before their rows are

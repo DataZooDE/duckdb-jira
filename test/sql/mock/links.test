@@ -1,0 +1,757 @@
+# name: test/sql/mock/links.test
+# description: the table links: one row per link and end, from the field issuelinks; the requests; what WHERE sends
+# group: [jira]
+# JIRA_MOCK_URL2: a pause is remembered per site for the whole process, and some faults ask for one.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL2
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+statement ok
+ATTACH '' AS a (TYPE jira, SECRET agent);
+
+# One line per request, without our own order: of a search its fields and JQL, of a fetch the number of issues and the fields.
+statement ok
+CREATE VIEW asked AS
+SELECT replace(CASE r->>'$.path'
+    WHEN '/rest/api/3/search/jql' THEN concat('search ', r->>'$.body.fields', ' ', r->>'$.body.jql')
+    WHEN '/rest/api/3/issue/bulkfetch' THEN concat('fetch ', json_array_length(r->'$.body.issueIdsOrKeys'), ' ', r->>'$.body.fields')
+    ELSE replace(r->>'$.path', '/rest/api/3/', '') END, ' ORDER BY created ASC, key ASC', '') AS request
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r);
+
+# --- the columns
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE j.links);
+----
+id	VARCHAR
+issue_id	VARCHAR
+issue_key	VARCHAR
+project_key	VARCHAR
+type	STRUCT(id VARCHAR, "name" VARCHAR)
+direction	VARCHAR
+relation	VARCHAR
+linked_issue_id	VARCHAR
+linked_issue_key	VARCHAR
+
+query TT
+SELECT column_name, duckdb_type FROM jira_describe('j', 'links') WHERE column_name IN ('type', 'direction');
+----
+type	STRUCT(id VARCHAR, "name" VARCHAR)
+direction	VARCHAR
+
+# --- two types between the same issues, a link of an issue to itself, ends in other projects
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_link": "DEV-1", "to": "DEV-2"}, {"add_link": "DEV-1", "to": "DEV-2", "type": "Relates"}, {"add_link": "DEV-3", "to": "DEV-3", "type": "Relates"}, {"add_link": "DEV-1", "to": "HR-1"}, {"add_link": "DEV-2", "to": "SUP-3", "type": "Duplicate"}]');
+
+query TTTTTT
+SELECT issue_key, type.name, direction, relation, linked_issue_key, project_key FROM j.links
+WHERE issue_key IN ('DEV-1', 'DEV-2', 'DEV-3') ORDER BY issue_key, id::BIGINT, direction DESC;
+----
+DEV-1	Blocks	outward	blocks	DEV-2	DEV
+DEV-1	Relates	outward	relates to	DEV-2	DEV
+DEV-1	Blocks	outward	blocks	HR-1	DEV
+DEV-2	Blocks	inward	is blocked by	DEV-1	DEV
+DEV-2	Relates	inward	relates to	DEV-1	DEV
+DEV-2	Duplicate	outward	duplicates	SUP-3	DEV
+DEV-3	Relates	outward	relates to	DEV-3	DEV
+DEV-3	Relates	inward	relates to	DEV-3	DEV
+
+# both ends are there, with one id; an issue without a link has no row
+query III
+SELECT count(*), count(DISTINCT id), count(*) FILTER (linked_issue_id = issue_id) FROM j.links;
+----
+18	9	2
+
+query I
+SELECT count(*) FROM j.links WHERE issue_key = 'HR-2';
+----
+0
+
+# --- the rows are those of Jira, value by value
+
+statement ok
+CREATE TABLE raw AS
+WITH issues AS (
+  SELECT unnest(from_json(body->'$.issues', '["JSON"]')) AS i FROM jira_request('j', 'POST', '/rest/api/3/search/jql',
+    body := '{"jql": "project IS NOT EMPTY", "maxResults": 100, "fields": ["project", "issuelinks"]}')),
+entries AS (
+  SELECT i->>'id' AS issue_id, i->>'key' AS issue_key, i->>'$.fields.project.key' AS project_key,
+         unnest(from_json(i->'$.fields.issuelinks', '["JSON"]')) AS l FROM issues)
+SELECT l->>'id' AS id, issue_id, issue_key, project_key, l->>'$.type.id' AS type_id, l->>'$.type.name' AS type_name,
+  CASE WHEN json_exists(l, '$.outwardIssue') THEN 'outward' ELSE 'inward' END AS direction,
+  CASE WHEN json_exists(l, '$.outwardIssue') THEN l->>'$.type.outward' ELSE l->>'$.type.inward' END AS relation,
+  coalesce(l->>'$.outwardIssue.id', l->>'$.inwardIssue.id') AS linked_issue_id,
+  coalesce(l->>'$.outwardIssue.key', l->>'$.inwardIssue.key') AS linked_issue_key
+FROM entries;
+
+statement ok
+CREATE VIEW flat AS SELECT id, issue_id, issue_key, project_key, type.id, type.name, direction, relation, linked_issue_id, linked_issue_key FROM j.links;
+
+query I
+SELECT count(*) FROM (FROM flat EXCEPT ALL FROM raw);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM raw EXCEPT ALL FROM flat);
+----
+0
+
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0
+
+# counted without a column, and a column twice
+query II
+SELECT (SELECT count(*) FROM j.links), (SELECT count(*) FROM (SELECT id, id AS again, type, type AS t FROM j.links WHERE id = again AND type = t));
+----
+18	18
+
+# --- more than 50 links of one issue: all of them
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT to_json({'add_link': 'DEV-8', 'to': list(key ORDER BY key)})::VARCHAR FROM (SELECT key FROM j.issues WHERE key <> 'DEV-8' ORDER BY key LIMIT 60)));
+
+query III
+SELECT count(*) >= 60, count(*) = count(DISTINCT (id, direction)), count(*) = (SELECT len(issue_links::JSON::JSON[]) FROM j.issues WHERE key = 'DEV-8')
+FROM j.links WHERE issue_key = 'DEV-8';
+----
+true	true	true
+
+# --- the requests: ids, then blocks of 100 issues, only the fields that are needed
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT relation FROM j.links;
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","issuelinks"]
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) > 0 FROM dev.links;
+----
+true
+
+query T
+FROM asked;
+----
+search ["id"] project IN (10000)
+fetch 39 ["project","issuelinks"]
+
+# no issue: neither a key that none can have nor an archived project, which the list of projects does not offer, reads any
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.links WHERE issue_key = 'no key';
+----
+0
+
+query T
+FROM asked;
+----
+
+query I
+SELECT count(*) FROM j.links WHERE project_key = 'OLD';
+----
+0
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'project/search%';
+----
+
+# more than 100 issues: several blocks, and the links of all of them
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_issues": 150, "project": "DEV"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', (SELECT to_json({'add_link': 'DEV-1', 'to': list(key ORDER BY id), 'type': 'Problem/Incident'})::VARCHAR FROM j.issues WHERE summary LIKE 'Added %'));
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query III
+SELECT count(*) FILTER (type.name = 'Problem/Incident'), count(*) FILTER (type.name = 'Problem/Incident' AND direction = 'inward'),
+  count(*) = count(DISTINCT (id, direction))
+FROM j.links;
+----
+300	150	true
+
+query T
+SELECT request FROM asked ORDER BY ALL;
+----
+fetch 100 ["project","issuelinks"]
+fetch 100 ["project","issuelinks"]
+fetch 31 ["project","issuelinks"]
+search ["id"] project IS NOT EMPTY
+
+# whatever the streams and the pages of ids
+foreach streams 1 4 16
+
+statement ok
+SET jira_max_streams = ${streams};
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 9}');
+
+query II
+SELECT count(*) FILTER (type.name = 'Problem/Incident'), count(*) = count(DISTINCT (id, direction)) FROM j.links;
+----
+300	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 5000}');
+
+endloop
+
+statement ok
+RESET jira_max_streams;
+
+# a block that is too much is halved
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "status": 504}]');
+
+query I
+SELECT count(*) FILTER (type.name = 'Problem/Incident') FROM j.links;
+----
+300
+
+# LIMIT is about links, not about issues
+query I
+SELECT count(id) FROM (SELECT id FROM j.links LIMIT 100);
+----
+100
+
+query I
+SELECT count(id) FROM (SELECT id FROM j.links WHERE issue_key = 'DEV-1' LIMIT 1);
+----
+1
+
+# a link that is removed between two requests is there from the end that was read before: no snapshot
+statement ok
+SET jira_max_streams = 1;
+
+# the newest issue is in the last block, DEV-1 in the first
+statement ok
+SET VARIABLE last = (SELECT key FROM j.issues WHERE summary LIKE 'Added %' ORDER BY split_part(key, '-', 2)::INTEGER DESC LIMIT 1);
+
+statement ok
+SET VARIABLE made = (SELECT id FROM j.links WHERE issue_key = 'DEV-1' AND linked_issue_key = getvariable('last'));
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', concat('[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "do": {"delete_link": "DEV-1", "to": "', getvariable('last'), '"}}]'));
+
+query TT
+SELECT issue_key, direction FROM j.links WHERE id = getvariable('made');
+----
+DEV-1	outward
+
+query I
+SELECT count(*) FROM j.links WHERE id = getvariable('made');
+----
+0
+
+statement ok
+RESET jira_max_streams;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_link": "DEV-1", "to": "DEV-2"}, {"add_link": "DEV-1", "to": "HR-1"}, {"add_link": "DEV-2", "to": "SUP-3", "type": "Duplicate"}]');
+
+# --- PROJECTS binds the issue that shows the link; the other end can be outside
+
+query TT
+SELECT issue_key, linked_issue_key FROM dev.links WHERE issue_key IN ('DEV-1', 'DEV-2') ORDER BY ALL;
+----
+DEV-1	DEV-2
+DEV-1	HR-1
+DEV-2	DEV-1
+DEV-2	SUP-3
+
+query I
+SELECT DISTINCT project_key FROM dev.links;
+----
+DEV
+
+query TT
+SELECT issue_key, linked_issue_key FROM sup.links WHERE linked_issue_key = 'DEV-2';
+----
+SUP-3	DEV-2
+
+query I
+SELECT count(*) FROM dev.links WHERE issue_key = 'HR-1';
+----
+0
+
+# the issue moves out after it was listed
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "do": {"move": "DEV-2", "to": "HR"}}]');
+
+query TT
+SELECT count(*) FILTER (issue_key IN ('DEV-2', 'HR-1')), count(*) FILTER (issue_key = 'DEV-1') FROM dev.links;
+----
+0	2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_link": "DEV-1", "to": "DEV-2"}, {"add_link": "DEV-1", "to": "HR-1"}, {"add_link": "DEV-2", "to": "SUP-3", "type": "Duplicate"}]');
+
+# --- an other end that the login cannot see, in the three ways Jira could answer
+
+query TTTT
+SELECT issue_key, direction, relation, linked_issue_key FROM a.links WHERE issue_key = 'DEV-1';
+----
+DEV-1	outward	blocks	DEV-2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"hidden_ends": "bare"}');
+
+query TTTTT
+SELECT type.name, direction, relation, linked_issue_id, linked_issue_key FROM a.links WHERE issue_key = 'DEV-1' ORDER BY id::BIGINT;
+----
+Blocks	outward	blocks	10002	DEV-2
+Blocks	NULL	NULL	NULL	NULL
+
+query I
+SELECT count(*) FROM a.links WHERE issue_key = 'DEV-1' AND direction IS NULL;
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"hidden_ends": "shown"}');
+
+query TT
+SELECT a.linked_issue_key, i.key FROM a.links a LEFT JOIN a.issues i ON i.id = a.linked_issue_id WHERE a.issue_key = 'DEV-1' ORDER BY 1;
+----
+DEV-2	DEV-2
+HR-1	NULL
+
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"hidden_ends": "left_out"}');
+
+# --- what WHERE sends: which issues
+
+statement ok
+CREATE OR REPLACE TABLE whole AS FROM j.links;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM whole WHERE issue_key IN ('DEV-1', 'SUP-3')) AND count(*) > 0 FROM j.links WHERE issue_key IN ('DEV-1', 'SUP-3');
+----
+true
+
+query I
+SELECT count(*) FROM j.links WHERE issue_id = '10001';
+----
+2
+
+query T
+FROM asked;
+----
+fetch 2 ["project","issuelinks"]
+fetch 1 ["project","issuelinks"]
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM whole WHERE project_key = 'SUP') AND count(*) > 0 FROM j.links WHERE project_key = 'SUP';
+----
+true
+
+query T
+SELECT request FROM asked WHERE request NOT LIKE 'project/search%';
+----
+search ["id"] project IN (10001)
+fetch 40 ["project","issuelinks"]
+
+# the ids out of a variable: DuckDB 1.5 makes contains(<list>, issue_id) of it, 2.0 an IN
+statement ok
+SET VARIABLE ids = ['10001', '10002', NULL];
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) = (SELECT count(*) FROM whole WHERE issue_id IN ('10001', '10002')) FROM j.links WHERE issue_id IN getvariable('ids');
+----
+true
+
+query T
+FROM asked;
+----
+fetch 2 ["project","issuelinks"]
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.links WHERE issue_key IN ('DEV-1', 'DEV-2');
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads 2 issues by key\)",\s*"Reads": "links: a request per 100 issues".*
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.links WHERE project_key = 'DEV' AND linked_issue_key = 'SUP-3';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "project IN \(10000\)",\s*"Reads": "ids from the search, then links: a request per 100 issues",\s*"Checked by DuckDB Alone": .*
+
+# nothing about the other end, the type or the direction is sent: every issue is read
+foreach where linked_issue_key='DEV-2' linked_issue_key='HR-1' linked_issue_key='SUP-3' linked_issue_id='10002' type.name='Blocks' direction='inward' relation='blocks' id='10001' (issue_key='DEV-1'OR"direction"='inward') issue_key<>'DEV-1' project_key<>'DEV'
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.links WHERE ${where};
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none \(reads every issue you can see\)".*"Checked by DuckDB Alone": .*
+
+query I
+SELECT (SELECT count(*) FROM j.links WHERE ${where}) = (SELECT count(*) FROM whole WHERE ${where});
+----
+true
+
+endloop
+
+# the other end, hidden or outside PROJECTS: the same rows with and without pushdown
+foreach pushdown true false
+
+statement ok
+SET jira_pushdown = ${pushdown};
+
+query TT
+SELECT issue_key, direction FROM dev.links WHERE linked_issue_key = 'HR-1';
+----
+DEV-1	outward
+
+query TT
+SELECT issue_key, direction FROM dev.links WHERE linked_issue_key = 'SUP-3';
+----
+DEV-2	outward
+
+query I
+SELECT count(*) FROM a.links WHERE linked_issue_key = 'HR-1';
+----
+0
+
+query I
+SELECT count(*) FROM j.links WHERE issue_key = 'DEV-1' AND linked_issue_key = 'HR-1';
+----
+1
+
+endloop
+
+# with pushdown off all issues are read
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.links WHERE issue_key = 'DEV-1';
+----
+2
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","issuelinks"]
+
+statement ok
+RESET jira_pushdown;
+
+# a prepared statement asks anew
+statement ok
+PREPARE of_issue AS SELECT count(*) FROM j.links WHERE issue_key = $1;
+
+query I
+EXECUTE of_issue('DEV-1');
+----
+2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_link": "DEV-1", "to": "DEV-3"}');
+
+query I
+EXECUTE of_issue('DEV-1');
+----
+3
+
+# two scans that differ only in PROJECTS stay two scans
+query I
+SELECT (SELECT count(*) FROM dev.links) + (SELECT count(*) FROM sup.links) = (SELECT count(*) FROM j.links WHERE project_key IN ('DEV', 'SUP'));
+----
+true
+
+# --- an issue that comes without the field: no rows of it
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}}}]}}]');
+
+query I
+SELECT count(*) FROM j.links WHERE issue_id = '10001';
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": null}}]}}]');
+
+query I
+SELECT count(*) FROM j.links WHERE issue_id = '10001';
+----
+0
+
+# --- values that do not fit are NULL, and are listed
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": [{"id": "7", "type": 7, "outwardIssue": {"id": "10002", "key": "DEV-2"}}, {"id": "8", "type": {"id": "1", "name": "Odd", "outward": 5}, "outwardIssue": {"id": "10002", "key": "DEV-2"}}]}}]}}]');
+
+query TTTTT
+SELECT id, type, direction, relation, linked_issue_key FROM j.links WHERE issue_id = '10001' ORDER BY id;
+----
+7	NULL	outward	NULL	DEV-2
+8	{'id': 1, 'name': Odd}	outward	NULL	DEV-2
+
+query TTTTT
+FROM jira_conversion_failures() ORDER BY column_name;
+----
+links	relation	8	5	VARCHAR
+links	type	7	7	STRUCT(id VARCHAR, "name" VARCHAR)
+
+# --- answers that could lose a row are errors
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": "x"}}]}}]');
+
+statement error
+SELECT id FROM j.links WHERE issue_id = '10001';
+----
+IO Error: Jira's links of issue 10001 came without a list, so some could be missing
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": [{}]}}]}}]');
+
+statement error
+SELECT id FROM j.links WHERE issue_id = '10001';
+----
+IO Error: Jira's links of issue 10001 came with one that has no usable id
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": [{"id": "5"}, {"id": "5"}]}}]}}]');
+
+statement error
+SELECT id FROM j.links WHERE issue_id = '10001';
+----
+IO Error: Jira's links of issue 10001 came with 5 twice, so another could be missing
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": [{"id": "5", "inwardIssue": {"id": "1", "key": "A-1"}, "outwardIssue": {"id": "2", "key": "A-2"}}]}}]}}]');
+
+statement error
+SELECT id FROM j.links WHERE issue_id = '10001';
+----
+IO Error: Jira's link 5 of issue 10001 names both an inward and an outward issue, so its direction is not known
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "issuelinks": [{"id": "5", "inwardIssue": {"id": "1"}}]}}]}}]');
+
+statement error
+SELECT id FROM j.links WHERE issue_id = '10001';
+----
+IO Error: Jira's link 5 of issue 10001 names an issue without a usable id or key
+
+# --- issues that Jira cannot deliver
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+CREATE OR REPLACE TABLE whole AS SELECT id, direction FROM j.links;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 2, "issue_errors": ["DEV-2", "SUP-3"], "message": "Try again."}]');
+
+query II
+SELECT count(*) = (SELECT count(*) FROM whole), count(*) = count(DISTINCT (id, direction)) FROM j.links;
+----
+true	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "times": 100, "issue_errors": ["DEV-2"], "message": "Try again."}]');
+
+statement error
+SELECT id FROM j.links;
+----
+Jira could not deliver issue 10002, although asked several times: Try again. Without it the result would be incomplete. Run the statement again later
+
+# --- whatever goes wrong at whichever request: one more try brings all rows, or it is an error
+
+foreach path search/jql issue/bulkfetch
+
+foreach fault "status":429,"headers":{"Retry-After":"0"} "status":503,"headers":{"Retry-After":"0"} "status":504,"headers":{"Retry-After":"0"} "drop":"before" "drop":"after"
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/${path}", ${fault}}]');
+
+query II
+SELECT count(*) = (SELECT count(*) FROM whole), count(*) = count(DISTINCT (id, direction)) FROM j.links;
+----
+true	true
+
+endloop
+
+endloop
+
+# the requests in their order: search, fetch
+foreach skip 0 1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "status": 500}]');
+
+statement error
+SELECT id FROM j.links;
+----
+Jira 500 on
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "cut": 40}]');
+
+statement error
+SELECT id FROM j.links;
+----
+the answer is not valid JSON
+
+# the token is revoked: Jira answers as to nobody from then on
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/", "skip": ${skip}, "revoke": true}]');
+
+statement error
+SELECT id FROM j.links;
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+endloop
+
+# also before the first rows of a LIMIT
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "revoke": true}]');
+
+statement error
+SELECT id FROM j.links LIMIT 1;
+----
+The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- a site without issue linking: an error, not an empty table
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"linking": false}');
+
+statement ok
+ATTACH '' AS unlinked (TYPE jira, SECRET j);
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+SELECT * FROM unlinked.links;
+----
+Invalid Input Error: links: this Jira site has no field 'issuelinks'. Issue linking is switched off, or this login may not see it
+
+statement error
+SELECT * FROM unlinked.links WHERE issue_key = 'no key';
+----
+links: this Jira site has no field 'issuelinks'
+
+query T
+FROM asked;
+----
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+FROM jira_refresh_metadata('unlinked');
+
+query I
+SELECT count(*) > 0 FROM unlinked.links;
+----
+true
+
+# --- read-only
+
+statement error
+INSERT INTO j.links (issue_key) VALUES ('DEV-1');
+----
+'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+
+# as for every table but issues, DuckDB itself refuses this
+statement error
+DELETE FROM j.links;
+----
+Binder Error: Can only delete from base table
+
+# --- nothing is sent without external access
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT * FROM j.links;
+----
+Permission Error: Jira cannot be reached: enable_external_access is false in this session
+
+statement error
+EXECUTE of_issue('DEV-1');
+----
+Permission Error: Jira cannot be reached: enable_external_access is false in this session
+
+query T
+FROM asked;
+----

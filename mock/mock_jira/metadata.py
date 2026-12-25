@@ -45,11 +45,15 @@ def register(app: Flask, site) -> None:
 
     @app.get(f"{API}/field")
     def fields() -> Response:
-        return jsonify([f.describe() for f in store.fields()])
+        return jsonify([f.describe() for f in store.fields() if site.control.linking or f.id != "issuelinks"])
 
     @app.get(f"{API}/<any(status, priority, resolution, issuetype):table>")
     def names(table: str) -> Response:
-        return jsonify([g.render.named(table, r["id"]) for r in store.rows(f"SELECT id FROM {table} ORDER BY id")])
+        rows = store.rows(f"SELECT * FROM {table} ORDER BY id")
+        if table == "status":  # those of projects that the user cannot see are left out (J-64, not checked)
+            seen = {p["id"] for p in projects(("live", "archived"))}
+            rows = [r for r in rows if r["project_id"] is None or r["project_id"] in seen]
+        return jsonify([g.render.named(table, r["id"]) for r in rows])
 
     @app.get(f"{API}/<any(priority, resolution):table>/search")
     def name_pages(table: str) -> Response:
@@ -92,6 +96,15 @@ def register(app: Flask, site) -> None:
     @app.get(f"{API}/project/<key>/components")
     def components(key: str) -> Response:
         return jsonify(of_project("component", key))
+
+    @app.get(f"{API}/project/<key>/statuses")
+    def project_statuses(key: str) -> Response:
+        """Per issue type: the shared ones, and those that a team-managed project made for itself."""
+        rows = store.rows("SELECT id FROM status WHERE project_id IS NULL OR project_id = ? ORDER BY id",
+                          [project_of(key)["id"]])
+        statuses = [g.render.named("status", r["id"]) for r in rows]
+        return jsonify([g.render.named("issuetype", t["id"]) | {"statuses": statuses}
+                        for t in store.rows("SELECT id FROM issuetype ORDER BY id")])
 
     @app.get(f"{API}/users/search")
     def users() -> Response:

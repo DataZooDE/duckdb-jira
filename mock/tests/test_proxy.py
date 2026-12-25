@@ -477,6 +477,9 @@ def test_the_issues_that_the_reading_stories_need(start, client, search):
     assert any(i.get("parent") for i in issues)
     assert sum(client.get(f"{API}/issue/{k}/comment").json()["total"] for k in keys) > 0
     assert sum(client.get(f"{API}/issue/{k}/worklog").json()["total"] for k in keys) > 0
+    waits = [(i, entry["inwardIssue"]) for i in issues for entry in i["issuelinks"] if "inwardIssue" in entry]
+    assert [(i["status"]["statusCategory"]["key"], other["fields"]["status"]["statusCategory"]["key"], other["key"] in keys)
+            for i, other in waits] == [("new", "new", True)]
     assert p.cleanup() == 0 and left(search) == []
 
 

@@ -3,7 +3,7 @@
 extension:
   name: jira
   version: 2026.12.23
-  description: Jira Cloud as a SQL catalog -- issues with custom fields as columns, projects, boards, sprints, comments, worklogs and the history of changes; filters run in Jira where that cannot lose rows; read-only
+  description: Jira Cloud as a SQL catalog -- issues with custom fields as columns, projects, boards, sprints, statuses, comments, worklogs, links and the history of changes; filters run in Jira where that cannot lose rows; read-only
   language: C++
   build: cmake
   license: BSL 1.1
@@ -45,7 +45,7 @@ docs:
     extension backs off when Jira throttles.
 
     Tables: `issues`, `projects`, `users`, `versions`, `components`, `boards`, `sprints`, `comments`, `worklogs`,
-    `changelog`.
+    `changelog`, `statuses`, `links`.
 
     Functions: `jira_ping`, `jira_query` (your own JQL), `jira_approximate_count`, `jira_describe`,
     `jira_refresh_metadata`, `jira_request` (the rest of the REST API, reading), `jira_adf_text`,

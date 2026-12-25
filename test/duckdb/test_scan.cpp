@@ -1,5 +1,6 @@
-// The scan of the issues table without a catalog: scan_issues(secret) stands for `FROM j.issues`. Every fault of the
-// mock at every request: an error or all rows, never fewer. Against the mock: test/duckdb/run.sh.
+// The scans of the tables issues and links without a catalog: scan_issues(secret) stands for `FROM j.issues`,
+// scan_links(secret) for `FROM j.links`. Every fault of the mock at every request: an error or all rows, never fewer.
+// Against the mock: test/duckdb/run.sh.
 #include "between.hpp"
 
 #include "jira_error_json.hpp"
@@ -94,6 +95,29 @@ unique_ptr<FunctionData> BindTest(ClientContext &context, TableFunctionBindInput
 	return std::move(bind);
 }
 
+vector<TableSpec> LinkTables() {
+	vector<TableSpec> tables;
+	AddLinkTable(tables);
+	return tables;
+}
+
+unique_ptr<FunctionData> BindLinks(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                   duckdb_compat::BindNames &names) {
+	Attached attached;
+	attached.name = "j";
+	attached.site = SiteOf(context, StringValue::Get(input.inputs[0]));
+	const auto table = LinkTables().at(0);
+	types = table.types;
+	for (auto &column : table.columns) {
+		names.emplace_back(column);
+	}
+	return table.bind(context, attached);
+}
+
+//! One row of each scan as one text, which no two rows share.
+constexpr const char *ISSUE_ROWS = "SELECT id FROM scan_issues('j')";
+constexpr const char *LINK_ROWS = "SELECT issue_id || ' ' || id || ' ' || direction FROM scan_links('j')";
+
 virtual_column_map_t VirtualColumns(ClientContext &, optional_ptr<FunctionData> bind_data) {
 	virtual_column_map_t out;
 	out.insert({COLUMN_IDENTIFIER_ROW_ID, TableColumn(duckdb_compat::FunctionName("rowid"), LogicalType::VARCHAR)});
@@ -162,6 +186,17 @@ struct Db {
 		duckdb_compat::AddNamedParameter(scan, "projects", LogicalType::VARCHAR);
 		duckdb_compat::AddNamedParameter(scan, "jql", LogicalType::VARCHAR);
 		loader.RegisterFunction(scan);
+		for (auto &table : LinkTables()) {
+			auto links = table.function();
+			links.name = duckdb_compat::FunctionName("scan_links");
+#if DATAZOO_HTTP_DUCKDB_2
+			links.GetSignature().AddParameter(LogicalType::VARCHAR);
+#else
+			links.arguments = {LogicalType::VARCHAR};
+#endif
+			links.bind = BindLinks;
+			loader.RegisterFunction(links);
+		}
 		Do("SET GLOBAL jira_allow_insecure_loopback = true");
 		Do("SET threads = 4");
 		Control("reset", "{}");
@@ -475,8 +510,10 @@ TEST_CASE("an issue that is deleted meanwhile is left out, the others are not", 
 }
 
 TEST_CASE("every fault at every request: an error or all rows", "[scan][faults]") {
+	const string query = GENERATE(as<string> {}, ISSUE_ROWS, LINK_ROWS);
 	Db db;
-	const auto all = db.Truth("project IS NOT EMPTY");
+	const auto all = query == ISSUE_ROWS ? db.Truth("project IS NOT EMPTY") : db.IdsOf(query);
+	REQUIRE(all.size() == (query == ISSUE_ROWS ? 81 : 8));
 	struct Case {
 		string fault;
 		bool passes;  //!< asked again, all rows come
@@ -519,7 +556,7 @@ TEST_CASE("every fault at every request: an error or all rows", "[scan][faults]"
 					db.Faults(Fault(path, skip, c.fault));
 					Ids ids;
 					string error;
-					const bool complete = db.Read("SELECT id FROM scan_issues('j')", ids, error);
+					const bool complete = db.Read(query, ids, error);
 					INFO(error);
 					CHECK(complete == c.passes);
 					if (complete) {
@@ -853,6 +890,7 @@ TEST_CASE("a consumer that does not fetch stops the requests", "[scan]") {
 }
 
 TEST_CASE("an interrupt ends a scan that waits for an answer", "[scan]") {
+	const string query = GENERATE(as<string> {}, ISSUE_ROWS, LINK_ROWS);
 	Db db;
 	const string path = GENERATE(as<string> {}, SEARCH, FETCH);
 	db.Faults(Fault(path, 1, R"("delay_ms": 6000, "times": 100)"));
@@ -861,7 +899,7 @@ TEST_CASE("an interrupt ends a scan that waits for an answer", "[scan]") {
 		db.con.Interrupt();
 	});
 	const auto start = std::chrono::steady_clock::now();
-	const auto result = db.con.Query("SELECT id FROM scan_issues('j')");
+	const auto result = db.con.Query(query);
 	const auto took = SecondsSince(start);
 	interrupt.join();
 	CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);

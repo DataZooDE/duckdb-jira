@@ -11,6 +11,8 @@ namespace {
 
 const size_t TARGET_BYTES = size_t(8) << 20;
 const size_t MAX_SIMPLE_FIELDS = 100;
+//! Jira gives these for 100 issues at a time (J-66: tried for every field of a site).
+const std::set<std::string> LIMITED {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"};
 
 } // namespace
 
@@ -18,7 +20,7 @@ BlockRule RuleFor(const std::vector<FieldColumn> &columns) {
 	std::set<std::string> fields {"project"};
 	bool heavy = false;
 	for (auto &c : columns) {
-		if (c.field_id == "attachment" || c.field_id == "comment" || c.field_id == "worklog") {
+		if (LIMITED.count(c.field_id)) {
 			return {100, 100};
 		}
 		fields.insert(c.field_id);
