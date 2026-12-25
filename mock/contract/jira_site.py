@@ -132,6 +132,13 @@ class Site:
         assert r.status_code == 204, f"edit: {refusal(r)}"
 
     def delete(self, issue: str) -> int:
+        status = self.request("DELETE", f"{API}/issue/{issue}").status_code
+        if status != 400:
+            return status
+        # it has sub-tasks: they go along only if this run made all of them
+        r = self.get(f"{API}/issue/{issue}", fields="subtasks")
+        if r.status_code != 200 or not {s["id"] for s in r.json()["fields"]["subtasks"]} <= self.guard.issues:
+            return status
         return self.request("DELETE", f"{API}/issue/{issue}", {"deleteSubtasks": "true"}).status_code
 
     def prove_delete(self) -> None:

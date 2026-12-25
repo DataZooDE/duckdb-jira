@@ -120,6 +120,8 @@ def test_a_path_that_is_not_plain_is_refused(guard, path):
 @pytest.mark.parametrize("request_", [
     ("POST", f"{API}/issue/10001/changelog", {}, {}),
     ("DELETE", f"{API}/issue/10001/transitions", {}, None),
+    ("POST", f"{API}/issue/10001/transitions", {}, {"transition": {"id": "11"}, "update": {"issuelinks": []}}),
+    ("POST", f"{API}/issue/10001/transitions", {}, {"transition": {"id": "11"}, "fields": {"parent": {"key": "TEST-1"}}}),
     ("PATCH", f"{API}/issue/10001", {"notifyUsers": "false"}, {}),
     ("POST", f"{API}/issue", {}, create(parent={"key": "TEST-1"})),
     ("POST", f"{API}/issue", {}, {**create(), "update": {"issuelinks": [{"add": {"outwardIssue": {"key": "TEST-1"}}}]}}),

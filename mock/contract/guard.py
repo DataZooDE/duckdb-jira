@@ -213,6 +213,9 @@ class Guard:
             if method == "PUT" and (params.get("notifyUsers") != "false" or set(body) - {"fields"}
                                     or not self._refers_to_own(body.get("fields", {}))):
                 return False
+            if (method, sub) == ("POST", "transitions") and (set(body) - {"transition", "fields"}
+                                                             or not self._refers_to_own(body.get("fields", {}))):
+                return False
             return m.group(1) in self.issues and method in methods and not self._names_a_user(body)
         return False
 
