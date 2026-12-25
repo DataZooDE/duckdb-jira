@@ -16,7 +16,8 @@ from .errors import ApiError
 from .fields import BY_ID, FIELDS, SQL_TYPES, STORED, Field
 
 TABLES = {
-    "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR, archived BOOLEAN",
+    "project": "id BIGINT, key VARCHAR, name VARCHAR, lead VARCHAR, archived BOOLEAN, "
+               "type VARCHAR",  # NULL: software
     "person": "account_id VARCHAR, display_name VARCHAR, email VARCHAR, active BOOLEAN, time_zone VARCHAR, account_type VARCHAR",
     "issuetype": "id BIGINT, name VARCHAR, subtask BOOLEAN, level INTEGER",
     "status": "id BIGINT, name VARCHAR, category VARCHAR, description VARCHAR, "

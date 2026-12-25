@@ -143,7 +143,10 @@ def register(app: Flask, site) -> None:
         kind = sent.get("type", {}).get("name")
         if kind not in LINK_TYPES:
             raise ApiError(404, f"Mock: no issue link type with name '{kind}' found.")
-        source, target = (issue_of(store, str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
+        ends = [sent.get(end) or {} for end in ("inwardIssue", "outwardIssue")]
+        if not all(e.get("id") or e.get("key") for e in ends):
+            raise ApiError(400, "Mock: a link needs an inwardIssue and an outwardIssue.")
+        source, target = (issue_of(store, str(e.get("id") or e.get("key"))) for e in ends)
         changes.link(store, g.user, source, target, kind)
         notify.mail(site.control, "link", source)
         return Response(status=201)

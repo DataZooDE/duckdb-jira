@@ -13,6 +13,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_attachment": "SUP-2", "filename": "photo.jpg"}                        (only update and /__mock/attachments see it)
 {"delete_project": "OLD"}                                                (its issues stay)
 {"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
+{"project_type": "SUP", "type": "service_desk"}
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -35,7 +36,8 @@ from .write_fields import FieldWriter, change_item
 
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
          "add_users", "delete_project",
-         "rename_project", "add_issues", "add_link", "delete_link", "add_attachment")
+         "rename_project", "add_issues", "add_link", "delete_link", "add_attachment",
+         "project_type")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -233,6 +235,9 @@ def apply(store, changes: Any) -> None:
             add_child(store, "comment", issue(wanted["add_comment"])["id"], wanted.get("count", 1))
         elif "add_worklog" in wanted:
             add_child(store, "worklog", issue(wanted["add_worklog"])["id"], wanted.get("count", 1))
+        elif "project_type" in wanted:
+            if not store.rows("UPDATE project SET type = ? WHERE key = ? RETURNING key", [wanted.get("type"), wanted["project_type"]]):
+                raise ApiError(400, f"no project '{wanted['project_type']}'")
         elif "add_attachment" in wanted:
             store.insert("attachment", issue_id=issue(wanted["add_attachment"])["id"], filename=wanted.get("filename", "file"))
         elif "add_projects" in wanted:
