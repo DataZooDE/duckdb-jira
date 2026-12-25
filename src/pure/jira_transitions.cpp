@@ -3,8 +3,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 
+#include "jira_ids.hpp"
+#include "jira_json.hpp"
 #include "jira_utf8.hpp"
+
+using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 namespace jira {
@@ -35,6 +40,54 @@ std::string Visible(const std::string &text) {
 		}
 	}
 	return out;
+}
+
+void ReadScreen(yyjson_val *fields, TransitionWay &way) {
+	way.fields_known = yyjson_is_obj(fields);
+	size_t i, n;
+	yyjson_val *key, *field;
+	yyjson_obj_foreach(fields, i, n, key, field) {
+		const auto id = JsonText(key), label = JsonText(field, "name");
+		way.on_screen[id] = label.empty() ? id : label;
+		if (yyjson_is_true(JsonMember(field, "required")) && !yyjson_is_true(JsonMember(field, "hasDefaultValue"))) {
+			way.required.insert(id);
+		}
+	}
+}
+
+//! `issue`: for texts. What cannot be read must not look like a way that does not exist.
+bool ReadList(yyjson_val *list, const std::string &issue, std::vector<TransitionWay> &out, std::string &error) {
+	if (!yyjson_is_arr(list)) {
+		error = "Jira's transitions of " + issue + " came without a list";
+		return false;
+	}
+	std::vector<TransitionWay> ways;
+	size_t i, n;
+	yyjson_val *entry;
+	yyjson_arr_foreach(list, i, n, entry) {
+		if (yyjson_is_false(JsonMember(entry, "isAvailable"))) {
+			continue;
+		}
+		TransitionWay way;
+		way.id = JsonText(entry, "id");
+		if (way.id.empty()) {
+			error = "Jira's transitions of " + issue + " came with one that has no id";
+			return false;
+		}
+		const auto to = JsonMember(entry, "to");
+		way.name = JsonText(entry, "name");
+		way.to_id = JsonText(to, "id");
+		way.to_name = JsonText(to, "name");
+		if (way.to_id.empty()) {
+			error = "Jira's transition " + Visible(way.id) + " of " + issue + " names no status";
+			return false;
+		}
+		way.may_have_screen = !yyjson_is_false(JsonMember(entry, "hasScreen"));
+		ReadScreen(JsonMember(entry, "fields"), way);
+		ways.push_back(std::move(way));
+	}
+	out.swap(ways);
+	return true;
 }
 
 //! As SQL writes it, so that it can be copied and a quote in a name does not end it.
@@ -141,12 +194,41 @@ std::vector<std::string> MissingFields(const TransitionWay &way, const Wish &wis
 
 } // namespace
 
-bool ReadWaysOfIssues(const std::string &, std::map<std::string, std::vector<TransitionWay>> &, std::string &) {
-	NotBuilt();
+bool ReadWaysOfIssues(const std::string &body, std::map<std::string, std::vector<TransitionWay>> &out,
+                      std::string &error) {
+	const auto doc = ReadJson(body);
+	const auto issues = JsonMember(JsonRoot(doc), "issues");
+	if (!yyjson_is_arr(issues)) {
+		error = "Jira's transitions came without a list of issues";
+		return false;
+	}
+	std::map<std::string, std::vector<TransitionWay>> read;
+	size_t i, n;
+	yyjson_val *issue;
+	yyjson_arr_foreach(issues, i, n, issue) {
+		const auto id = JsonText(issue, "id");
+		uint64_t number;
+		if (!ParseIssueId(id, number)) {
+			error = "Jira's transitions came with an issue that has no usable id";
+			return false;
+		}
+		if (read.count(id)) {
+			error = "Jira's transitions of issue " + id + " came twice";
+			return false;
+		}
+		if (!ReadList(JsonMember(issue, "transitions"), "issue " + id, read[id], error)) {
+			return false;
+		}
+	}
+	for (auto &entry : read) {
+		out[entry.first] = std::move(entry.second);
+	}
+	return true;
 }
 
-bool ReadWays(const std::string &, std::vector<TransitionWay> &, std::string &) {
-	NotBuilt();
+bool ReadWays(const std::string &body, std::vector<TransitionWay> &out, std::string &error) {
+	const auto doc = ReadJson(body);
+	return ReadList(JsonMember(JsonRoot(doc), "transitions"), "an issue", out, error);
 }
 
 Choice ChooseWay(const std::vector<TransitionWay> &ways, const Wish &wish) {

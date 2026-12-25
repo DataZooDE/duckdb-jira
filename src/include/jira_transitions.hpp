@@ -20,10 +20,13 @@ struct TransitionWay {
 	std::set<std::string> required;               //!< of these, without a default
 };
 
-//! The ways of each issue id: from bulkfetch with expand=transitions, which has no fields.
+//! The ways of each issue id: from bulkfetch with expand=transitions, which has no fields. An
+//! issue that Jira did not bring (issueErrors, or simply missing) is not in `out`: that is not "no way". What is in
+//! `out` from the block before stays.
 bool ReadWaysOfIssues(const std::string &body, std::map<std::string, std::vector<TransitionWay>> &out,
                       std::string &error);
-//! The ways of one issue: from GET .../transitions?expand=transitions.fields.
+//! The ways of one issue: from GET .../transitions?expand=transitions.fields. Both leave out what
+//! is not available now, and leave `out` as it was after an error.
 bool ReadWays(const std::string &body, std::vector<TransitionWay> &out, std::string &error);
 
 struct Wish {

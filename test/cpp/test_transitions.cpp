@@ -285,3 +285,140 @@ TEST_CASE("names that would break the text or the statement", "[transitions]") {
 	CHECK(ChooseWay({Screen(Way("31", "Won't Do", DONE, "It's done"), fields, {"customfield_1"})}, wish).mistake ==
 	      "SUP-7 cannot go to 'It''s done': 'Won''t Do' (31) needs Root cause, which this UPDATE does not set");
 }
+
+TEST_CASE("the ways of one issue, with their fields", "[transitions]") {
+	// after J-121; a screen as Jira documents it, not measured
+	const std::string body = R"({"expand": "transitions", "transitions": [
+	  {"id": "21", "name": "Back", "to": {"id": "10000", "name": "To Do"}, "hasScreen": false, "isAvailable": true,
+	   "fields": {}},
+	  {"id": "31", "name": "Close", "to": {"id": "10002", "name": "Done"}, "hasScreen": true, "isGlobal": false,
+	   "fields": {
+	     "resolution": {"required": true, "hasDefaultValue": false, "name": "Resolution", "key": "resolution"},
+	     "customfield_1": {"required": true, "name": "Root cause"},
+	     "customfield_2": {"required": true, "hasDefaultValue": true, "name": "Team"},
+	     "customfield_3": {"required": false}}},
+	  {"id": "41", "name": "Reject", "to": {"id": "10002", "name": "Done"}, "isAvailable": false},
+	  {"id": "51", "to": {"id": "10001"}}]})";
+	std::vector<TransitionWay> ways = {CLOSE};
+	std::string error;
+	REQUIRE(ReadWays(body, ways, error));
+	REQUIRE(ways.size() == 3); // not the one that is not available
+
+	CHECK(ways[0].id == "21");
+	CHECK(ways[0].name == "Back");
+	CHECK(ways[0].to_id == "10000");
+	CHECK(ways[0].to_name == "To Do");
+	CHECK_FALSE(ways[0].may_have_screen);
+	CHECK(ways[0].fields_known);
+	CHECK(ways[0].on_screen.empty());
+
+	CHECK(ways[1].may_have_screen);
+	CHECK(ways[1].fields_known);
+	CHECK(ways[1].on_screen == std::map<std::string, std::string> {{"resolution", "Resolution"},
+	                                                               {"customfield_1", "Root cause"},
+	                                                               {"customfield_2", "Team"},
+	                                                               {"customfield_3", "customfield_3"}});
+	CHECK(ways[1].required == std::set<std::string> {"resolution", "customfield_1"});
+
+	CHECK(ways[2].id == "51"); // nothing is said about a screen: there may be one
+	CHECK(ways[2].may_have_screen);
+	CHECK_FALSE(ways[2].fields_known);
+
+	REQUIRE(ReadWays(R"({"transitions": []})", ways, error));
+	CHECK(ways.empty());
+}
+
+TEST_CASE("the ways of many issues", "[transitions]") {
+	const std::string body = R"({"issues": [
+	  {"id": "10042", "key": "SUP-7", "transitions": [
+	    {"id": "31", "name": "Close", "to": {"id": "10002", "name": "Done"}, "hasScreen": true}]},
+	  {"id": "10043", "key": "SUP-8", "transitions": []}],
+	  "issueErrors": [{"id": "10044", "errorMessage": "no"}]})";
+	std::map<std::string, std::vector<TransitionWay>> ways = {{"1", {BACK}}}; // of the block before
+	std::string error;
+	REQUIRE(ReadWaysOfIssues(body, ways, error));
+	REQUIRE(ways.size() == 3);
+	REQUIRE(ways["10042"].size() == 1);
+	CHECK(ways["10042"][0].name == "Close");
+	CHECK(ways["10042"][0].may_have_screen);
+	CHECK_FALSE(ways["10042"][0].fields_known);
+	CHECK(ways["10043"].empty());
+	CHECK(ways.count("10044") == 0); // not "no way": it was not read
+}
+
+TEST_CASE("transitions that cannot be read are no missing way", "[transitions]") {
+	struct Case {
+		std::string body, error;
+	};
+	const std::string one = R"({"id": "31", "name": "Close", "to": {"id": "10002", "name": "Done"}})";
+	const std::string no_list = "Jira's transitions of an issue came without a list";
+	for (auto &c : std::vector<Case> {
+	         {"", no_list},
+	         {"<html>", no_list},
+	         {"[]", no_list},
+	         {"{}", no_list},
+	         {R"({"transitions": null})", no_list},
+	         {R"({"transitions": {}})", no_list},
+	         {R"({"transitions": [7]})", "Jira's transitions of an issue came with one that has no id"},
+	         {R"({"transitions": [{"name": "Close"}]})", "Jira's transitions of an issue came with one that has no id"},
+	         {R"({"transitions": [)" + one + R"(, {"id": "41", "name": "Reject", "to": null}]})",
+			  "Jira's transition 41 of an issue names no status"},
+	     }) {
+		INFO(c.body);
+		std::vector<TransitionWay> ways = {BACK};
+		std::string error;
+		CHECK_FALSE(ReadWays(c.body, ways, error));
+		CHECK(error == c.error);
+		CHECK(ways.size() == 1); // as it was
+	}
+	const std::string good = R"({"id": "10042", "transitions": [)" + one + "]}";
+	const std::string no_issues = "Jira's transitions came without a list of issues";
+	for (auto &c : std::vector<Case> {
+	         {"", no_issues},
+	         {R"({"issues": 1})", no_issues},
+	         {R"({"issues": [)" + good + R"(, {"key": "SUP-8", "transitions": []}]})",
+			  "Jira's transitions came with an issue that has no usable id"},
+	         {R"({"issues": [)" + good + ", " + good + "]}", "Jira's transitions of issue 10042 came twice"},
+	         {R"({"issues": [)" + good + R"(, {"id": "10043"}]})",
+			  "Jira's transitions of issue 10043 came without a list"},
+	         {R"({"issues": [{"id": "10043", "transitions": [{"id": "31"}]}]})",
+			  "Jira's transition 31 of issue 10043 names no status"},
+	     }) {
+		INFO(c.body);
+		std::map<std::string, std::vector<TransitionWay>> ways;
+		std::string error;
+		CHECK_FALSE(ReadWaysOfIssues(c.body, ways, error));
+		CHECK(error == c.error);
+		CHECK(ways.empty());
+	}
+}
+
+TEST_CASE("two changes of status of one issue in one transaction", "[transitions]") {
+	std::vector<TransitionWay> ways;
+	std::string error;
+	// To Do -> In Progress is chosen while staging
+	REQUIRE(
+	    ReadWays(R"({"transitions": [{"id": "11", "name": "Start", "to": {"id": "10001", "name": "In Progress"}}]})",
+		         ways, error));
+	auto first = ToDone();
+	first.from_name = "To Do";
+	first.to_id = IN_PROGRESS;
+	first.to_name = "In Progress";
+	const auto start = ChooseWay(ways, first);
+	REQUIRE(start.way);
+	CHECK(start.way->id == "11");
+
+	// -> Done at COMMIT, from what the issue offers once the first is done
+	REQUIRE(ReadWays(R"({"transitions": [
+	  {"id": "31", "name": "Close", "to": {"id": "10002", "name": "Done"}},
+	  {"id": "41", "name": "Reject", "to": {"id": "10002", "name": "Done"}}]})",
+	                 ways, error));
+	auto second = ToDone();
+	auto choice = ChooseWay(ways, second);
+	CHECK(choice.way == nullptr);
+	CHECK(choice.mistake == "2 transitions lead SUP-7 to 'Done': 'Close' (31), 'Reject' (41)");
+	second.preferred = "Reject"; // as the statement saw it
+	choice = ChooseWay(ways, second);
+	REQUIRE(choice.way);
+	CHECK(choice.way->id == "41");
+}
