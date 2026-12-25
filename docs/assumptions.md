@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-72: what has been checked
+# API assumptions J-1 … J-75: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -111,6 +111,9 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-69 | An issue cannot be linked to itself; the same two issues can have two links of different type. | Measured (team, 2026-12-25) | `test_no_link_to_itself…` |
 | J-71 | With issue linking switched off, or not permitted, `issuelinks` is missing in `/field`. | **Not checked**; needs an administrator | `test_links.py`, `links.test` |
 | J-72 | A workflow can differ by issue type, offers only the transitions of the present status, and names them as it likes; several can lead to one status. A transition that is not open now is 400. The mock's rules are invented: a Bug in SUP goes To Do, In Progress, Done (`Close` 31 or `Reject` 41), back to To Do from In Progress and from Done. | **Not checked**; the text of the 400 for an existing transition of another status is assumed | `test_workflow.py` |
+| J-73 | A transition to a status of the category done has a screen with `resolution`, not required; without a value the resolution is `Done`. `GET transitions?expand=transitions.fields` names the screen's fields with `required`, `schema`, `operations`, and `allowedValues`. A field that is not on the screen is 400. | **Not checked** (M-10): the screen depends on the workflow; the texts are those of an edit | `test_workflow.py` |
+| J-74 | A transition can require fields; without one it is 400 with `<name> is required.` under the field id, and nothing changes. In the mock no field is required unless a test says so. | **Not checked** (M-10); the text is invented | `test_workflow.py` |
+| J-75 | `issue/bulkfetch` with `expand=transitions` gives each issue its open transitions, and like other costly expansions takes 100 issues. | **Not checked** (Atlassian's API document); `transitions.fields` as an expansion there is assumed | `test_workflow.py` |
 
 ## Measured times (M-2)
 

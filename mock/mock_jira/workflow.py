@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from flask import Flask, Response, g, jsonify
+from flask import Flask, Response, g, jsonify, request
 
 from . import changes
 from .errors import ApiError
-from .payload import body, issue_of
+from .fields import BY_ID
+from .payload import body, issue_of, known_members
 from .store import now
+from .write_fields import FieldError, FieldWriter
+
+EXPANDS = ("transitions", "transitions.fields")  # the second brings the screens with them
 
 
 def ways(store, row: dict[str, Any]) -> list[tuple[str, str, int]]:
@@ -22,10 +26,55 @@ def ways(store, row: dict[str, Any]) -> list[tuple[str, str, int]]:
     return [(str(10 * n + 1), s["name"], s["id"]) for n, s in enumerate(statuses, 1)]
 
 
-def transitions_of(store, row: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{"id": id_, "name": name, "to": g.render.named("status", target), "hasScreen": False, "isGlobal": True,
-             "isInitial": False, "isAvailable": True, "isConditional": False, "isLooped": False}
-            for id_, name, target in ways(store, row)]
+def is_done(store, status: int) -> bool:
+    return store.one("SELECT category FROM status WHERE id = ?", [status])["category"] == "done"
+
+
+def screen(store, control, transition: str, target: int) -> dict[str, bool]:
+    """The fields that a transition takes, and whether it requires them: the resolution on the way to done (J-73), and what
+    a test makes required (J-74)."""
+    found = {"resolution": False} if is_done(store, target) else {}
+    return found | dict.fromkeys(control.required_in_transition.get(transition, []), True)
+
+
+def describe(store, name: str, required: bool) -> dict[str, Any]:
+    f = store.field(name)
+    out = {"required": required, "name": f.name, "key": name, "operations": ["set"], "schema": f.schema}
+    if name == "resolution":
+        rows = store.rows("SELECT id FROM resolution ORDER BY id")
+        out["allowedValues"] = [g.render.named("resolution", r["id"]) for r in rows]
+    return out
+
+
+def transitions_of(store, control, row: dict[str, Any], with_fields: bool) -> list[dict[str, Any]]:
+    out = []
+    for id_, name, target in ways(store, row):
+        takes = screen(store, control, id_, target)
+        one = {"id": id_, "name": name, "to": g.render.named("status", target), "hasScreen": bool(takes), "isGlobal": True,
+               "isInitial": False, "isAvailable": True, "isConditional": False, "isLooped": False}
+        if with_fields:
+            one["fields"] = {n: describe(store, n, required) for n, required in takes.items()}
+        out.append(one)
+    return out
+
+
+def sent_values(store, takes: dict[str, bool], sent: dict[str, Any]) -> dict[str, Any]:
+    """The stored values of the fields that came with a transition."""
+    writer, values, errors = FieldWriter(store, g.user), {}, {}
+    for name, value in sent.items():
+        if name not in takes:
+            errors[name] = f"Field '{name}' cannot be set. It is not on the appropriate screen, or unknown."
+            continue
+        try:
+            values[name] = writer.stored(BY_ID[name], value)
+        except FieldError as e:
+            errors[name] = str(e)
+    for name, required in takes.items():
+        if required and name not in errors and values.get(name) in (None, []):
+            errors[name] = f"{store.field(name).name} is required."
+    if errors:
+        raise ApiError(400, **errors)
+    return values
 
 
 def register(app: Flask, site) -> None:
@@ -33,16 +82,24 @@ def register(app: Flask, site) -> None:
 
     @app.get("/rest/api/3/issue/<id_or_key>/transitions")
     def transitions(id_or_key: str) -> Response:
-        return jsonify({"expand": "transitions", "transitions": transitions_of(store, issue_of(store, id_or_key))})
+        asked = [e for e in request.args.get("expand", "").split(",") if e]
+        if g.strict and set(asked) - {"transitions.fields"}:
+            raise ApiError(400, f"mock strict mode: unknown expand '{sorted(set(asked) - {'transitions.fields'})[0]}'")
+        found = transitions_of(store, site.control, issue_of(store, id_or_key), "transitions.fields" in asked)
+        return jsonify({"expand": "transitions", "transitions": found})
 
     @app.post("/rest/api/3/issue/<id_or_key>/transitions")
     def transition(id_or_key: str) -> Response:
         row = issue_of(store, id_or_key)
-        wanted = str(body().get("transition", {}).get("id"))
+        sent = body()
+        known_members(sent, "transition", "fields")
+        wanted = str(sent.get("transition", {}).get("id"))
         target = next((to for id_, _, to in ways(store, row) if id_ == wanted), None)
         if target is None:
             raise ApiError(400, f"Transition id '{wanted}' is not valid for this issue.")
-        done, at = store.one("SELECT category FROM status WHERE id = ?", [target])["category"] == "done", now()
-        changes.change(store, g.render, g.user, row, {"resolution": 10000 if done else None, "status": target,
-                                                      "resolutiondate": at if done else None, "statuscategorychangedate": at})
+        values = sent_values(store, screen(store, site.control, wanted, target), sent.get("fields") or {})
+        done, at = is_done(store, target), now()
+        values = {"resolution": 10000 if done else None} | values
+        changes.change(store, g.render, g.user, row, values | {"status": target, "resolutiondate": at if done else None,
+                                                               "statuscategorychangedate": at})
         return Response(status=204)

@@ -8,7 +8,7 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes
+from . import changes, workflow
 from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
@@ -20,7 +20,7 @@ from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
 MAX_CREATE = 50
 MULTI_VALUED = {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}  # measured for all fields of a site (J-66)
-SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", "transitions", "versionedRepresentations"}
+SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", *workflow.EXPANDS, "versionedRepresentations"}
 
 
 def register(app: Flask, site) -> None:
@@ -202,7 +202,13 @@ def register(app: Flask, site) -> None:
         failing = {str(i).upper() for i in g.fault.spec.get("issue_errors", [])} if g.fault else set()
         failed = [r for r in rows if failing & {str(r["id"]), r["key"]}]
         asked = sent.get("properties") or []
-        issues = [with_properties(store, g.render.issue(r, wanted_fields(names)), asked) for r in rows if r not in failed]
+        expand = set(sent.get("expand") or []) & set(workflow.EXPANDS)
+        issues = []
+        for r in (r for r in rows if r not in failed):
+            one = with_properties(store, g.render.issue(r, wanted_fields(names)), asked)
+            if expand:
+                one["transitions"] = workflow.transitions_of(store, site.control, r, "transitions.fields" in expand)
+            issues.append(one)
         message = g.fault.spec.get("message", "Mock: the issue could not be loaded.") if failed else ""
         errors = [{"id": str(r["id"]), "errorMessage": message} for r in failed]
         return jsonify({"expand": "names,schema", "issues": issues, "issueErrors": errors})
