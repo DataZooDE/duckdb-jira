@@ -4,6 +4,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "jira_time.hpp"
 
@@ -30,13 +31,157 @@ std::string Count(uint64_t n, const std::string &what) {
 	return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
 }
 
-//! Asked wherever something could be removed, so in any case of letters, as CheckOptions takes it.
-bool KeepsDeleted(const SyncOptions &options) {
-	std::string deletes = options.deletes;
-	for (auto &c : deletes) {
+std::string Lower(std::string text) {
+	for (auto &c : text) {
 		c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 	}
-	return deletes == "none";
+	return text;
+}
+
+//! Asked wherever something could be removed, so in any case of letters, as CheckOptions takes it.
+bool KeepsDeleted(const SyncOptions &options) {
+	return Lower(options.deletes) == "none";
+}
+
+//! Without them a run could not tell which rows belong to an issue, or what has changed.
+std::vector<std::string> AlwaysMirrored(SyncTable table) {
+	switch (table) {
+	case SyncTable::ISSUES:
+		return {"id", "key", "updated"};
+	case SyncTable::LINKS:
+		return {"id", "issue_id", "linked_issue_id"};
+	default:
+		return {"id", "issue_id"};
+	}
+}
+
+const std::string CUSTOM = "customfield_";
+
+bool IsCustom(const SyncColumn &column) {
+	return column.field_id.compare(0, CUSTOM.size(), CUSTOM) == 0;
+}
+
+//! What makes two columns the same one: the id of the field, or the name where there is none.
+using Identity = std::pair<bool, std::string>;
+
+Identity Identify(const SyncColumn &column) {
+	return column.field_id.empty() ? Identity(false, Lower(column.name)) : Identity(true, column.field_id);
+}
+
+//! DuckDB does not distinguish names by the case of letters. Null if there is none.
+const SyncColumn *FindName(const std::vector<SyncColumn> &columns, const std::string &name) {
+	const auto lower = Lower(name);
+	for (auto &column : columns) {
+		if (Lower(column.name) == lower) {
+			return &column;
+		}
+	}
+	return nullptr;
+}
+
+const SyncColumn *Find(const std::vector<SyncColumn> &columns, const Identity &identity) {
+	for (auto &column : columns) {
+		if (Identify(column) == identity) {
+			return &column;
+		}
+	}
+	return nullptr;
+}
+
+//! The columns that the call means, those of the mirror that are gone too.
+std::vector<Identity> Choose(const std::vector<SyncColumn> &mirrored, const std::vector<SyncColumn> &available,
+                             const std::vector<std::string> &wanted, SyncTable table) {
+	std::vector<Identity> chosen;
+	const auto no_column = [&](const std::string &name) {
+		return std::invalid_argument(std::string(NameOf(table)) + " has no column '" + name + "'");
+	};
+	const auto choose = [&](const SyncColumn &column) {
+		const auto identity = Identify(column);
+		if (std::find(chosen.begin(), chosen.end(), identity) == chosen.end()) {
+			chosen.push_back(identity);
+		}
+	};
+	std::vector<const SyncColumn *> always;
+	for (auto &name : AlwaysMirrored(table)) {
+		auto column = FindName(available, name);
+		if (!column || IsCustom(*column)) {
+			throw no_column(name);
+		}
+		always.push_back(column);
+	}
+	if (wanted.empty()) {
+		for (auto &column : mirrored) {
+			choose(column);
+		}
+		for (auto &column : available) {
+			if (column.field_id != "lastViewed") {
+				choose(column);
+			}
+		}
+		return chosen;
+	}
+	for (auto column : always) {
+		choose(*column);
+	}
+	for (auto &name : wanted) {
+		auto column = FindName(mirrored, name);
+		column = column ? column : FindName(available, name);
+		if (!column) {
+			throw no_column(name);
+		}
+		choose(*column);
+	}
+	return chosen;
+}
+
+//! The name of a new column: that of today, with the number of the field if the mirror uses it for another one.
+std::string FreeName(const SyncColumn &column, const std::vector<SyncColumn> &available,
+                     const std::set<std::string> &taken) {
+	const auto suffix = "_" + (IsCustom(column) ? column.field_id.substr(CUSTOM.size()) : Lower(column.field_id));
+	auto name = column.name;
+	while (taken.count(Lower(name)) > 0 || (name != column.name && FindName(available, name))) {
+		name += suffix;
+	}
+	return name;
+}
+
+//! For texts, `all` if there are no projects; `with_ids` where the keys alone do not show the difference.
+std::string ProjectsOf(const Binding &binding, bool with_ids) {
+	std::set<std::string> names;
+	for (size_t i = 0; i < binding.project_ids.size(); i++) {
+		const auto &id = binding.project_ids[i];
+		const auto key = i < binding.project_keys.size() ? binding.project_keys[i] : "";
+		names.insert(key.empty() ? id : with_ids ? key + " (" + id + ")" : key);
+	}
+	return names.empty() ? "all" : Join({names.begin(), names.end()});
+}
+
+//! For texts: without the columns that every mirror has, unless there are no others.
+std::string FieldsOf(const Binding &binding) {
+	if (binding.all_fields) {
+		return "all";
+	}
+	const auto always = AlwaysMirrored(binding.table);
+	std::vector<std::string> names, others;
+	for (auto &column : binding.columns) {
+		names.push_back(column.name);
+		if (std::find(always.begin(), always.end(), Lower(column.name)) == always.end()) {
+			others.push_back(column.name);
+		}
+	}
+	return Join(others.empty() ? names : others);
+}
+
+std::set<Identity> Identities(const std::vector<SyncColumn> &columns) {
+	std::set<Identity> identities;
+	for (auto &column : columns) {
+		identities.insert(Identify(column));
+	}
+	return identities;
+}
+
+std::string Differs(const std::string &target, const std::string &then, const std::string &now) {
+	return target + " mirrors " + then + ", not " + now + "; use another target, or full := true to load it anew";
 }
 
 bool IsDue(int64_t last, int64_t every, int64_t now) {
@@ -49,13 +194,91 @@ bool IsDue(int64_t last, int64_t every, int64_t now) {
 
 } // namespace
 
-bool SameMirror(const Binding &, const Binding &, const std::string &, std::string &) {
-	return false;
+bool SameSource(const Binding &then, const Binding &now, const std::string &target, std::string &error) {
+	const std::string table = NameOf(then.table);
+	if (then.table != now.table || then.site != now.site) {
+		error = Differs(target, table + " of " + then.site, std::string(NameOf(now.table)) + " of " + now.site);
+		return false;
+	}
+	if (then.user != now.user) {
+		error = Differs(target, table + " as user " + then.user, "as " + now.user);
+		return false;
+	}
+	if (then.query != now.query) {
+		error = Differs(target, then.query.empty() ? "no query" : "the query '" + then.query + "'",
+		                now.query.empty() ? "no query" : "'" + now.query + "'");
+		return false;
+	}
+	using Ids = std::set<std::string>;
+	if (Ids(then.project_ids.begin(), then.project_ids.end()) != Ids(now.project_ids.begin(), now.project_ids.end())) {
+		const bool alike = ProjectsOf(then, false) == ProjectsOf(now, false);
+		error = Differs(target, "the projects " + ProjectsOf(then, alike), ProjectsOf(now, alike));
+		return false;
+	}
+	if (then.adf != now.adf) {
+		error = Differs(target, then.adf ? "rich text as 'adf'" : "rich text as 'text'", now.adf ? "'adf'" : "'text'");
+		return false;
+	}
+	return true;
 }
 
-ColumnPlan PlanColumns(const std::vector<SyncColumn> &, const std::vector<SyncColumn> &,
-                       const std::vector<std::string> &, SyncTable, const std::string &) {
-	return ColumnPlan();
+bool SameMirror(const Binding &then, const Binding &now, const std::string &target, std::string &error) {
+	if (!SameSource(then, now, target, error)) {
+		return false;
+	}
+	if (then.all_fields != now.all_fields ||
+	    (!then.all_fields && Identities(then.columns) != Identities(now.columns))) {
+		error = Differs(target, "the fields " + FieldsOf(then), FieldsOf(now));
+		return false;
+	}
+	return true;
+}
+
+ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vector<SyncColumn> &available,
+                       const std::vector<std::string> &wanted, SyncTable table, const std::string &target) {
+	const auto chosen = Choose(mirrored, available, wanted, table);
+	ColumnPlan plan;
+	std::set<std::string> taken;
+	for (auto &old : mirrored) {
+		taken.insert(Lower(old.name));
+		const auto identity = Identify(old);
+		if (std::find(chosen.begin(), chosen.end(), identity) == chosen.end()) {
+			continue;
+		}
+		plan.columns.push_back(old);
+		const auto today = Find(available, identity);
+		plan.columns.back().gone = !today;
+		if (!today) {
+			if (!old.gone) {
+				plan.newly_gone.push_back(old.name);
+			}
+			continue;
+		}
+		if (today->type != old.type) {
+			throw std::invalid_argument(std::string(NameOf(table)) + "." + old.name + " is " + today->type +
+			                            " in Jira now, " + old.type + " in " + target + "; full := true loads it anew");
+		}
+		plan.read.push_back(today->name);
+		if (old.gone) {
+			plan.added.push_back(old.name);
+		}
+	}
+	for (auto &identity : chosen) {
+		const auto today = Find(available, identity);
+		if (!today || Find(mirrored, identity)) {
+			continue;
+		}
+		plan.columns.push_back(*today);
+		auto &column = plan.columns.back();
+		column.name = FreeName(*today, available, taken);
+		column.gone = false;
+		taken.insert(Lower(column.name));
+		plan.read.push_back(today->name);
+		if (!mirrored.empty()) {
+			plan.added.push_back(column.name);
+		}
+	}
+	return plan;
 }
 
 RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t rows_now,

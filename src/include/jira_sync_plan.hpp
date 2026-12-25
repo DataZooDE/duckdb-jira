@@ -39,18 +39,27 @@ struct MirrorState {
 	int64_t rows; //!< of the target
 };
 
-//! False with a text if they are not the same mirror. Fields are compared by id, projects without regard to order.
+//! False with a text if they are not mirrors of the same: site, table, user, query, projects, rich text. To be asked
+//! before PlanColumns, which would otherwise complain about the columns of another table or the type of another
+//! RICH_TEXT.
+bool SameSource(const Binding &then, const Binding &now, const std::string &target, std::string &error);
+
+//! SameSource and the same fields. `now.columns` are those of PlanColumns. Fields are compared by id, fields and
+//! projects without regard to order.
 bool SameMirror(const Binding &then, const Binding &now, const std::string &target, std::string &error);
 
 struct ColumnPlan {
 	std::vector<SyncColumn> columns; //!< of the target after the run, `gone` ones too
 	std::vector<std::string> read;   //!< name in Jira of each column that is not gone, in the same order
-	std::vector<std::string> added;  //!< new, or back again: they need a refresh
+	std::vector<std::string> added;  //!< new, or back again: they need a refresh. Empty if nothing was mirrored yet
 	std::vector<std::string> newly_gone;
 };
 
-//! `available`: the columns of the table in Jira now. `wanted`: names of today or of the mirror; empty: all but
-//! last_viewed, which is different for each user. Throws std::invalid_argument: an unknown name, a changed type.
+//! `mirrored`: empty for a full run. `available`: the columns of the table in Jira now. `wanted`: names of the mirror,
+//! which come first, or of today; empty: all but last_viewed, which is different for each user. The columns without
+//! which there is no mirror (id, and key and updated or the ids of the issues) are always there. Order: as mirrored,
+//! then new ones; the first time as in Jira, or those that are always there and then `wanted`. Mirrored columns that
+//! are not wanted are left out, for SameMirror to see. Throws std::invalid_argument: an unknown name, a changed type.
 ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vector<SyncColumn> &available,
                        const std::vector<std::string> &wanted, SyncTable table, const std::string &target);
 

@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <stdexcept>
 
@@ -456,5 +456,369 @@ TEST_CASE("issues that left the query need no consent, and deletes := 'none' rem
 		options.deletes = none;
 		CHECK(Consent({40, {{"SUP", 40}}, {"SUP"}, 0}, options) == "allowed");
 		CHECK(Consent({400, {{"SUP", 300}}, {}, 0}, options) == "allowed");
+	}
+}
+
+// Columns
+
+namespace {
+
+using Names = std::vector<std::string>;
+using Columns = std::vector<SyncColumn>;
+
+const SyncColumn ID = {"id", "", "VARCHAR", false}, KEY = {"key", "", "VARCHAR", false},
+                 UPDATED = {"updated", "updated", "TIMESTAMP WITH TIME ZONE", false};
+
+SyncColumn Field(const std::string &name, const std::string &id, const std::string &type = "VARCHAR") {
+	return {name, id, type, false};
+}
+
+SyncColumn Gone(SyncColumn column) {
+	column.gone = true;
+	return column;
+}
+
+//! The columns of issues that are always there, and these.
+Columns Issues(const Columns &others) {
+	Columns columns = {ID, KEY, UPDATED};
+	columns.insert(columns.end(), others.begin(), others.end());
+	return columns;
+}
+
+ColumnPlan Plan(const Columns &mirrored, const Columns &available, const Names &wanted = {},
+                SyncTable table = SyncTable::ISSUES) {
+	return PlanColumns(mirrored, available, wanted, table, TARGET);
+}
+
+std::string PlanError(const Columns &mirrored, const Columns &available, const Names &wanted = {},
+                      SyncTable table = SyncTable::ISSUES) {
+	try {
+		Plan(mirrored, available, wanted, table);
+	} catch (std::invalid_argument &e) {
+		return e.what();
+	}
+	return "no error";
+}
+
+//! "name=id", with a "!" if it is gone; the columns that are always there are not shown.
+Names Shown(const ColumnPlan &plan) {
+	Names shown;
+	size_t living = 0;
+	for (auto &column : plan.columns) {
+		living += !column.gone;
+		if (column.name != "id" && column.name != "key" && column.name != "updated") {
+			shown.push_back(column.name + "=" + column.field_id + (column.gone ? "!" : ""));
+		}
+	}
+	CHECK(plan.read.size() == living);
+	return shown;
+}
+
+const SyncColumn SUMMARY = Field("summary", "summary"), STATUS = Field("status", "status", "STRUCT(id VARCHAR)"),
+                 VIEWED = Field("last_viewed", "lastViewed", "TIMESTAMP WITH TIME ZONE"),
+                 POINTS = Field("points", "customfield_10016", "DOUBLE");
+
+} // namespace
+
+TEST_CASE("without fields a mirror has all columns but last_viewed", "[sync]") {
+	const Columns available = {ID, KEY, SUMMARY, STATUS, UPDATED, VIEWED, POINTS};
+	auto plan = Plan({}, available);
+	CHECK(plan.read == Names {"id", "key", "summary", "status", "updated", "points"}); // in the order of the table
+	CHECK(Shown(plan) == Names {"summary=summary", "status=status", "points=customfield_10016"});
+	REQUIRE(plan.columns.size() == 6);
+	CHECK(plan.columns.back().type == "DOUBLE");
+	CHECK((plan.added.empty() && plan.newly_gone.empty())); // nothing was there before
+
+	// the same again
+	plan = Plan(plan.columns, available);
+	CHECK(plan.read == Names {"id", "key", "summary", "status", "updated", "points"}); // in the order of the table
+	CHECK((plan.added.empty() && plan.newly_gone.empty()));
+
+	// a custom field with that label is no such column
+	CHECK(Shown(Plan({}, Issues({Field("last_viewed", "customfield_1")}))) == Names {"last_viewed=customfield_1"});
+}
+
+TEST_CASE("fields are taken in the order of the call, once, and with what a mirror always needs", "[sync]") {
+	const Columns available = {ID, KEY, SUMMARY, STATUS, UPDATED, VIEWED, POINTS};
+	CHECK(Plan({}, available, {"status", "Summary", "status", "updated"}).read ==
+	      Names {"id", "key", "updated", "status", "summary"});
+	CHECK(Plan({}, available, {"last_viewed"}).read == Names {"id", "key", "updated", "last_viewed"});
+	CHECK(Plan({}, available, {"id"}).read == Names {"id", "key", "updated"});
+
+	const Columns child = {ID, Field("issue_id", ""), KEY, Field("body", ""), UPDATED};
+	for (auto table : {SyncTable::COMMENTS, SyncTable::WORKLOGS, SyncTable::CHANGELOG}) {
+		CHECK(Plan({}, child, {"body"}, table).read == Names {"id", "issue_id", "body"});
+		CHECK(Plan({}, child, {}, table).read == Names {"id", "issue_id", "key", "body", "updated"});
+	}
+	const Columns links = {ID, Field("issue_id", ""), Field("type", ""), Field("linked_issue_id", "")};
+	CHECK(Plan({}, links, {"type"}, SyncTable::LINKS).read == Names {"id", "issue_id", "linked_issue_id", "type"});
+}
+
+TEST_CASE("a field that is not there is a mistake", "[sync]") {
+	CHECK(PlanError({}, Issues({SUMMARY}), {"summary", "sumary"}) == "issues has no column 'sumary'");
+	CHECK(PlanError(Issues({SUMMARY}), Issues({SUMMARY}), {"sumary"}) == "issues has no column 'sumary'");
+	CHECK(PlanError({}, Issues({SUMMARY}), {""}) == "issues has no column ''");
+	CHECK(PlanError({}, {ID, Field("issue_id", "")}, {"summary"}, SyncTable::COMMENTS) ==
+	      "comments has no column 'summary'");
+	// without these there is no mirror, so they cannot just be gone: `updated` would find no change any more
+	CHECK(PlanError({}, {ID, KEY, SUMMARY}) == "issues has no column 'updated'");
+	CHECK(PlanError(Issues({SUMMARY}), {ID, KEY, SUMMARY}) == "issues has no column 'updated'");
+	CHECK(PlanError(Issues({SUMMARY}), {ID, KEY, SUMMARY}, {"summary"}) == "issues has no column 'updated'");
+	CHECK(PlanError(Issues({SUMMARY}), {}) == "issues has no column 'id'");
+	// `updated` is hidden, so a custom field with that label has the name
+	CHECK(PlanError({}, {ID, KEY, Field("updated", "customfield_1")}) == "issues has no column 'updated'");
+	CHECK(PlanError({}, {ID, Field("issue_id", "")}, {}, SyncTable::LINKS) == "links has no column 'linked_issue_id'");
+}
+
+TEST_CASE("a changed type stops the run", "[sync]") {
+	auto text = POINTS;
+	text.type = "VARCHAR";
+	const std::string error = "issues.points is VARCHAR in Jira now, DOUBLE in lake.main.issues; full := true loads it "
+	                          "anew";
+	CHECK(PlanError(Issues({POINTS}), Issues({text})) == error);
+	CHECK(PlanError(Issues({POINTS}), Issues({text}), {"points"}) == error);
+	text.name = "effort"; // renamed too: the name in the mirror
+	CHECK(PlanError(Issues({POINTS}), Issues({text})) == error);
+	CHECK(PlanError(Issues({Gone(POINTS)}), Issues({text})) == error); // back with another type
+	CHECK(PlanError(Issues({SUMMARY, POINTS}), Issues({SUMMARY, text}), {"summary"}) == "no error");
+	CHECK(PlanError({}, Issues({text})) == "no error"); // full := true
+}
+
+TEST_CASE("a renamed label does not rename the column of the mirror", "[sync]") {
+	const auto mirrored = Issues({POINTS, SUMMARY});
+	auto effort = POINTS;
+	effort.name = "effort";
+	for (auto &wanted :
+	     {Names {}, Names {"points", "summary"}, Names {"summary", "effort"}, Names {"effort", "points", "summary"}}) {
+		CAPTURE(wanted);
+		const auto plan = Plan(mirrored, Issues({SUMMARY, effort}), wanted);
+		CHECK(Shown(plan) == Names {"points=customfield_10016", "summary=summary"});
+		CHECK(plan.read == Names {"id", "key", "updated", "effort", "summary"});
+		CHECK((plan.added.empty() && plan.newly_gone.empty()));
+	}
+}
+
+TEST_CASE("a new field that takes the name of a renamed one gets its number", "[sync]") {
+	const auto mirrored = Issues({POINTS});
+	const auto effort = Field("effort", "customfield_10016", "DOUBLE");
+	const auto usurper = Field("points", "customfield_10099"); // another type, which must not count as a change
+	for (auto &available : {Issues({effort, usurper}), Issues({usurper, effort})}) {
+		const auto plan = Plan(mirrored, available);
+		CHECK(Shown(plan) == Names {"points=customfield_10016", "points_10099=customfield_10099"});
+		CHECK(plan.read == Names {"id", "key", "updated", "effort", "points"});
+		CHECK(plan.added == Names {"points_10099"});
+
+		// the next run finds both by their ids
+		const auto next = Plan(plan.columns, available);
+		CHECK(Shown(next) == Shown(plan));
+		CHECK(next.read == plan.read);
+		CHECK((next.added.empty() && next.newly_gone.empty()));
+
+		// in a call the old name means what the mirror has under it
+		CHECK(Shown(Plan(mirrored, available, {"points"})) == Names {"points=customfield_10016"});
+		CHECK(Shown(Plan(plan.columns, available, {"points_10099"})) == Names {"points_10099=customfield_10099"});
+		// without a mirror it is the name of today
+		CHECK(Shown(Plan({}, available, {"points"})) == Names {"points=customfield_10099"});
+	}
+}
+
+TEST_CASE("two fields that swap their labels keep their columns", "[sync]") {
+	const auto plan = Plan(Issues({Field("a", "customfield_1"), Field("b", "customfield_2")}),
+	                       Issues({Field("b", "customfield_1"), Field("a", "customfield_2")}));
+	CHECK(Shown(plan) == Names {"a=customfield_1", "b=customfield_2"});
+	CHECK(plan.read == Names {"id", "key", "updated", "b", "a"});
+	CHECK(plan.added.empty());
+}
+
+TEST_CASE("names in a mirror stay different, whatever the fields are called", "[sync]") {
+	// the name with the number is taken: by another column of the mirror, or by another new field
+	const auto effort = Field("effort", "customfield_10016", "DOUBLE"), usurper = Field("points", "customfield_7");
+	auto plan = Plan(Issues({POINTS, Field("points_7", "customfield_3")}),
+	                 Issues({effort, Field("points_7", "customfield_3"), usurper}));
+	CHECK(plan.added == Names {"points_7_7"});
+	for (auto &available : {Issues({effort, usurper, Field("points_7", "customfield_9")}),
+	                        Issues({effort, Field("points_7", "customfield_9"), usurper})}) {
+		plan = Plan(Issues({POINTS}), available);
+		const auto shown = Shown(plan);
+		CHECK(std::count(shown.begin(), shown.end(), "points_7=customfield_9") == 1);
+		CHECK(std::count(shown.begin(), shown.end(), "points_7_7=customfield_7") == 1);
+	}
+	// a system field that comes later than a custom field with its name
+	plan = Plan(Issues({Field("security", "customfield_5")}),
+	            Issues({Field("security", "security"), Field("security_5", "customfield_5")}));
+	CHECK(Shown(plan) == Names {"security=customfield_5", "security_security=security"});
+	CHECK(plan.read == Names {"id", "key", "updated", "security_5", "security"});
+	// the column of a field that is gone still has its name, and in any case of letters
+	plan = Plan(Issues({Gone(Field("Points", "customfield_4"))}), Issues({usurper}));
+	CHECK(Shown(plan) == Names {"Points=customfield_4!", "points_7=customfield_7"});
+}
+
+TEST_CASE("a field that goes keeps its column, and its return is a refresh", "[sync]") {
+	const auto mirrored = Issues({POINTS, SUMMARY});
+	for (auto &wanted : {Names {}, Names {"points", "summary"}}) {
+		CAPTURE(wanted);
+		auto plan = Plan(mirrored, Issues({SUMMARY}), wanted);
+		CHECK(Shown(plan) == Names {"points=customfield_10016!", "summary=summary"});
+		CHECK(plan.read == Names {"id", "key", "updated", "summary"});
+		CHECK(plan.newly_gone == Names {"points"});
+		CHECK(plan.added.empty());
+		CHECK(plan.columns[3].type == "DOUBLE");
+
+		plan = Plan(plan.columns, Issues({SUMMARY}), wanted); // still gone, which is no news
+		CHECK(Shown(plan) == Names {"points=customfield_10016!", "summary=summary"});
+		CHECK((plan.added.empty() && plan.newly_gone.empty()));
+
+		plan = Plan(plan.columns, Issues({SUMMARY, POINTS}), wanted); // back
+		CHECK(Shown(plan) == Names {"points=customfield_10016", "summary=summary"});
+		CHECK(plan.read == Names {"id", "key", "updated", "points", "summary"});
+		CHECK(plan.added == Names {"points"});
+		CHECK(plan.newly_gone.empty());
+
+		plan = Plan(plan.columns, Issues({SUMMARY, POINTS}), wanted);
+		CHECK((plan.added.empty() && plan.newly_gone.empty()));
+	}
+	// back under another name, while a new field has the old one
+	const auto plan =
+	    Plan(Issues({Gone(POINTS)}),
+		     Issues({Field("points", "customfield_10099"), Field("effort", "customfield_10016", "DOUBLE")}));
+	CHECK(Shown(plan) == Names {"points=customfield_10016", "points_10099=customfield_10099"});
+	CHECK(plan.added == Names {"points", "points_10099"});
+	CHECK(plan.read == Names {"id", "key", "updated", "effort", "points"});
+}
+
+TEST_CASE("the columns of the other tables are found by their names", "[sync]") {
+	const Columns then = {ID, Field("issue_id", ""), Field("body", "")};
+	const auto plan = Plan(then, {ID, Field("issue_id", ""), Field("author", "")}, {}, SyncTable::COMMENTS);
+	CHECK(Shown(plan) == Names {"issue_id=", "body=!", "author="});
+	CHECK(plan.added == Names {"author"});
+	CHECK(plan.newly_gone == Names {"body"});
+	// a field whose id reads like the name of a fixed column is another one
+	CHECK(Shown(Plan(Issues({}), Issues({Field("id_2", "id")}))) == Names {"id_2=id"});
+}
+
+// The binding
+
+namespace {
+
+Binding Mirror() {
+	Binding binding = {"acme.atlassian.net", "712020:aa", SyncTable::ISSUES, "project = SUP", {}, {}, false, true, {}};
+	return binding;
+}
+
+std::string Refused(const Binding &then, const Binding &now) {
+	std::string error = "untouched";
+	const bool same = SameMirror(then, now, TARGET, error);
+	CHECK(same == (error == "untouched"));
+	std::string source = "untouched";
+	const bool same_source = SameSource(then, now, TARGET, source);
+	CHECK(same_source == (source == "untouched"));
+	CHECK((same_source || source == error)); // SameMirror sees what SameSource sees, with the same text
+	return same ? "same" : error;
+}
+
+std::string Mirrors(const std::string &then, const std::string &now) {
+	return "lake.main.issues mirrors " + then + ", not " + now +
+	       "; use another target, or full := true to load it anew";
+}
+
+} // namespace
+
+TEST_CASE("a target stays the mirror of what it was", "[sync]") {
+	const auto then = Mirror();
+	CHECK(Refused(then, then) == "same");
+
+	auto now = then;
+	now.site = "acme-test.example.com";
+	CHECK(Refused(then, now) == Mirrors("issues of acme.atlassian.net", "issues of acme-test.example.com"));
+	now = then;
+	now.table = SyncTable::COMMENTS;
+	CHECK(Refused(then, now) == Mirrors("issues of acme.atlassian.net", "comments of acme.atlassian.net"));
+	now = then;
+	now.user = "712020:bb";
+	CHECK(Refused(then, now) == Mirrors("issues as user 712020:aa", "as 712020:bb"));
+	now = then;
+	now.query = "project = DEV";
+	CHECK(Refused(then, now) == Mirrors("the query 'project = SUP'", "'project = DEV'"));
+	now.query = "";
+	CHECK(Refused(then, now) == Mirrors("the query 'project = SUP'", "no query"));
+	CHECK(Refused(now, then) == Mirrors("no query", "'project = SUP'"));
+	now = then;
+	now.adf = true;
+	CHECK(Refused(then, now) == Mirrors("rich text as 'text'", "'adf'"));
+	CHECK(Refused(now, then) == Mirrors("rich text as 'adf'", "'text'"));
+}
+
+TEST_CASE("the projects of a mirror are compared by id, in any order", "[sync]") {
+	auto then = Mirror(), now = Mirror();
+	then.project_ids = {"2", "1"};
+	then.project_keys = {"SUP", "DEV"};
+	now.project_ids = {"1", "2", "1"};
+	now.project_keys = {"DEV", "SUP", "DEV"};
+	CHECK(Refused(then, now) == "same");
+	now.project_keys = {"NEW", "SUP", "NEW"}; // a new key
+	CHECK(Refused(then, now) == "same");
+
+	now.project_ids = {"1"};
+	now.project_keys = {"DEV"};
+	CHECK(Refused(then, now) == Mirrors("the projects DEV, SUP", "DEV"));
+	CHECK(Refused(now, then) == Mirrors("the projects DEV", "DEV, SUP"));
+	CHECK(Refused(then, Mirror()) == Mirrors("the projects DEV, SUP", "all"));
+	CHECK(Refused(Mirror(), then) == Mirrors("the projects all", "DEV, SUP"));
+
+	then = now;
+	now.project_ids = {"7"}; // DEV was deleted, and another project has its key
+	CHECK(Refused(then, now) == Mirrors("the projects DEV (1)", "DEV (7)"));
+	now.project_keys = {};
+	CHECK(Refused(then, now) == Mirrors("the projects DEV", "7"));
+}
+
+TEST_CASE("the fields of a mirror are compared by id, in any order", "[sync]") {
+	const auto project = Field("project", "project");
+	auto then = Mirror(), now = Mirror();
+	then.all_fields = now.all_fields = false;
+	then.columns = Issues({project, SUMMARY});
+	now.columns = Issues({SUMMARY, project});
+	CHECK(Refused(then, now) == "same");
+	now.columns[4].name = "projekt";
+	CHECK(Refused(then, now) == "same");
+	now.columns[4].gone = true;
+	CHECK(Refused(then, now) == "same");
+
+	now.columns = Issues({SUMMARY});
+	CHECK(Refused(then, now) == Mirrors("the fields project, summary", "summary"));
+	CHECK(Refused(now, then) == Mirrors("the fields summary", "project, summary"));
+	now.columns = Issues({SUMMARY, project, STATUS});
+	CHECK(Refused(then, now) == Mirrors("the fields project, summary", "summary, project, status"));
+	now.columns = Issues({SUMMARY, STATUS}); // as many
+	CHECK(Refused(then, now) == Mirrors("the fields project, summary", "summary, status"));
+	now.columns = Issues({}); // fields := ['key']
+	CHECK(Refused(then, now) == Mirrors("the fields project, summary", "id, key, updated"));
+
+	// all fields is not the list of those that there are today
+	now = Mirror();
+	now.columns = then.columns;
+	CHECK(Refused(then, now) == Mirrors("the fields project, summary", "all"));
+	CHECK(Refused(now, then) == Mirrors("the fields all", "project, summary"));
+	// a field that is new or gone does not make another mirror of all fields
+	auto later = now;
+	later.columns = Issues({SUMMARY, STATUS});
+	CHECK(Refused(now, later) == "same");
+}
+
+TEST_CASE("the call of the story with fewer fields, and a call with a renamed field", "[sync]") {
+	const auto available = Issues({SUMMARY, STATUS, Field("project", "project"), Field("labels", "labels")});
+	auto then = Mirror(), now = Mirror();
+	then.all_fields = now.all_fields = false;
+	then.columns = Plan({}, available, {"project", "summary", "status", "labels"}).columns;
+	now.columns = Plan(then.columns, available, {"summary"}).columns;
+	CHECK(Refused(then, now) == Mirrors("the fields project, summary, status, labels", "summary"));
+	now.columns = Plan(then.columns, available, {"labels", "status", "summary", "project"}).columns;
+	CHECK(Refused(then, now) == "same");
+
+	then.columns = Issues({POINTS});
+	const auto renamed = Issues({Field("points", "customfield_10099"), Field("effort", "customfield_10016", "DOUBLE")});
+	for (auto name : {"points", "effort"}) {
+		now.columns = Plan(then.columns, renamed, {name}).columns;
+		CHECK(Refused(then, now) == "same");
 	}
 }
