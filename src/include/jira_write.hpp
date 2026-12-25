@@ -38,6 +38,7 @@ public:
 	idx_t statements = 0;
 	idx_t staged_bytes = 0;
 	idx_t deletes = 0; //!< of `staged`
+	idx_t rows = 0;    //!< that became `staged`: an UPDATE of a status can make several changes of one
 };
 
 //! What a statement writes to, as it was when it was planned.
@@ -61,6 +62,12 @@ public:
 	SentField Encode(ClientContext &context, const char *statement, const FieldColumn &column, WrittenValue value);
 	//! Sets neither seq nor statement: Finish does. Throws if the transaction holds too much.
 	void Add(ClientContext &context, StagedChange change);
+	//! At least so many changes come of each row; for the error, as rows beyond the limit are only counted.
+	void SetChangesPerRow(idx_t count) {
+		per_row = count;
+	}
+	//! The issues to which an earlier statement of this transaction gives a status.
+	std::set<string> Moved(ClientContext &context) const;
 	//! What was added, in the order in which it will be sent: for what is only known after the last row.
 	std::vector<StagedChange> &Added() {
 		return changes;
@@ -78,6 +85,8 @@ private:
 	shared_ptr<Site> site;
 	std::vector<StagedChange> changes;
 	UserNames users;
+	idx_t per_row = 1;
+	idx_t rows = 0;    //!< that were added
 	idx_t refused = 0; //!< rows beyond the limit
 	idx_t deletes = 0; //!< also those that were refused
 	idx_t bytes = 0;

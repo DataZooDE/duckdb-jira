@@ -221,11 +221,6 @@ UPDATE jw.issues SET project = {'key': 'SUP'} WHERE key = 'DEV-4';
 ----
 Binder Error: UPDATE issues.project: moving an issue is not supported; move it in Jira
 
-statement error
-UPDATE jw.issues SET status = {'name': 'Done'} WHERE key = 'DEV-4';
-----
-Not implemented Error: UPDATE issues.status: changing the status is not supported yet on an attached Jira site
-
 # --- values that are refused, with nothing staged
 
 statement error

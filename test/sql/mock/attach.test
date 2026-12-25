@@ -351,11 +351,6 @@ INSERT INTO ${catalog}.projects (key) VALUES ('NEW');
 Not implemented Error: INSERT INTO projects is not supported yet on an attached Jira site
 
 statement error
-UPDATE ${catalog}.issues SET status = {'name': 'Done'} WHERE key = 'DEV-1';
-----
-Not implemented Error: UPDATE issues.status: changing the status is not supported yet on an attached Jira site
-
-statement error
 SELECT * FROM jira_request('${catalog}', 'PUT', '/rest/api/3/issue/DEV-1', body := '{"fields": {"summary": "x"}}');
 ----
 Binder Error: jira_request: PUT /rest/api/3/issue/DEV-1 changes something in Jira, which is not supported yet

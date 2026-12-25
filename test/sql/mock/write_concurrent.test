@@ -1,7 +1,6 @@
-# name: test/sql/pending/write_concurrent.test
+# name: test/sql/mock/write_concurrent.test
 # description: two connections write to the same site: each sends its own changes, and a status that the other changed is not overwritten
 # group: [jira]
-# Waits for packages 10 and 14 of docs/design/writes.md, then moves to test/sql/mock.
 
 require jira
 

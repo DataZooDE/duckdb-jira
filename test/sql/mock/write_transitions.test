@@ -1,0 +1,446 @@
+# name: test/sql/mock/write_transitions.test
+# description: SET status: the way to it, what goes with it, what is refused before anything is sent, and several steps in one transaction
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['SUP']);
+
+# what was sent to Jira to change something
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->'body' AS body FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE (path LIKE '%/transitions' AND method = 'POST') OR method IN ('PUT', 'DELETE');
+
+statement ok
+CREATE MACRO asked(p) AS (SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE r->>'method' = 'GET' AND r->>'path' LIKE p);
+
+# in the support project a bug goes step by step, a task goes anywhere
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'SUP'}, {'name': 'Bug'}, 'Dark display'), ({'key': 'SUP'}, {'name': 'Task'}, 'New gasket');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+# --- no way in one step
+
+statement error
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE summary = 'Dark display';
+----
+<REGEX>:Invalid Input Error: SUP-[0-9]+ cannot go from 'To Do' to 'Done' in one step\. Its workflow allows now: 'In Progress'\. Nothing was sent.*
+
+statement error
+UPDATE jw.issues SET status = {'id': '10012'} WHERE summary = 'Dark display';
+----
+<REGEX>:.*SUP-[0-9]+ cannot go from 'To Do' to status 10012 in one step\. Its workflow allows now: 'In Progress'\. Nothing was sent.*
+
+statement error
+UPDATE jw.issues SET status = NULL WHERE summary = 'Dark display';
+----
+Invalid Input Error: UPDATE issues.status: an issue always has a status. Write the one it should get, such as {'name': 'Done'}
+
+statement error
+UPDATE jw.issues SET status = {'name': NULL} WHERE summary = 'Dark display';
+----
+Invalid Input Error: UPDATE issues.status: the struct has neither id nor name (a subquery that finds nothing gives NULL). Check the lookup
+
+statement error
+UPDATE jw.issues SET status = {'id': '10011', 'name': 'Done'} WHERE summary = 'Dark display';
+----
+Invalid Input Error: UPDATE issues.status: the status with the id 10011 is 'In Progress', not 'Done'
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- one way
+
+statement ok
+BEGIN;
+
+query I
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary = 'Dark display';
+----
+1
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+COMMIT;
+
+query IIIII
+SELECT seq, op, status, verification, may_have_mailed FROM jira_last_commit() ORDER BY seq;
+----
+1	transition	applied	matched	true
+
+query II
+SELECT method, body FROM writes();
+----
+POST	{"transition":{"id":"21"}}
+
+# no transition has a screen there, so nobody asked for its fields
+query I
+SELECT asked('%/transitions');
+----
+0
+
+# --- two ways: the user chooses
+
+statement error
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE summary = 'Dark display';
+----
+<REGEX>:Invalid Input Error: 2 transitions lead SUP-[0-9]+ to 'Done': 'Close' \(31\), 'Reject' \(41\)\. Nothing was sent\. Choose one: SET jira_transition = 'Close', then run the UPDATE again.*
+
+statement ok
+SET jira_transition = 'Foo';
+
+statement error
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE summary = 'Dark display';
+----
+<REGEX>:Invalid Input Error: 2 transitions lead SUP-[0-9]+ to 'Done': 'Close' \(31\), 'Reject' \(41\); jira_transition is 'Foo'\. Nothing was sent\. Choose one: SET jira_transition = 'Close', then run the UPDATE again.*
+
+# --- the resolution goes with the transition if that takes one
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET jira_transition = '41';
+
+query I
+UPDATE jw.issues SET status = {'name': 'Done'}, resolution = {'name': 'Duplicate'} WHERE summary = 'Dark display';
+----
+1
+
+query IIIII
+SELECT seq, op, status, verification, may_have_mailed FROM jira_last_commit() ORDER BY seq;
+----
+1	transition	applied	matched	true
+
+query I
+SELECT body FROM writes();
+----
+{"transition":{"id":"41"},"fields":{"resolution":{"name":"Duplicate"}}}
+
+query II
+SELECT status.name, resolution.name FROM jw.issues WHERE summary = 'Dark display';
+----
+Done	Duplicate
+
+# the setting does not lead anybody astray where one way exists
+query I
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE summary = 'Dark display';
+----
+1
+
+query I
+SELECT status.name FROM jw.issues WHERE summary = 'Dark display';
+----
+To Do
+
+statement ok
+RESET jira_transition;
+
+# --- otherwise it follows as an edit, and other columns go first
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+UPDATE jw.issues SET status = {'name': 'Done'}, resolution = {'name': 'Won''t Do'}, due_date = DATE '2027-05-05' WHERE summary = 'New gasket';
+----
+1
+
+query IIIII
+SELECT seq, op, status, verification, may_have_mailed FROM jira_last_commit() ORDER BY seq;
+----
+1	update	applied	matched	false
+2	transition	applied	matched	true
+3	update	applied	matched	false
+
+query III
+SELECT status.name, resolution.name, due_date FROM jw.issues WHERE summary = 'New gasket';
+----
+Done	Won't Do	2027-05-05
+
+# --- in that status already: nothing is sent for it
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE summary = 'New gasket';
+----
+1
+
+query IIIII
+SELECT seq, op, status, verification, may_have_mailed FROM jira_last_commit() ORDER BY seq;
+----
+1	transition	applied	matched	false
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+query I
+UPDATE jw.issues SET status = {'name': 'Done'}, resolution = {'name': 'Duplicate'} WHERE summary = 'New gasket';
+----
+1
+
+query II
+SELECT op, may_have_mailed FROM jira_last_commit() ORDER BY seq;
+----
+transition	false
+update	false
+
+query I
+SELECT resolution.name FROM jw.issues WHERE summary = 'New gasket';
+----
+Duplicate
+
+# --- a field that the way requires
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"required_in_transition": {"21": ["customfield_10037"]}}');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary = 'Dark display';
+----
+<REGEX>:Invalid Input Error: SUP-[0-9]+ cannot go to 'In Progress': 'In Progress' \(21\) needs Root cause, which this UPDATE does not set\. Nothing was sent.*
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+query I
+UPDATE jw.issues SET status = {'name': 'In Progress'}, root_cause = 'Cable', due_date = DATE '2027-06-06' WHERE summary = 'Dark display';
+----
+1
+
+query II
+SELECT op, status || ' ' || verification FROM jira_last_commit() ORDER BY seq;
+----
+update	applied matched
+transition	applied matched
+
+query II
+SELECT list(k ORDER BY k), path LIKE '%/transitions' FROM (SELECT unnest(json_keys(body->'fields')) AS k, path FROM writes()) GROUP BY path ORDER BY 2;
+----
+[duedate]	false
+[customfield_10037]	true
+
+query I
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE summary = 'Dark display';
+----
+1
+
+# the issue has a value for it now, so nothing is missing
+query I
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary = 'Dark display';
+----
+1
+
+query I
+SELECT status FROM jira_last_commit();
+----
+applied
+
+query I
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE summary = 'Dark display';
+----
+1
+
+statement error
+UPDATE jw.issues SET status = {'name': 'In Progress'}, root_cause = NULL WHERE summary = 'Dark display';
+----
+<REGEX>:.*needs Root cause, which this UPDATE does not set\. Nothing was sent.*
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"required_in_transition": {}}');
+
+# --- two steps in one transaction: the second is found at COMMIT
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary = 'Dark display';
+
+statement ok
+SET jira_transition = 'Close';
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'Done'}, resolution = {'name': 'Cannot Reproduce'} WHERE summary = 'Dark display';
+
+statement ok
+RESET jira_transition;
+
+statement ok
+COMMIT;
+
+query II
+SELECT op, status || ' ' || verification FROM jira_last_commit() ORDER BY seq;
+----
+transition	applied matched
+transition	applied matched
+update	applied matched
+
+query II
+SELECT status.name, resolution.name FROM jw.issues WHERE summary = 'Dark display';
+----
+Done	Cannot Reproduce
+
+# there may be none: then it is the row that fails
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE summary = 'Dark display';
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE summary = 'Dark display';
+
+statement error
+COMMIT;
+----
+<REGEX>:.*1 of 2 changes was not sent; 1 was applied and stays applied \(Jira has no rollback\)\. First: transition of SUP-[0-9]+: SUP-[0-9]+ cannot go from 'To Do' to 'Done' in one step\. Its workflow allows now: 'In Progress'\. See jira_last_commit\(\).*
+
+query I
+SELECT status.name FROM jw.issues WHERE summary = 'Dark display';
+----
+To Do
+
+# --- somebody else moves it: before COMMIT, and while the statement runs
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary = 'New gasket';
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE summary = 'New gasket';
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT status.name FROM jw.issues WHERE summary = 'New gasket';
+----
+Done
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'SUP'}, {'name': 'Task'}, 'Raced');
+
+statement ok
+SET VARIABLE raced = (SELECT id FROM jira_last_commit());
+
+statement ok
+SET VARIABLE step = (SELECT '[{"path": "/rest/api/3/issue/bulkfetch", "method": "POST", "skip": 1, "do": {"add_status": "Parked", "issues": ["' || key || '"]}}]' FROM jira_last_commit());
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', getvariable('step'));
+
+statement error
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE id = getvariable('raced') AND status.name = 'To Do';
+----
+<REGEX>:Invalid Input Error: UPDATE issues\.status: the status of SUP-[0-9]+ was changed while this statement ran\. Nothing was staged: run the statement again.*
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE id = getvariable('raced');
+
+statement ok
+SET VARIABLE back = (SELECT '{"add_status": "Lost", "issues": ["' || key || '"]}' FROM jw.issues WHERE id = getvariable('raced'));
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', getvariable('back'));
+
+statement error
+COMMIT;
+----
+<REGEX>:.*1 of 1 changes was not sent; none was applied\. First: transition of SUP-[0-9]+: since this statement read SUP-[0-9]+, its status changed from 'Parked' to 'Lost'\. See jira_last_commit\(\).*
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- many: 100 issues for each request, and one look at the screen of a way
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'SUP'}, {'name': 'Bug'}, 'Many ' || i FROM range(110) r(i);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"required_in_transition": {"21": ["summary"]}}');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+query I
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary LIKE 'Many %';
+----
+110
+
+query I
+SELECT asked('%/transitions');
+----
+1
+
+statement ok
+ROLLBACK;
+
+statement ok
+SET jira_max_write_rows = 200;
+
+statement error
+UPDATE jw.issues SET status = {'name': 'In Progress'}, due_date = DATE '2027-01-01' WHERE summary LIKE 'Many %';
+----
+Invalid Input Error: This transaction would send 220 changes to Jira (110 rows; a new status is a change of its own); jira_max_write_rows allows 200. Narrow the statement, or SET jira_max_write_rows = 220
+
+statement ok
+SET jira_max_write_rows = 100;
+
+statement error
+UPDATE jw.issues SET status = {'name': 'In Progress'}, due_date = DATE '2027-01-01' WHERE summary LIKE 'Many %';
+----
+Invalid Input Error: This transaction would send 220 changes to Jira (110 rows; a new status is a change of its own); jira_max_write_rows allows 100. Narrow the statement, or SET jira_max_write_rows = 220
+
+query I
+SELECT count(*) FROM writes();
+----
+0
