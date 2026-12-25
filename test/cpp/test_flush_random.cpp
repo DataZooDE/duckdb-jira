@@ -4,6 +4,7 @@
 #include "jira_flush.hpp"
 #include "random_input.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -32,6 +33,12 @@ struct Issue {
 	size_t row = 0; //!< of the marker
 	std::vector<std::pair<int, size_t>> children;
 	bool deleted = false;
+};
+
+//! `from` blocks `to`.
+struct IssueLink {
+	int id;
+	std::string from, to;
 };
 
 SentField Field(const std::string &id, FieldKind kind, const std::string &json) {
@@ -70,8 +77,11 @@ public:
 			c.statement = statement += static_cast<size_t>(rng.Int(0, 3) == 0);
 			c.op = rng.Pick<ChangeOp>({ChangeOp::INSERT, ChangeOp::INSERT, ChangeOp::UPDATE, ChangeOp::UPDATE,
 			                           ChangeOp::TRANSITION, ChangeOp::TRANSITION, ChangeOp::DELETE, ChangeOp::COMMENT,
-			                           ChangeOp::WORKLOG});
-			c.table = c.op == ChangeOp::COMMENT ? "comments" : c.op == ChangeOp::WORKLOG ? "worklogs" : "issues";
+			                           ChangeOp::WORKLOG, ChangeOp::LINK});
+			c.table = c.op == ChangeOp::COMMENT   ? "comments"
+			          : c.op == ChangeOp::WORKLOG ? "worklogs"
+			          : c.op == ChangeOp::LINK    ? "links"
+			                                      : "issues";
 			c.seen.project_id = "10000";
 			const auto value = "v" + std::to_string(rng.Int(1, 3));
 			if (c.op == ChangeOp::INSERT) {
@@ -103,6 +113,11 @@ public:
 				c.fields = {Field("body", FieldKind::RICH_TEXT, Doc(value))};
 			} else if (c.op == ChangeOp::WORKLOG) {
 				c.fields = {Field("timeSpentSeconds", FieldKind::NUMBER, "60")};
+			} else if (c.op == ChangeOp::LINK) {
+				c.linked_id = std::to_string(100 + (std::stoi(c.issue_id) - 100 + rng.Int(1, 3)) % 4);
+				c.linked_key = "SUP-" + c.linked_id;
+				c.link_type = "Blocks";
+				c.link_outward = rng.Int(0, 1) == 0;
 			}
 			changes.push_back(c);
 		}
@@ -157,6 +172,12 @@ public:
 		if (c.op == ChangeOp::DELETE) {
 			return issue.deleted;
 		}
+		if (c.op == ChangeOp::LINK) {
+			const auto from = c.link_outward ? c.issue_id : c.linked_id, to = c.link_outward ? c.linked_id : c.issue_id;
+			return !issue.deleted && std::any_of(links.begin(), links.end(), [&](const IssueLink &link) {
+				return link.from == from && link.to == to;
+			});
+		}
 		if (c.op == ChangeOp::TRANSITION) {
 			return !issue.deleted && issue.status == c.to_status_id;
 		}
@@ -164,7 +185,19 @@ public:
 		       c.fields[0].json == (c.fields[0].id == "summary" ? Quoted(issue.summary) : Doc(issue.text));
 	}
 
+	//! By this COMMIT, after the change.
+	bool DeletesAnEnd(const std::vector<StagedChange> &changes, size_t link) const {
+		for (size_t i = link + 1; i < changes.size(); i++) {
+			if (changes[i].op == ChangeOp::DELETE && made[i] &&
+			    (changes[i].issue_id == changes[link].issue_id || changes[i].issue_id == changes[link].linked_id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	std::map<std::string, Issue> issues;
+	std::vector<IssueLink> links;
 	std::map<std::string, std::pair<std::string, std::string>> entitled; //!< the status and text that may be replaced
 	std::vector<bool> made, mailed, silent, held, unclear, ignored;
 	std::vector<bool> refused_nobody; //!< the token was dead: that says nothing about the row
@@ -184,9 +217,16 @@ private:
 		disturbed = true;
 		auto &issue = issues[std::to_string(100 + rng.Int(0, 3))];
 		issue.updated++;
-		switch (rng.Int(0, 5)) {
+		switch (rng.Int(0, 6)) {
 		case 0:
-			issue.deleted = true;
+			Delete(issue);
+			break;
+		case 6:
+			if (!links.empty() && rng.Int(0, 1)) {
+				links.erase(links.begin() + rng.Int(0, static_cast<int>(links.size()) - 1));
+			} else {
+				links.push_back({next_id++, "100", "101"});
+			}
 			break;
 		case 1:
 			issue.project = "10002";
@@ -201,6 +241,15 @@ private:
 			issue.status = rng.Pick<std::string>({"1", "3", "5"});
 			break;
 		}
+	}
+
+	//! With its links, which their other ends show no more.
+	void Delete(Issue &issue) {
+		issue.deleted = true;
+		links.erase(
+		    std::remove_if(links.begin(), links.end(),
+			               [&](const IssueLink &link) { return issues[link.from].deleted || issues[link.to].deleted; }),
+		    links.end());
 	}
 
 	//! Before the next try of a change that did not run.
@@ -258,7 +307,19 @@ private:
 		}
 		std::string answer = "{}";
 		if (c.op == ChangeOp::DELETE) {
-			issue.deleted = true;
+			Delete(issue);
+		} else if (c.op == ChangeOp::LINK) {
+			auto &other = issues[c.linked_id];
+			if (other.deleted) {
+				return "";
+			}
+			if (Holds(c)) { // the same again makes no second one, and touches neither end (measured)
+				Mark(i, false);
+				return "{}";
+			}
+			links.push_back(
+			    {next_id++, c.link_outward ? c.issue_id : c.linked_id, c.link_outward ? c.linked_id : c.issue_id});
+			other.updated++;
 		} else if (c.op == ChangeOp::TRANSITION) {
 			if (c.transition_id.substr(0, 1) != issue.status) {
 				return "";
@@ -373,8 +434,15 @@ private:
 				return Answer(rng.Pick<int>({200, 201, 401, 404, 429, 302}), "<html>Sign in, " + EMAIL);
 			case 9:
 				return Answer(rng.Pick<int>({408, 499, 405, 425}), Refusal("Slow"));
-			case 10:
-				return Answer(rng.Pick<int>({200, 201, 202}), rng.Int(0, 1) ? "{}" : R"({"issues":[{"id")");
+			case 10: {
+				const auto reply =
+				    Answer(rng.Pick<int>({200, 201, 202}), rng.Int(0, 1) ? "{}" : R"({"issues":[{"id")");
+				if (c.op == ChangeOp::LINK && reply.http_status == 201 && reply.json) {
+					ignored[step.changes[0]] = true; // 201 is all that Jira says about a link: it goes on
+					stopped = false;
+				}
+				return reply;
+			}
 			case 11:
 				return Answer(rng.Pick<int>({400, 404, 409}), rng.Int(0, 1) ? "{}" : "");
 			default:
@@ -400,12 +468,13 @@ private:
 		}
 		const auto answer = Make(step.changes[0], changes, step.silent, now);
 		if (answer.empty()) {
-			return issues[c.issue_id].deleted ? Answer(404, Refusal("Not found")) : Answer(400, Refusal("No such way"));
+			return issues[c.issue_id].deleted || c.op == ChangeOp::LINK ? Answer(404, Refusal("Not found"))
+			                                                            : Answer(400, Refusal("No such way"));
 		}
 		if (c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION) {
 			return Answer(204);
 		}
-		return Answer(c.op == ChangeOp::UPDATE ? 200 : 201, answer);
+		return Answer(c.op == ChangeOp::UPDATE ? 200 : 201, c.op == ChangeOp::LINK ? "" : answer);
 	}
 
 	static std::string AllBad(size_t rows) {
@@ -481,18 +550,23 @@ private:
 			std::string errors;
 			std::set<std::string> asked;
 			for (auto i : step.changes) {
-				const auto &id = changes[i].issue_id;
-				REQUIRE(asked.insert(id).second);
-				if (!token || issues[id].deleted) {
-					continue;
+				std::vector<std::string> ids = {changes[i].issue_id};
+				if (step.kind == Kind::READ && changes[i].op == ChangeOp::LINK) {
+					ids.push_back(changes[i].linked_id);
 				}
-				if (Chance(faults / 4)) {
-					disturbed = true;
-					errors += (errors.empty() ? "" : ",") + std::string(R"({"id":")") + id +
-					          R"(","errorMessage":"Oops )" + TOKEN + "\"}";
-					continue;
+				for (auto &id : ids) {
+					REQUIRE(asked.insert(id).second);
+					if (!token || issues[id].deleted) {
+						continue;
+					}
+					if (Chance(faults / 4)) {
+						disturbed = true;
+						errors += (errors.empty() ? "" : ",") + std::string(R"({"id":")") + id +
+						          R"(","errorMessage":"Oops )" + TOKEN + "\"}";
+						continue;
+					}
+					add(Shown(id));
 				}
-				add(Shown(id));
 			}
 			REQUIRE(!asked.empty());
 			REQUIRE(asked.size() <= 100);
@@ -536,10 +610,20 @@ private:
 
 	std::string Shown(const std::string &id) {
 		const auto &issue = issues[id];
-		return R"({"id":")" + id + R"(","key":"SUP-)" + id + R"(","fields":{"project":{"id":")" + issue.project +
-		       R"(","key":"P)" + issue.project + R"("},"updated":"u)" + std::to_string(issue.updated) +
-		       R"(","status":{"id":")" + issue.status + R"(","name":"S)" + issue.status + R"("},"summary":")" +
-		       issue.summary + R"(","description":)" + Doc(issue.text) + "}" +
+		std::string linked;
+		for (auto &link : links) {
+			if (link.from == id || link.to == id) {
+				const auto &other = link.from == id ? link.to : link.from;
+				linked += (linked.empty() ? "" : ",") + std::string(R"({"id":")") + std::to_string(link.id) +
+				          R"(","type":{"name":"Blocks","inward":"is blocked by","outward":"blocks"},")" +
+				          (link.from == id ? "outwardIssue" : "inwardIssue") + R"(":{"id":")" + other +
+				          R"(","key":"SUP-)" + other + "\"}}";
+			}
+		}
+		return R"({"id":")" + id + R"(","key":"SUP-)" + id + R"(","fields":{"issuelinks":[)" + linked +
+		       R"(],"project":{"id":")" + issue.project + R"(","key":"P)" + issue.project + R"("},"updated":"u)" +
+		       std::to_string(issue.updated) + R"(","status":{"id":")" + issue.status + R"(","name":"S)" +
+		       issue.status + R"("},"summary":")" + issue.summary + R"(","description":)" + Doc(issue.text) + "}" +
 		       (issue.row ? R"(,"properties":{"duckdb-jira":{"commit":")" + COMMIT + R"(","row":)" +
 		                        std::to_string(issue.row) + "}}"
 		                  : "") +
@@ -683,11 +767,16 @@ void PlayOne(Rng &rng) {
 				}
 				const auto &issue = world.issues[c.issue_id];
 				const bool text = c.op == ChangeOp::UPDATE && c.fields[0].id == "description";
-				const bool looks = c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION || c.op == ChangeOp::COMMENT ||
-				                   text;
+				const bool looks = c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION ||
+				                   c.op == ChangeOp::COMMENT || c.op == ChangeOp::LINK || text;
 				REQUIRE(step.look_again == looks);
 				if (looks) {
 					REQUIRE((options.projects.ids.empty() || issue.project == "10000"));
+				}
+				if (c.op == ChangeOp::LINK) {
+					const auto &other = world.issues[c.linked_id];
+					REQUIRE_FALSE(other.deleted);
+					REQUIRE((options.projects.ids.empty() || other.project == "10000"));
 				}
 				if (c.op == ChangeOp::TRANSITION) {
 					REQUIRE(issue.status == world.entitled[c.issue_id].first);
@@ -743,7 +832,8 @@ void PlayOne(Rng &rng) {
 			const bool already = c.op == ChangeOp::TRANSITION && c.mailed == Mailed::NO && c.http_status == 0 &&
 			                     status_read[c.issue_id] == c.to_status_id;
 			// Jira said yes and did nothing: that is seen by `updated`, unless a colleague moved it or nobody answers
-			const bool ignored = world.ignored[i] && c.verification == Verification::DIFFERENT;
+			const bool ignored = world.ignored[i] && (c.verification == Verification::DIFFERENT ||
+			                                          (c.op == ChangeOp::LINK && !c.error_message.empty()));
 			REQUIRE((world.made[i] || world.held[i] || already || ignored));
 			if (c.op == ChangeOp::INSERT && !c.issue_id.empty() && c.verification != Verification::UNVERIFIABLE) {
 				REQUIRE(world.issues[c.issue_id].row == c.seq);
@@ -766,7 +856,9 @@ void PlayOne(Rng &rng) {
 			REQUIRE((c.status != Status::REJECTED || c.held_back));
 			REQUIRE(c.error_message.find("since ") == std::string::npos); // nobody else was there
 			REQUIRE((c.status != Status::APPLIED || c.verification != Verification::DIFFERENT));
-			REQUIRE((c.status != Status::APPLIED || c.verification != Verification::UNVERIFIABLE));
+			// but the links of an issue that is gone: nobody can read them back
+			const bool gone = c.op == ChangeOp::LINK && world.DeletesAnEnd(changes, i);
+			REQUIRE((c.status != Status::APPLIED || c.verification != Verification::UNVERIFIABLE || gone));
 		}
 	}
 	INFO(all);

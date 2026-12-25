@@ -324,7 +324,7 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 | 11 | INSERT into `comments` and `worklogs`, service desk (P-22) | `jira_child_write.cpp` (new), `jira_commit`, `jira_catalog` | `write_children.test`: a lost comment is found by its marker | 10 | defined |
 | 12 | INSERT into `links` | `jira_link_write.cpp` (new), `jira_flush`, `jira_write_api`, `jira_commit`, `jira_catalog` | `write_links.test`: `DEV-4 blocks DEV-6` reads back from both ends | 11 | defined |
 | 13 | Writing `jira_request`. **Done** on 2.0.1, mock-verified | `jira_request`, `jira_request_rules`, `request_write.test` | the pending tests, moved | 5, 8 | done |
-| 14 | Faults, cancel, two transactions, external access; stories with `index_lag`; sanitizers; both lines | tests, fixes | `write_outcomes.test`: each row of P-8 | 6, 12, 13 | **delicate** |
+| 14 | Faults, cancel, two transactions, own writes with a slow search, writes with `jira_sync`, documentation. **Done** on 2.0.1, mock-verified; sanitizers, mutants and 1.5.6 follow with all packages | `jira_flush`, `jira_write_children`, `test_commit_faults.cpp` (new) | `test_commit_faults`: each fault at each request of a COMMIT | 6, 12, 13 | done |
 | 15 | Live: contract tests, stories on the site, README; then a writable ATTACH for real sites | `mock/contract`, README, `attach.test` | `team_writes` on the site | 14, §6 | defined |
 
 **At the same time:** 2, 4, 5 (and 1). Then 3 and 7. Then 6 and 8. Then 9 → 10 → 11 → 12 one after the other, as they share `jira_commit`; 13 beside any of them. Then 14, then 15.
@@ -358,21 +358,22 @@ Everything whose failure would lose, double or misreport data, or write where it
 
 | Behaviour | Test | Package |
 |---|---|---|
-| a lost create is never sent again | unit `test_flush`; mock `write_outcomes`, by the mock's log | 3, 14 |
+| a lost create is never sent again | unit `test_flush`; `test_commit_faults.cpp`, by what arrived at the mock | 3, 14 |
+| each of 13 faults at each request of a COMMIT with every kind of change: nothing twice, and `jira_last_commit()` agrees with Jira | `test_commit_faults.cpp`; without DuckDB, at random: `test_flush_random` | 14 |
 | not found after a lost create stays `unknown`; the README query finds it later | unit `test_flush`; `write_lost_create` | 3, 8 |
 | two INSERTs in one COMMIT, the second lost: settled with its own rows | unit `test_flush` | 3 |
 | two issues with one marker: `unknown` | unit `test_flush` | 3 |
-| keys belong to their rows if Jira answers in another order | unit `test_flush`; mock `write_outcomes` | 3, 14 |
+| keys belong to their rows if Jira answers in another order | unit `test_flush`, `test_flush_random` | 3 |
 | 408 or HTML with 200 after 50 creates: `unknown`, not `rejected` or `applied` | unit `test_bulk_create`, `test_flush` | 3 |
 | each row of P-8 and P-3 | unit `test_flush`, one table | 3 |
-| a lost delete with a revoked token, or a project that vanished: `unknown` | unit `test_flush`; mock `write_outcomes` | 3, 14 |
+| a lost delete with a revoked token, or a project that vanished: `unknown` | unit `test_flush` | 3 |
 | a write accepted from nobody stops the flush | unit `test_flush` | 3 |
 | two changes of one issue in one COMMIT (P-19, three cases) | unit `test_flush`; story `workflow_rules` | 3, 10 |
 | a colleague's change of status or rich text is not overwritten | unit `test_flush`; mock `write_concurrent`; story `workflow_rules` | 3, 10 |
-| an issue that left `PROJECTS` is not changed, also after a 429 before its DELETE | unit `test_flush`; mock `write_outcomes` | 3, 14 |
+| an issue that left `PROJECTS` is not changed, also after a 429 before its DELETE | unit `test_flush`; `test_commit.cpp` | 3, 8 |
 | a READ that fails sends nothing | unit `test_flush` | 3 |
 | later changes of a failed issue are skipped, other issues and creates are not | unit `test_flush` | 3 |
-| an edit that changed nothing is not `applied` | unit `test_flush`; mock `write_outcomes` | 3, 14 |
+| an edit that changed nothing is not `applied` | unit `test_flush` | 3 |
 | silent only with the right; `may_have_mailed` against `/__mock/mails`; `jira_notify_users = true` | mock `write_mails` | 9 |
 | `resolution` is never dropped: on the screen, off it, already in the status | unit `test_transitions`; story `workflow_rules` | 4, 10 |
 | several ways are not guessed; a required field without a value | unit `test_transitions`; story `workflow_rules` | 4, 10 |
@@ -381,23 +382,24 @@ Everything whose failure would lose, double or misreport data, or write where it
 | values of every kind, NULL, `RICH_TEXT 'adf'` in an INSERT | unit `test_encode`; stories `quality_engineer`, `team_writes`; mock `write_values` | 2, 9 |
 | formatting is not flattened; `jira_overwrite_formatting` | unit `test_adf`; story `team_writes`; mock `write_guards` | 2, 9 |
 | ROLLBACK, a failed statement and a closed connection send nothing | mock `write_basic`; `test/duckdb/test_commit.cpp` | 8 |
-| no login, no external access, CA file gone: nothing sent, log written | `test_commit.cpp`; mock `write_outcomes` | 8, 14 |
+| no login, no external access, CA file gone: nothing sent, log written | `test_commit.cpp`, `test_site_write.cpp` | 7, 8 |
 | DELETE needs `ALLOW_DELETE` and `WHERE`, also with `USING`, prepared, without the optimizer | mock `write_guards` | 9 |
 | both caps, over several statements; 256 MB | mock `write_guards`; story `bulk_update`; 256 MB in `test_commit.cpp` | 8 (rows, MB), 9 |
 | a row twice: UPDATE refused, DELETE once | mock `write_guards`; story `bulk_update` | 9 |
 | an issue with sub-tasks elsewhere is not deleted; own sub-tasks go first | mock `write_guards` | 9 |
 | `RETURNING`, `MERGE`, `ON CONFLICT`, `DEFAULT VALUES`, missing columns | mock `write_guards` | 8, 9 |
 | `jira_strict_writes` | unit `test_flush`; `test_commit.cpp`; mock `write_outcomes` | 3, 8, 14 |
-| Ctrl-C: between requests, in a pause, while settling | unit `test_flush`; `test_commit.cpp` | 3, 8 |
+| Ctrl-C: between requests, in a pause, while settling; while a statement reads: nothing is sent | unit `test_flush`; `test_commit.cpp`; `test_commit_faults.cpp` | 3, 8, 14 |
 | looking for a lost change ends after 30 s, also if Jira hangs | unit `test_flush`; `test_commit.cpp` | 8 |
 | a project that is unknown or not among `PROJECTS`: refused before COMMIT | mock `write_guards` | 8 |
-| two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp`, `test_commit.cpp` | 7, 8, 14 |
+| two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp`, `test_commit.cpp`, `test_commit_faults.cpp` | 7, 8, 14 |
 | `jira_request` cannot delete through a body, also with a key twice | unit `test_request_rules`; mock `request_write` | 5, 13 |
 | `jira_request` after a lost answer; its issue is seen at once | unit `test_request_rules`; mock `request_write` | 13 |
 | a plan never sends a `jira_request` twice: `EXPLAIN`, `PREPARE`, restarted and copied scans | mock `request_write` | 13 |
-| own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_recent_scan.cpp`; stories with `index_lag` 60 | 6, 14 |
+| own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_recent_scan.cpp`; mock `write_own_seen`; stories with `INDEX_LAG=60` | 6, 14 |
+| the mirror gets what a session wrote, and loses what it deleted only by the two proofs of `jira_sync` | mock `write_sync` | 14 |
 | no comment to a customer | mock `write_children` | 11 |
-| no token or e-mail address in the log and in texts | unit `test_flush`; mock `write_outcomes` | 3, 14 |
+| no token or e-mail address in the log and in texts | unit `test_flush`, `test_flush_random`; `test_site_write.cpp` | 3, 7 |
 | a writable ATTACH to a real site is refused until package 15 | mock `attach` | 8 |
 
 ## 8. Decisions

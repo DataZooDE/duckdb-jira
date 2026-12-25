@@ -79,3 +79,90 @@ query I
 SELECT priority.name FROM jw.issues WHERE key = getvariable('task');
 ----
 Low
+
+# --- one deletes what the other changes, comments on and links
+
+statement ok
+ATTACH '' AS jx (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'SUP'}, {'name': 'Task'}, 'Deleted meanwhile'), ({'key': 'SUP'}, {'name': 'Task'}, 'Stays');
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE jw.issues SET due_date = DATE '2027-01-01' WHERE summary = 'Stays';
+
+statement ok con1
+INSERT INTO jw.comments (issue_id, body) SELECT id, 'Too late' FROM jw.issues WHERE summary = 'Deleted meanwhile';
+
+statement ok con1
+INSERT INTO jw.links (issue_id, relation, linked_issue_id) SELECT a.id, 'blocks', b.id FROM jw.issues a, jw.issues b WHERE a.summary = 'Stays' AND b.summary = 'Deleted meanwhile';
+
+statement ok con2
+DELETE FROM jx.issues WHERE summary = 'Deleted meanwhile';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*2 of 3 changes were not sent; 1 was applied and stays applied \(Jira has no rollback\)\. First: comment on SUP-[0-9]+: SUP-[0-9]+ is gone, or this login may no longer see it\. See jira_last_commit\(\).*
+
+query II con1
+SELECT table_name, status FROM jira_last_commit() ORDER BY seq;
+----
+issues	applied
+comments	rejected
+links	rejected
+
+# and the other way round: an issue that was changed since the DELETE read it stays
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM jx.issues WHERE summary = 'Stays';
+
+statement ok con2
+INSERT INTO jw.comments (issue_id, body) SELECT id, 'Keep it' FROM jw.issues WHERE summary = 'Stays';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*1 of 1 changes was not sent; none was applied\. First: delete of SUP-[0-9]+: since this statement read SUP-[0-9]+, it was changed\. See jira_last_commit\(\).*
+
+# --- different issues do not meet
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE jw.issues SET summary = 'From one' WHERE key = 'SUP-1';
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+UPDATE jw.issues SET summary = 'From two' WHERE key = 'SUP-2';
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+query II con1
+SELECT key, status FROM jira_last_commit();
+----
+SUP-1	applied
+
+query II con2
+SELECT key, status FROM jira_last_commit();
+----
+SUP-2	applied
+
+query II
+SELECT key, summary FROM jw.issues WHERE key IN ('SUP-1', 'SUP-2') ORDER BY key;
+----
+SUP-1	From one
+SUP-2	From two

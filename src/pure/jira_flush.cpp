@@ -1134,6 +1134,12 @@ struct Flush::State {
 		}
 		if (other != brought.end()) {
 			Remember(other->second, issues[c.linked_id]);
+			if (issues[c.linked_id].present.project_id.empty()) {
+				issues[c.linked_id].here = false;
+				fail("the answer does not say in which project " +
+				     (c.linked_key.empty() ? "issue " + c.linked_id : c.linked_key) + " is");
+				return false;
+			}
 		} else if (std::find(page.again.begin(), page.again.end(), c.linked_id) == page.again.end()) {
 			issues[c.linked_id].gone = true;
 		} else {
@@ -1295,7 +1301,11 @@ struct Flush::State {
 			return;
 		}
 		const bool dead = login == LoginVerdict::DEAD;
-		if (changes[first].op == ChangeOp::INSERT) { // each row has its own answer, also in a 400
+		if (status == 401 && changes[first].op == ChangeOp::INSERT) { // the login, not the rows
+			for (auto i : step.changes) {
+				Skip(i, "Jira no longer accepts " + Login(), status);
+			}
+		} else if (changes[first].op == ChangeOp::INSERT) { // each row has its own answer, also in a 400
 			CreatedRows(step, reply, dead);
 		} else if (dead && meaning == Meaning::REFUSED) { // the login, not the row
 			Skip(first, "Jira no longer accepts " + Login(), status);
@@ -1501,6 +1511,24 @@ struct Flush::State {
 		return positions;
 	}
 
+	//! A link goes with the issue at either end. If this COMMIT deleted one later, its absence says nothing.
+	void SkipLinksOfDeleted() {
+		for (size_t i = 0; i < changes.size(); i++) {
+			for (size_t j = i + 1; j < changes.size() && IsUnchecked(changes[i], ChangeOp::LINK); j++) {
+				auto &later = changes[j];
+				if (later.op != ChangeOp::DELETE ||
+				    (later.issue_id != changes[i].issue_id && later.issue_id != changes[i].linked_id)) {
+					continue;
+				}
+				if (later.status == ChangeStatus::APPLIED) {
+					NotReadBack(i, "this COMMIT has deleted " + KeyOf(later));
+				} else if (later.status == ChangeStatus::UNKNOWN) {
+					NotReadBack(i, "it is not known whether this COMMIT has deleted " + KeyOf(later));
+				}
+			}
+		}
+	}
+
 	void CheckLinks(const Step &step, const Reply &reply) {
 		FetchedPage page;
 		std::string error;
@@ -1540,6 +1568,7 @@ struct Flush::State {
 		auto step = Ask(Step::Kind::READ_BACK, Unchecked(ChangeOp::TRANSITION));
 		auto purpose = Purpose::CHECK_MOVED;
 		if (step.changes.empty()) {
+			SkipLinksOfDeleted();
 			step = Ask(Step::Kind::READ_BACK, UncheckedLinks());
 			step.fields = {"issuelinks"};
 			purpose = Purpose::CHECK_LINKS;

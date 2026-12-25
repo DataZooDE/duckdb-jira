@@ -209,7 +209,8 @@ private:
 		}
 		if (!page.again.empty()) {
 			throw IOException("Jira could not deliver issue " + page.again[0] + ": " + page.why +
-			                  ". Nothing was staged; run the statement again");
+			                  (page.why.empty() || page.why.back() == '.' ? "" : ".") +
+			                  " Nothing was staged; run the statement again");
 		}
 		for (auto issue : page.issues) {
 			const auto project = JsonMember(JsonMember(issue, "fields"), "project");

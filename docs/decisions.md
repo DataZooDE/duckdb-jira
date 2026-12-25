@@ -384,6 +384,10 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **A link is looked up right before and read back after it.** `POST /issueLink` answers 201 without a body (from
   Atlassian's API document, **not checked**). A lost one is `applied` only if it is there now and was not before; otherwise
   `unknown`.
+- **A link whose issue the same COMMIT deletes afterwards is not read back**: `applied`, `unverifiable`, with the reason. The link went with
+  the issue, so its absence is no difference, and a strict COMMIT must not fail for it.
+- **A 401 (JSON) to a bulk create skips its rows** ("no longer accepts the login"), as for every other change. They were `unknown`, though a 401
+  creates nothing.
 - **A column that cannot be written is refused**, such as the `visibility` of a comment: dropped silently, the comment would
   be open to more readers than the statement said.
 - **UPDATE and DELETE of the three tables** reach the catalog because their scans name their table entry (`FixedTableBind`);
