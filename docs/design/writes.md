@@ -219,6 +219,19 @@ tells them apart, `id` is that of the new comment or worklog, and `key` that of 
 
 A row to send again is one `WHERE status IN ('rejected', 'skipped')`. `may_have_mailed` is NULL where nobody can know: the outcome is unknown.
 
+### What package 3 added to these rules
+
+- **Whoever stages** gives a new issue the id of its project in `seen.project_id`: without it a lost create is not looked for, and stays `unknown`. Its `transition_id` stays empty where the ways could not be known; the flush
+  then takes along what the screen requires from the other fields of the same UPDATE.
+- **The status after our own transition is the one it leads to** (P-19 says "the stored value"). If the issue is somewhere else afterwards, the transition is `different` and a later one of that issue is held back: a rule of the
+  workflow and a colleague look the same, and a colleague is not overwritten.
+- **An answer that is not clear is `unknown` before the login is looked at**: a 408 that names nobody can have come after the change, also if the token is dead a second later. HTML with a 429 or 401 is not clear either (P-8, from the top).
+- **Every lost change is looked for until the 30 s are over**, not only creates: an edit that is not to be seen yet may still be running.
+- **Order at the end:** first what was lost is settled, then transitions and new issues are read back. After a cancel or with a dead login nothing is read back: `applied`, `unverifiable`.
+- COMMIT succeeds if everything was `applied`, also if it was cancelled or the login died after the last change.
+- *Known limits:* an edit that Jira accepted and ignored is `applied`, `different` if somebody else changed the issue in the same second, as `updated` moved. A lost delete is `applied` if somebody moved the issue at
+  that moment to where this login cannot see it.
+
 ## 3. Modules
 
 The headers are there, with stubs that throw (package 0); **they are the interface, and this section does not repeat them**. Pure code is tested with Catch2 and has no DuckDB header. `CMakeLists.txt` collects files by pattern.
