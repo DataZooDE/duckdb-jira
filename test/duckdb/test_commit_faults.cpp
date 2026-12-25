@@ -256,7 +256,9 @@ TEST_CASE("a fault at each request of a COMMIT with every kind of change", "[com
 		}
 	}
 	db.Prepare(cases);
-	PlayAll(db, cases, 24);
+	// more at a time, and the mock needs so long for each search that the 30 s for a lost change are over before the
+	// first
+	PlayAll(db, cases, 6);
 	const auto made = Truth(db);
 
 	for (auto &one : cases) {

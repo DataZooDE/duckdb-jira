@@ -28,7 +28,7 @@ ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
 statement ok
 CREATE MACRO sent(m, p) AS TABLE
 SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
-WHERE r->>'method' = m AND r->>'path' = p;
+WHERE (r->>'method') = m AND (r->>'path') = p;
 
 # --- what a catalog does not send, with the ATTACH to copy
 

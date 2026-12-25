@@ -39,7 +39,8 @@ const int STORE_ATTEMPTS = 6;                                 //!< once, and 5 t
 	throw InvalidInputException("%s", "jira_sync: " + text);
 }
 
-//! Another transaction got in the way of ours: a DuckDB file says so at the statement, a DuckLake at the COMMIT.
+//! Another transaction got in the way of ours: a DuckDB file says so at the statement, a DuckLake at the COMMIT, and
+//! one whose catalog is a SQLite file also when another process writes to that file.
 bool IsConflict(const std::exception &error) {
 	const ErrorData data(error);
 	const auto text = StringUtil::Lower(data.RawMessage());
@@ -48,7 +49,7 @@ bool IsConflict(const std::exception &error) {
 		return false; // a name in it may contain the word
 	}
 	return text.find("conflict") != string::npos || text.find("duplicate key") != string::npos ||
-	       text.find("has been altered") != string::npos;
+	       text.find("has been altered") != string::npos || text.find("database is locked") != string::npos;
 }
 
 //! Longer from time to time, and not the same for all who wait.
@@ -419,7 +420,8 @@ void SyncStore::State::ReadState() {
 	binding.query = TextOf(row[3]);
 	binding.all_fields = BooleanValue::Get(row[4]);
 	binding.adf = TextOf(row[6]) == "adf";
-	bool readable = ReadTable(TextOf(row[2]), binding.table) && ReadColumns(sql.Context(), TextOf(row[7]), binding.columns);
+	bool readable =
+	    ReadTable(TextOf(row[2]), binding.table) && ReadColumns(sql.Context(), TextOf(row[7]), binding.columns);
 	readable = readable && (row[5].IsNull() || ReadTexts(TextOf(row[5]), binding.project_ids));
 	readable = readable && ReadKeys(TextOf(row[8]), stored.project_keys);
 	if (!readable) {

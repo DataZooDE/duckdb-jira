@@ -25,7 +25,7 @@ ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
 statement ok
 CREATE MACRO writes() AS TABLE
 SELECT r->'body' AS body FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
-WHERE r->>'method' = 'POST' AND r->>'path' LIKE '%/issueLink';
+WHERE (r->>'method') = 'POST' AND (r->>'path') LIKE '%/issueLink';
 
 statement ok
 CREATE MACRO links_of(k) AS TABLE

@@ -129,7 +129,7 @@ bulletList
 
 # a document takes its place without a word
 statement ok
-UPDATE docs.issues SET description = json_set(description, '$.content[0].content[0].content[0].content[0].text', '"two"') WHERE key = 'DEV-7';
+UPDATE docs.issues SET description = replace(description::VARCHAR, '"one"', '"two"')::JSON WHERE key = 'DEV-7';
 
 query II
 SELECT (SELECT verification FROM jira_last_commit()), description FROM jw.issues WHERE key = 'DEV-7';

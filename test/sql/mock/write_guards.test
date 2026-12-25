@@ -149,7 +149,8 @@ Binder Error: RETURNING is not supported on Jira. After COMMIT see jira_last_com
 
 endloop
 
-foreach what * rowid key 1
+# (rowid is unknown to a DELETE of DuckDB 1.5)
+foreach what * key 1
 
 statement error
 DELETE FROM jd.issues WHERE key = 'DEV-4' RETURNING ${what};

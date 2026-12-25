@@ -27,7 +27,7 @@ SELECT r->>'method' AS method, r->>'path' AS path, r->'body' AS body FROM (SELEC
 WHERE (path LIKE '%/transitions' AND method = 'POST') OR method IN ('PUT', 'DELETE');
 
 statement ok
-CREATE MACRO asked(p) AS (SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE r->>'method' = 'GET' AND r->>'path' LIKE p);
+CREATE MACRO asked(p) AS (SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE (r->>'method') = 'GET' AND (r->>'path') LIKE p);
 
 # in the support project a bug goes step by step, a task goes anywhere
 statement ok
