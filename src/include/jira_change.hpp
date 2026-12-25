@@ -22,6 +22,8 @@ struct SentField {
 	std::string label; //!< for texts
 	FieldKind kind = FieldKind::JSON;
 	std::string json; //!< the value as it goes to Jira; "null" clears
+	//! JSON array of the names written beside ids, in their order; empty: none. Not sent, only compared.
+	std::string names;
 };
 
 //! What was read of an issue that must still be so when it is written. Only the fields that were asked for.
