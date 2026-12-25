@@ -85,7 +85,7 @@ DEV-3	Relates	inward	relates to	DEV-3	DEV
 query III
 SELECT count(*), count(DISTINCT id), count(*) FILTER (linked_issue_id = issue_id) FROM j.links;
 ----
-16	8	2
+18	9	2
 
 query I
 SELECT count(*) FROM j.links WHERE issue_key = 'HR-2';
@@ -131,7 +131,7 @@ SELECT count(*) FROM jira_conversion_failures();
 query II
 SELECT (SELECT count(*) FROM j.links), (SELECT count(*) FROM (SELECT id, id AS again, type, type AS t FROM j.links WHERE id = again AND type = t));
 ----
-16	16
+18	18
 
 # --- more than 50 links of one issue: all of them
 

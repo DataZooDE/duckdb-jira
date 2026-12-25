@@ -527,6 +527,11 @@ class Proxy:
             url = f"{API}/issue/{made[number]}/worklog"
             if self._call("POST", url, {"notifyUsers": "false"}, {"timeSpentSeconds": 3600})[0] != 201:
                 self._log("a worklog for the stories could not be added")
+        # An open issue waits for an open one; Jira calls the source of a link inwardIssue (J-53). With the proxy's own
+        # request, as a client may not link: both issues were made above.
+        waits = {"type": {"name": "Blocks"}, "inwardIssue": {"key": made[8]}, "outwardIssue": {"key": made[9]}}
+        if self._own("POST", f"{API}/issueLink", body=waits).status_code != 201:
+            self._log("a link for the stories could not be made")
 
         self._into_a_sprint([made[number] for number in (0, 1, 3)])
 

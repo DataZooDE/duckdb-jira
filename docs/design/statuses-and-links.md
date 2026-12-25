@@ -291,7 +291,8 @@ already allows `/status`, `/project/<key>/statuses`, `bulkfetch` and links betwe
 | J-71 | With linking switched off, `issuelinks` is missing in `/field` | – | administrator |
 
 J-64 and J-67 decide about rows that are missing without an error: both are measured. J-66 failed: 100 issues are the limit.
-The proxy removes links to issues of other projects from every answer, so stories on the real site never see one.
+The proxy removes links to issues of other projects from every answer, so stories on the real site see only links inside the test
+project; it makes one between two open issues for them.
 
 ## 9. Tests
 

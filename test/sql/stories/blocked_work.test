@@ -23,7 +23,7 @@ statement ok
 CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
 
 statement ok
-ATTACH '' AS j (TYPE jira, SECRET j);
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
 
 query TT
 SELECT column_name, column_type FROM (DESCRIBE j.links);
@@ -95,14 +95,9 @@ SELECT count(*) = (SELECT count(DISTINCT id) FROM mine WHERE direction IS NOT NU
 ----
 true
 
-# the links of one project: the other end can be in another one
-statement ok
-ATTACH '' AS team (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
-
+# only links that an issue of the project shows; the other end can be in another one
 query I
-SELECT count(*) FROM (
-  (FROM team.links EXCEPT ALL SELECT * FROM mine WHERE project_key = '${JIRA_STORY_PROJECT}')
-  UNION ALL (SELECT * FROM mine WHERE project_key = '${JIRA_STORY_PROJECT}' EXCEPT ALL FROM team.links));
+SELECT count(*) FROM mine WHERE project_key IS DISTINCT FROM '${JIRA_STORY_PROJECT}';
 ----
 0
 

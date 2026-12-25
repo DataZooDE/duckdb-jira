@@ -94,6 +94,7 @@ ORDER BY ALL;
 │  key  │ blocker │ blocker_status │
 ├───────┼─────────┼────────────────┤
 │ SUP-1 │ DEV-14  │ To Do          │
+│ SUP-2 │ SUP-1   │ In Progress    │
 └───────┴─────────┴────────────────┘
 ```
 
@@ -115,6 +116,7 @@ ORDER BY ALL;
 │ Blocks │ DEV-14 │ SUP-1  │
 │ Blocks │ DEV-4  │ DEV-6  │
 │ Blocks │ DEV-7  │ SUP-2  │
+│ Blocks │ SUP-1  │ SUP-2  │
 └────────┴────────┴────────┘
 ```
 
