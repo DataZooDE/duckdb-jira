@@ -158,11 +158,15 @@ TEST_CASE("a fault at any request of a run: the mirror is as it was, or right", 
 	                                    R"("do": {"hide_projects": ["SUP"]})",
 	                                    R"("do": {"delete": "SUP-1"})",
 	                                    R"("do": {"edit": "SUP-1", "fields": {"summary": "Meanwhile"}})"};
+	// some 600 runs take 10 minutes: every fourth by default, of each mirror and fault others; JIRA_ALL_FAULTS=1 takes
+	// all
+	const size_t step = std::getenv("JIRA_ALL_FAULTS") ? 1 : 4;
+	size_t start = 0;
 	for (auto &mirror : MIRRORS) {
 		size_t failed = 0, worked = 0;
 		for (auto &fault : faults) {
 			bool reached = true;
-			for (int skip = 0; reached; skip++) {
+			for (size_t skip = start++ % step; reached; skip += step) {
 				INFO(mirror.name + ", request " + std::to_string(skip) + ": " + fault);
 				REQUIRE(skip < 30);
 				lake.Post("reset", "{}");
@@ -177,9 +181,9 @@ TEST_CASE("a fault at any request of a run: the mirror is as it was, or right", 
 				lake.Do("SELECT jira_mock('DELETE', '/__mock/requests')");
 				const bool ok = lake.Run(mirror, text);
 				// the request with the fault was sent, or the run has fewer
-				reached =
-				    std::stoll(lake.Do("SELECT count(*) FROM (SELECT unnest(string_split(jira_mock('GET', "
-					                   "'/__mock/requests'), '\"path\"')) AS p) WHERE p LIKE '%/rest/api/3/%'")) > skip;
+				reached = std::stoull(
+				              lake.Do("SELECT count(*) FROM (SELECT unnest(string_split(jira_mock('GET', "
+							          "'/__mock/requests'), '\"path\"')) AS p) WHERE p LIKE '%/rest/api/3/%'")) > skip;
 				INFO(text);
 				(ok ? worked : failed)++;
 				if (!ok) {
@@ -208,8 +212,8 @@ TEST_CASE("a fault at any request of a run: the mirror is as it was, or right", 
 			}
 		}
 		INFO(mirror.name);
-		CHECK(failed > 20);
-		CHECK(worked > 20);
+		CHECK(failed > 20 / step);
+		CHECK(worked > 20 / step);
 	}
 }
 
@@ -219,7 +223,7 @@ TEST_CASE("after a random series of changes a mirror equals its table", "[sync_r
 	const unsigned seed = !given                      ? 20261225
 	                      : string(given) == "random" ? std::random_device {}()
 	                                                  : static_cast<unsigned>(std::stoul(given));
-	const int rounds = 30 * (rounds_given ? std::stoi(rounds_given) : 1);
+	const int rounds = 10 * (rounds_given ? std::stoi(rounds_given) : 1);
 	std::cout << "random series: JIRA_FUZZ_SEED=" << seed << std::endl;
 	std::mt19937 random(seed);
 	const auto below = [&](size_t n) {

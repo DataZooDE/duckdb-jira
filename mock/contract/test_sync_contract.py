@@ -129,14 +129,15 @@ def test_a_deleted_issue_is_in_neither_proof_and_in_no_error(writable, run, obse
     s = writable
     gone, stays = s.create("about to be deleted"), s.create("stays")
     both = [gone["id"], stays["id"]]
-    settle(lambda: set(both) <= set(searched(s, run)), 1.0 if s.is_mock else STABLE)
+    query = f"{run} AND id IN ({', '.join(both)})"  # of the whole suite there are more issues than one page holds
+    settle(lambda: set(both) <= set(searched(s, query)), 1.0 if s.is_mock else STABLE)
     with lagging_search(s):
         assert s.delete(gone["id"]) == 204
         r = s.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": both, "fields": ["project"]})
         assert r.status_code == 200, r.status_code
         assert [i["id"] for i in r.json()["issues"]] == [stays["id"]]
         assert not r.json().get("issueErrors")
-        found = searched(s, run, reconcileIssues=[int(i) for i in both])
+        found = searched(s, query, reconcileIssues=[int(i) for i in both])
         assert gone["id"] not in found and stays["id"] in found
         observe("sync.deleted_is_left_out_of_bulkfetch_and_reconciled_search_without_an_error", True)
     assert s.delete(stays["id"]) == 204
