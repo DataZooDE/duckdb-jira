@@ -26,6 +26,7 @@
   "env.seconds_until_created_is_seen": 1.5,
   "env.seconds_until_deleted_is_seen": 1.9,
   "env.seconds_until_edited_is_seen": 1.0,
+  "env.sync.issues_that_left_and_were_still_listed_without_reconcile": 2,
   "env.team_managed_project": true,
   "id.bound_must_exist": true,
   "id.quoted_bound": true,
@@ -53,6 +54,8 @@
     200,
     50
   ],
+  "sync.deleted_is_left_out_of_bulkfetch_and_reconciled_search_without_an_error": true,
+  "sync.deleting_the_other_end_moves_updated": false,
   "text.phrase_finds_inflected_words": false,
   "time.day_30_of_february_is_accepted": true,
   "transitions.bulk_has_fields": false,
