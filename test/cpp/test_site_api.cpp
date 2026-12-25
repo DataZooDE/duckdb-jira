@@ -43,6 +43,11 @@ TEST_CASE("what describes the site", "[site_api]") {
 	CHECK(Read(api->List(SiteList::BOARDS, 7)) == "GET /rest/agile/1.0/board?startAt=7&maxResults=50");
 }
 
+TEST_CASE("projects whose issues the user may see, archived ones too", "[site_api]") {
+	CHECK(Read(Api()->ProjectsToBrowse(99)) ==
+	      "GET /rest/api/3/project/search?startAt=99&maxResults=100&status=live&status=archived&action=browse");
+}
+
 TEST_CASE("a list that comes whole has no second page", "[site_api]") {
 	// whoever asks for it would get the same rows for ever
 	CHECK_THROWS_AS(Api()->List(SiteList::STATUSES, 50), std::logic_error);

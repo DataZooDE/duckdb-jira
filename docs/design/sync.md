@@ -1,6 +1,6 @@
 # Design: `jira_sync`
 
-Status: reviewed and revised 2026-12-25; the interfaces (package S1) and the decisions without DuckDB (S3) are there, nothing else is. It replaces §9 of [duckdb-layer.md](duckdb-layer.md). The
+Status: reviewed and revised 2026-12-25; the interfaces (package S1), the mock (S2), the decisions without DuckDB (S3), the internal connection (S4) and what is asked of Jira besides the scans (S5) are there. It replaces §9 of [duckdb-layer.md](duckdb-layer.md). The
 model is `servicenow_sync` (`sn_sync.cpp` and `sn_internal.*` in duckdb-servicenow). J-x: [assumptions.md](../assumptions.md).
 M-x: a measurement, §7. `jira_sync` never writes to Jira.
 
@@ -189,6 +189,10 @@ To this come 3 to 6 requests at the start (`/myself`, fields, projects, `/jql/pa
    | not | has it | **contradiction**: stays, `read_again`, `note` |
    | not | not | **gone**, if its project is not archived; else as in the first row |
 
+   The visible projects are read after both proofs: one that was hidden while they ran is then seen as such. Every answer must name the user who began the run (J-45). One for somebody
+   else or for nobody ends the run, even if `/myself` works again afterwards, as issues could be missing in it. Only if `/myself` itself came without that header, which a proxy may take
+   away, is it enough to ask `/myself` again after the last answer of each step. An issue that was once in `issueErrors` and is then left out ends the run too: it was there a moment ago.
+
 5. **Consent.** For those that left: `/jql/parse` once more. For the gone ones, in this order: is their project still visible (`accept_missing_projects`); would all issues of the mirror be gone (`accept_empty`); are they more than
    max(5 %, 20) or `max_delete`. Issues of an accepted project do not count for the limit, and the 5 % are of the issues that stay in `PROJECTS`. `accept_empty` is also needed if the mirror would *end* empty and at least
    one issue is gone or dropped, though others left the query; not if all of them left, nor if new ones come. It is enough then: no number besides. With `deletes := 'none'` nothing is removed as gone, and only dropped issues are checked. A row that is missing from an issue that came needs no
@@ -346,9 +350,10 @@ Not needed: M-25 (`WAS`, `CHANGED` look back one year): the sync writes neither,
 | P-3 issues without rows | `sync_children.test`: second run, `restored = 0`, and no request for them | S8 |
 | P-3b, P-3c one proof is not enough | `sync_unread.test`: `omit` once for an issue with comments, in a normal run and in a refresh, for all five tables: rows stay; the next run has the change | S9, S7, S8 |
 | P-4 binding | `sync_safety.test`: another user, other `RICH_TEXT`, other `PROJECTS`: E17, nothing changed. Fewer `PROJECTS`: E26, nothing changed; with consent the rows go, also of an archived project and with `reconcile_every := NULL`, N10, and the next run needs none. More: `refresh`, N6. `test_sync_plan.cpp`: `SameMirror`, `FateOf` | S3, S7 |
-| P-5 reconciled search | `sync_deletes.test`: `unlist` an issue: it stays, and an edit of it arrives in the same run (P-11) | S5, S7 |
-| P-5b two proofs | `sync_deletes.test`: `omit` for all requests: N3, nothing removed. `test_sync_plan.cpp`: `FateOf` for all combinations | S3, S7 |
+| P-5 reconciled search | `test_sync_source.cpp`: unlisted, and with a frozen index. `sync_deletes.test`: `unlist` an issue: it stays, and an edit of it arrives in the same run (P-11) | S5, S7 |
+| P-5b two proofs | `test_sync_source.cpp`: an issue missing in one proof only; `issueErrors`; cut answers; a login revoked between two blocks; an answer for another user or nobody. `sync_deletes.test`: `omit` for all requests: N3, nothing removed. `test_sync_plan.cpp`: `FateOf` for all combinations | S3, S7 |
 | P-6 what left needs no consent | `sync_deletes.test`: 39 of 40 issues leave the query: removed, N1. The query breaks during the run: E13, nothing removed. 39 leave and one is deleted: E23; with new issues in the same run: removed | S3, S7 |
+| P-6c projects to browse | `test_sync_source.cpp`: `administer_only`, hidden, archived, deleted; `test_site_api.cpp` | S5 |
 | P-6 gone issues | 21 of 40 deleted: E21; `max_delete := 21` removes them. A hidden project: E22, also with `max_delete := 1000`. All gone: E23, also with `max_delete := 1000` | S3, S7 |
 | guard counts issues | `sync_children.test`: one deleted issue with 60 comments goes without consent; 60 deleted comments of a living one too | S8 |
 | P-7 history grows | `sync_children.test`: `omit` in `changelog/bulkfetch`: asked twice, rows stay | S8 |

@@ -103,6 +103,9 @@ public:
 		}
 		return ReadingPost("/changelog/bulkfetch", body);
 	}
+	Request ProjectsToBrowse(size_t start_at) const override {
+		return Get(API + ("/project/search" + Page(start_at, 100)) + "&status=live&status=archived&action=browse");
+	}
 	Request Raw(const std::string &method, const std::string &path, const std::string &body) const override {
 		auto request = Request::Make(method, {origin, path});
 		request.headers = {{"Accept", "application/json"}};
