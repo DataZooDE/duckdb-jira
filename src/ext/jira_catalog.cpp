@@ -485,8 +485,9 @@ private:
 	void CheckInsert(LogicalInsert &op) {
 		CheckWritable();
 		if (!IsChildTable(op.table) && !dynamic_cast<IssuesTable *>(&op.table)) {
-			throw NotImplementedException("INSERT INTO " + duckdb_compat::Str(op.table.name) +
-			                              " is not supported yet on an attached Jira site");
+			const auto name = duckdb_compat::Str(op.table.name);
+			throw BinderException("INSERT INTO " + name + " is not supported on an attached Jira site; change " +
+			                      name + " in Jira");
 		}
 		if (op.return_chunk) {
 			throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them "

@@ -254,6 +254,11 @@ bool ReadRichText(yyjson_val *value, RichText rich_text, const LogicalType &type
 		out = Value(std::move(json)).DefaultCastAs(type);
 		return true;
 	}
+	const auto content = JsonMember(value, "content");
+	if (document && yyjson_is_arr(content) && yyjson_arr_size(content) == 0) { // an edit to null leaves this (J-131)
+		out = Value(type);
+		return true;
+	}
 	if (!AdfToText(json, text)) {
 		return false;
 	}

@@ -405,6 +405,13 @@ private:
 			if (value.null && needed) {
 				throw InvalidInputException(NEEDS + column.name + " is NULL in row " + to_string(state.rows));
 			}
+			if (value.null && column.field_id == "priority") { // Jira answers 400 (J-130)
+				throw InvalidInputException("INSERT issues." + column.name +
+				                            ": a new issue always gets a priority, so it cannot be NULL (row " +
+				                            to_string(state.rows) +
+				                            "). Leave the column out for Jira's default, or name one, such as "
+				                            "{'name': 'Medium'}");
+			}
 			if (column.field_id == "project") {
 				change.seen.project_id = ProjectOf(context, state, column, value);
 			} else if (column.field_id == "summary") {
