@@ -53,6 +53,12 @@ def test_more_projects_and_users_than_one_page(client, mock):
     assert "errors" not in r["queries"][0]
 
 
+def test_two_users_can_show_the_same_name(client, mock):
+    change(mock, {"add_users": ["Sam Doe", "Sam Doe"]})
+    ids = [u["accountId"] for page in pages(client, f"{API}/users/search") for u in page if u["displayName"] == "Sam Doe"]
+    assert len(set(ids)) == 2
+
+
 def test_a_project_that_appears_between_two_pages_shifts_the_rest(client, mock):
     """A row can then be on two pages."""
     mock.post("/faults", json=[{"path": f"{API}/project/search", "skip": 1, "do": {"add_projects": ["AAA"]}}])

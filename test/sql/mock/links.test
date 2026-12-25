@@ -728,11 +728,10 @@ INSERT INTO j.links (issue_key) VALUES ('DEV-1');
 ----
 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
-# as for every table but issues, DuckDB itself refuses this
 statement error
 DELETE FROM j.links;
 ----
-Binder Error: Can only delete from base table
+Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
 
 # --- nothing is sent without external access
 

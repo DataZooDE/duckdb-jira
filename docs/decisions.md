@@ -116,7 +116,7 @@ What the code has to do (1D):
 - Table filters differ between the lines, virtual or not: 2.0 wraps `IN` and `OR` as optional filters; a struct member
   arrives as `struct_extract` on 2.0 and `struct_extract_at` on 1.5.6.
 - `DELETE ... RETURNING` is refused anyway (design §8), but a virtual column in it, on 1.5.6 only `rowid`, fails while DuckDB plans,
-  before `PlanDelete` is called. A clean refusal needs an earlier check; none was tried.
+  before `PlanDelete` is called. `CheckWrites` refuses it right after binding ("Writes").
 - Not tried: `late_materialization` (leave it off), a real Jira scan.
 
 ## A user's own JQL, and an empty answer
@@ -237,6 +237,21 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **The limit on rows counts what it does not keep**: rows beyond `jira_max_write_rows` are not made into changes, but the error names their number, so that it can
   be copied into the SET. It counts all statements of the transaction, like the 256 MB.
 - **Two logins in one transaction are an error of the second statement**: a COMMIT sends with one login, and a silent choice would write in the wrong name.
+- **What needs no data is refused right after binding** (`CheckWrites`, a `post_bind_function`): writing at all, the table, `RETURNING`, `ALLOW_DELETE`, the `WHERE` of a DELETE.
+  When `PlanDelete` runs, the optimizer has folded `WHERE true` away, and `RETURNING` has failed inside DuckDB. *Rejected:* `pre_optimize_function`, as `PRAGMA disable_optimizer` turns it off.
+- **A DELETE's own `WHERE` is the filter directly below it.** One inside a `USING` restricts nothing of the issues.
+- **The fixed tables name themselves in their scans**, or DuckDB answers every UPDATE and DELETE of them with "Can only update base table". They have no `rowid`.
+- **UPDATE and DELETE look at their issues once more by id before they stage them**: 100 in a request, for key, summary and project. The scan can be minutes old, and it may have come from
+  the search, which lags. One that is gone, or has left `PROJECTS`, fails the statement and nothing is staged.
+- **A DELETE stays with the issues as its scan read them.** `updated` is read with them and compared twice, at that look and at the start of COMMIT; an issue that somebody changed might
+  not match the `WHERE` any more. For an UPDATE the last one wins, as decided, except for rich text.
+- **`updated` is compared before the first change of a COMMIT**, for all its deletes: deleting an issue can touch others, and its own UPDATE before the DELETE is no reason to keep it.
+- **An UPDATE of rich text reads the old text with the scan** and compares it with the document: the new text may be made of the old one. Only then does the guard ask whether there is formatting, so it judges
+  the text that the statement saw. NULL needs no `jira_overwrite_formatting`, as it says that the text shall go.
+- **Sub-tasks of a DELETE go before the others**; `deleteSubtasks` is never sent. A parent with sub-tasks that the statement did not name is refused by Jira and stays.
+- **An issue that a join brings twice** fails an UPDATE, also with twice the same value, and counts once in a DELETE.
+- **Names of users are looked up in the whole list, per statement**, not in a cache: a colleague may have left. A name that two active accounts show is refused.
+- **`{'id': '2', 'name': 'Low'}` that disagree are sent by the id**; the log says `different`. Comparing them while staging needs the list of each field.
 
 ## Mock
 

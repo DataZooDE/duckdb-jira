@@ -210,7 +210,7 @@ bool DecodeColumn(yyjson_val *value, ListKind kind, const string &of, Vector &ou
 
 // ------------------------------------------------------------------ the scan
 
-struct ListBind : public TableFunctionData {
+struct ListBind : public FixedTableBind {
 	shared_ptr<const ListTable> table;
 	Attached attached;
 	bool filtered = false;

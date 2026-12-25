@@ -1,0 +1,82 @@
+# name: test/sql/mock/write_mails.test
+# description: an edit asks Jira not to mail if the login may ask for it; may_have_mailed says what happened
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.com', API_TOKEN 'agent-token');
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+ATTACH '' AS ja (TYPE jira, SECRET agent, READ_ONLY false);
+
+statement ok
+CREATE MACRO mails() AS (SELECT json_array_length(jira_mock('GET', '/__mock/mails')));
+
+# --- an administrator can ask for silence: nobody gets a mail
+
+statement ok
+UPDATE jd.issues SET due_date = DATE '2027-01-01' WHERE key IN ('DEV-6', 'DEV-7');
+
+query III
+SELECT count(*), bool_or(may_have_mailed), mails() FROM jira_last_commit();
+----
+2	false	0
+
+# --- others cannot: the edit is made all the same, and the log says that there may be mails
+
+statement ok
+UPDATE ja.issues SET due_date = DATE '2027-01-02' WHERE key IN ('DEV-6', 'DEV-7');
+
+query IIII
+SELECT count(*), list(DISTINCT status || ' ' || verification), bool_and(may_have_mailed), mails() FROM jira_last_commit();
+----
+2	[applied matched]	true	2
+
+# --- a user who wants the mails
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/mails');
+
+statement ok
+SET jira_notify_users = true;
+
+statement ok
+UPDATE jd.issues SET due_date = DATE '2027-01-03' WHERE key = 'DEV-6';
+
+query II
+SELECT may_have_mailed, mails() FROM jira_last_commit();
+----
+true	1
+
+statement ok
+RESET jira_notify_users;
+
+# --- Jira has no silent delete
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/mails');
+
+statement ok
+DELETE FROM jd.issues WHERE key = 'DEV-6';
+
+query II
+SELECT may_have_mailed, mails() FROM jira_last_commit();
+----
+true	1

@@ -133,7 +133,7 @@ struct SentFields {
 	string sql; //!< of the filter they come from, for EXPLAIN
 };
 
-struct ChangelogBind : public TableFunctionData {
+struct ChangelogBind : public FixedTableBind {
 	IssueScanBind issues; //!< which ones are read
 	vector<FieldFilter> field_filters;
 	SentFields fields; //!< as planned, for EXPLAIN

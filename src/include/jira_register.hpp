@@ -16,7 +16,12 @@ class ExtensionLoader;
 
 namespace jira {
 
-//! A fixed table of the catalog besides issues.
+//! What the scan of such a table is bound to.
+struct FixedTableBind : public TableFunctionData {
+	optional_ptr<TableCatalogEntry> entry; //!< set by the catalog, for DuckDB
+};
+
+//! A fixed table of the catalog besides issues. `bind` makes a FixedTableBind.
 struct TableSpec {
 	string name;
 	vector<string> columns;

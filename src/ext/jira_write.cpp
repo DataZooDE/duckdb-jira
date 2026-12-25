@@ -21,16 +21,26 @@ namespace {
 
 constexpr idx_t MAX_STAGED_BYTES = idx_t(256) << 20;
 
-int64_t Number(ClientContext &context, const char *name) {
+idx_t Limit(ClientContext &context, const char *name) {
 	Value value;
 	duckdb_compat::TryGetContextSetting(context, name, value);
-	return value.GetValue<int64_t>(); // the settings refuse NULL
+	return static_cast<idx_t>(value.GetValue<int64_t>()); // the settings refuse NULL and what is below 1
+}
+
+void CheckBytes(idx_t bytes) {
+	if (bytes > MAX_STAGED_BYTES) {
+		throw InvalidInputException(
+		    "This transaction would send more than 256 MB of values to Jira: COMMIT it in parts");
+	}
 }
 
 idx_t BytesOf(const StagedChange &change) {
 	auto bytes = sizeof(change) + change.summary.size();
 	for (auto &field : change.fields) {
 		bytes += sizeof(field) + field.id.size() + field.label.size() + field.json.size() + field.names.size();
+	}
+	for (auto &text : change.seen.rich_text) {
+		bytes += text.first.size() + text.second.size();
 	}
 	return bytes;
 }
@@ -114,7 +124,7 @@ JiraTransaction &Staging::In(ClientContext &context) const {
 	return static_cast<JiraTransaction &>(Transaction::Get(context, catalog));
 }
 
-Site &Staging::Login(ClientContext &context) {
+const shared_ptr<Site> &Staging::Login(ClientContext &context) {
 	if (!site) {
 		auto present = PresentSite(context, *target.attached.site);
 		auto &transaction = In(context);
@@ -130,37 +140,67 @@ Site &Staging::Login(ClientContext &context) {
 		present->Me(context); // COMMIT compares every answer with who this is
 		site = std::move(present);
 	}
-	return *site;
+	return site;
 }
 
-bool Staging::TakesMore(ClientContext &context) {
-	if (In(context).staged.size() + changes.size() < static_cast<idx_t>(Number(context, "jira_max_write_rows"))) {
-		return true;
+bool Staging::TakesMore(ClientContext &context, ChangeOp op) {
+	auto &transaction = In(context);
+	bool takes = transaction.staged.size() + changes.size() < Limit(context, "jira_max_write_rows");
+	if (op == ChangeOp::DELETE) {
+		takes = takes && transaction.deletes + deletes < Limit(context, "jira_max_delete_rows");
+		deletes++;
 	}
-	refused++;
-	return false;
+	refused += takes ? 0 : 1;
+	return takes;
+}
+
+SentField Staging::Encode(ClientContext &context, const char *statement, const FieldColumn &column,
+                          WrittenValue value) {
+	const bool user = column.kind == FieldKind::USER || column.kind == FieldKind::USER_LIST;
+	const bool document = column.kind == FieldKind::RICH_TEXT && target.attached.options.rich_text == RichText::ADF;
+	SentField field;
+	std::string mistake;
+	if ((user && !value.null && !users.Resolve(context, *Login(context), column, value, mistake)) ||
+	    !EncodeField(column, value, document, field, mistake)) {
+		throw InvalidInputException(string(statement) + " issues." + column.name + ": " + mistake);
+	}
+	return field;
+}
+
+void Staging::CheckLimits(ClientContext &context) const {
+	auto &transaction = In(context);
+	const auto all_deletes = transaction.deletes + deletes, most_deletes = Limit(context, "jira_max_delete_rows");
+	if (deletes > 0 && all_deletes > most_deletes) {
+		throw InvalidInputException(
+		    "This transaction would delete " + to_string(all_deletes) +
+		    " issues in Jira; jira_max_delete_rows allows " + to_string(most_deletes) +
+		    ". Narrow the WHERE clause, or SET jira_max_delete_rows = " + to_string(all_deletes));
+	}
+	if (refused > 0) {
+		const auto total = to_string(transaction.staged.size() + changes.size() + refused);
+		throw InvalidInputException("This transaction would send " + total +
+		                            " changes to Jira; jira_max_write_rows allows " +
+		                            to_string(Limit(context, "jira_max_write_rows")) +
+		                            ". Narrow the statement, or SET jira_max_write_rows = " + total);
+	}
 }
 
 void Staging::Add(ClientContext &context, StagedChange change) {
 	Login(context); // also if making the row did not need it
 	bytes += BytesOf(change);
-	if (In(context).staged_bytes + bytes > MAX_STAGED_BYTES) {
-		throw InvalidInputException(
-		    "This transaction would send more than 256 MB of values to Jira: COMMIT it in parts");
-	}
+	CheckBytes(In(context).staged_bytes + bytes);
 	changes.push_back(std::move(change));
 }
 
 void Staging::Finish(ClientContext &context) {
 	auto &transaction = In(context);
 	lock_guard<mutex> guard(transaction.lock);
-	if (refused > 0) {
-		const auto total = to_string(transaction.staged.size() + changes.size() + refused);
-		throw InvalidInputException("This transaction would send " + total +
-		                            " changes to Jira; jira_max_write_rows allows " +
-		                            to_string(Number(context, "jira_max_write_rows")) +
-		                            ". Narrow the statement, or SET jira_max_write_rows = " + total);
+	CheckLimits(context);
+	bytes = 0; // more can have been filled in since Add
+	for (auto &change : changes) {
+		bytes += BytesOf(change);
 	}
+	CheckBytes(transaction.staged_bytes + bytes);
 	transaction.staged.reserve(transaction.staged.size() + changes.size()); // from here on nothing can fail
 	transaction.wrote = true;
 	if (changes.empty()) {
@@ -174,6 +214,7 @@ void Staging::Finish(ClientContext &context) {
 	}
 	transaction.statements++;
 	transaction.staged_bytes += bytes;
+	transaction.deletes += deletes;
 	for (auto &change : changes) {
 		change.seq = transaction.staged.size() + 1;
 		change.statement = transaction.statements;
@@ -349,14 +390,7 @@ private:
 			} else if (column.field_id == "summary") {
 				change.summary = value.text.text;
 			}
-			const bool document =
-			    column.kind == FieldKind::RICH_TEXT && target.attached.options.rich_text == RichText::ADF;
-			SentField field;
-			std::string mistake;
-			if (!EncodeField(column, value, document, field, mistake)) {
-				Refuse(column, mistake);
-			}
-			change.fields.push_back(std::move(field));
+			change.fields.push_back(state.staging.Encode(context, "INSERT", column, std::move(value)));
 		}
 		return change;
 	}
@@ -374,11 +408,11 @@ private:
 			key = StringUtil::Upper(key);
 			auto known = state.projects.find(key);
 			if (known == state.projects.end()) {
-				known = state.projects.emplace(key, FindProject(context, state.staging.Login(context), key)).first;
+				known = state.projects.emplace(key, FindProject(context, *state.staging.Login(context), key)).first;
 			}
 			if (known->second.empty()) {
 				Refuse(column, "project '" + key + "' does not exist, or secret '" +
-				                   state.staging.Login(context).Login().secret_name + "' may not see it");
+				                   state.staging.Login(context)->Login().secret_name + "' may not see it");
 			}
 			if (!id.empty() && id != known->second) {
 				Refuse(column, "the project with the key '" + key + "' has the id " + known->second + ", not " + id);
@@ -438,10 +472,6 @@ PhysicalOperator &PlanIssueInsert(PhysicalPlanGenerator &planner, LogicalInsert 
                                   optional_ptr<PhysicalOperator> source, WriteTarget target) {
 	if (op.on_conflict_info.action_type != OnConflictAction::THROW) { // 2.0 makes a MERGE of it
 		RefuseMerge();
-	}
-	if (op.return_chunk) {
-		throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with "
-		                      "SELECT key FROM jira_last_commit()");
 	}
 	// Only the columns that the INSERT names are sent. DuckDB 1.5 says which in column_index_map, and its child has
 	// only those. 2.0 has the others in the child too, as NULL, and an empty entry in bound_defaults for each.

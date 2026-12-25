@@ -1,5 +1,5 @@
 # name: test/sql/mock/write_basic.test
-# description: INSERT INTO issues: nothing is sent before COMMIT, ROLLBACK and a failed statement send nothing; what is sent, and jira_last_commit()
+# description: INSERT INTO, UPDATE and DELETE FROM issues: nothing is sent before COMMIT, ROLLBACK and a failed statement send nothing; what is sent, and jira_last_commit()
 # group: [jira]
 
 require jira
@@ -309,14 +309,23 @@ FROM jw.issues WHERE summary = 'Every kind';
 ----
 true	High	Priya Raman	DEV-1	[API, Firmware]	true	2027-03-31	2.5	true	S2	[EMEA]	[2]	Story
 
+# a user by name: the id is looked up
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, assignee) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'For Priya', {'name': 'Priya Raman'});
+
+query II
+SELECT verification, (SELECT assignee.id FROM jw.issues WHERE summary = 'For Priya') FROM jira_last_commit();
+----
+matched	712020:a0000005
+
 # an error names the column, and nothing is sent
 statement ok
 SELECT jira_mock('DELETE', '/__mock/requests');
 
 statement error
-INSERT INTO jw.issues (project, issue_type, summary, assignee) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', {'name': 'Priya Raman'});
+INSERT INTO jw.issues (project, issue_type, summary, assignee) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', {'name': 'Nobody'});
 ----
-Invalid Input Error: INSERT issues.assignee: write {'id': '<account id>'}; the ids are in the table users
+Invalid Input Error: INSERT issues.assignee: no active user is named 'Nobody'. Write {'id': '<account id>'}; the ids are in the table users
 
 statement error
 INSERT INTO jw.issues (project, issue_type, summary, due_date) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', DATE 'infinity');
@@ -356,6 +365,208 @@ statement error
 INSERT INTO docs.issues (project, issue_type, summary, description) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', '"plain"');
 ----
 Invalid Input Error: INSERT issues.description: the value is not an Atlassian document ({"type": "doc", ...})
+
+# --- an UPDATE sends only the column it names, by the id of the issue
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+query I
+UPDATE jw.issues SET due_date = DATE '2027-04-15' WHERE key = 'DEV-4';
+----
+1
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+COMMIT;
+
+query III
+SELECT method, path = '/rest/api/3/issue/' || (SELECT id FROM jw.issues WHERE key = 'DEV-4'), body->'fields' FROM writes();
+----
+PUT	true	{"duedate":"2027-04-15"}
+
+query IIIIIIIIIII
+SELECT seq, site, table_name, op, key, summary = (SELECT summary FROM jw.issues WHERE key = 'DEV-4'), status, verification, may_have_mailed, error_message, error_detail FROM jira_last_commit();
+----
+1	${JIRA_MOCK_HOST}	issues	update	DEV-4	true	applied	matched	false	NULL	NULL
+
+query I
+SELECT list(key) FROM jw.issues WHERE due_date = DATE '2027-04-15';
+----
+[DEV-4]
+
+# --- ROLLBACK sends nothing, and a transaction does not see its own changes
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET summary = 'Dropped' WHERE key IN ('DEV-4', 'DEV-5');
+
+query I
+SELECT count(*) FROM jw.issues WHERE summary = 'Dropped';
+----
+0
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- the new value can come from the old ones, from another table, and through PREPARE
+
+statement ok
+CREATE TABLE plan AS SELECT * FROM (VALUES ('DEV-6', DATE '2027-05-01'), ('DEV-7', DATE '2027-05-02')) t(key, due);
+
+query I
+UPDATE jw.issues SET due_date = p.due, summary = issues.summary || ' (planned)', labels = list_append(issues.labels, 'planned') FROM plan p WHERE issues.key = p.key;
+----
+2
+
+query IIII
+SELECT key, due_date, summary LIKE '% (planned)', labels[-1] FROM jw.issues WHERE key IN ('DEV-6', 'DEV-7') ORDER BY key;
+----
+DEV-6	2027-05-01	true	planned
+DEV-7	2027-05-02	true	planned
+
+query II
+SELECT count(*), list(DISTINCT status || ' ' || verification) FROM jira_last_commit();
+----
+2	[applied matched]
+
+statement ok
+PREPARE label AS UPDATE jw.issues SET labels = [$1::VARCHAR] WHERE key = $2;
+
+query I
+EXECUTE label('ready', 'DEV-6');
+----
+1
+
+query I
+SELECT labels FROM jw.issues WHERE key = 'DEV-6';
+----
+[ready]
+
+# --- NULL clears, DEFAULT is NULL
+
+query I
+UPDATE jw.issues SET due_date = NULL, labels = DEFAULT WHERE key = 'DEV-6';
+----
+1
+
+query II
+SELECT due_date, labels FROM jw.issues WHERE key = 'DEV-6';
+----
+NULL	[]
+
+# --- a statement that finds nothing is a COMMIT that changed nothing
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+UPDATE jw.issues SET due_date = NULL WHERE key = 'DEV-9999';
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM jira_last_commit()), (SELECT count(*) FROM writes());
+----
+0	0
+
+# --- Jira rejects one: the others stay
+
+statement error
+UPDATE jw.issues SET priority = {'name': CASE key WHEN 'DEV-6' THEN 'Low' ELSE 'Urgent' END} WHERE key IN ('DEV-6', 'DEV-7');
+----
+<REGEX>:.*Jira rejected 1 of 2 changes; 1 was applied and stays applied \(Jira has no rollback\)\. First rejected: update of DEV-7: .*See jira_last_commit\(\).*
+
+query III
+SELECT key, status, may_have_mailed FROM jira_last_commit() ORDER BY key;
+----
+DEV-6	applied	false
+DEV-7	rejected	false
+
+# --- more issues than Jira gives at once
+
+query I
+UPDATE jw.issues SET story_points = regexp_extract(summary, '[0-9]+')::DOUBLE WHERE summary LIKE 'Row %';
+----
+120
+
+query III
+SELECT count(*), list(DISTINCT c.status || ' ' || verification), bool_and(i.summary = 'Row ' || i.story_points::INTEGER AND c.summary = i.summary) FROM jira_last_commit() c JOIN jw.issues i USING (id);
+----
+120	[applied matched]	true
+
+# --- DELETE: one request for each issue, and it is gone
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SET VARIABLE doomed = (SELECT list(id ORDER BY id) FROM jd.issues WHERE summary LIKE 'Row 11%');
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM jd.issues WHERE summary LIKE 'Row 11%';
+----
+11
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+COMMIT;
+
+query I
+SELECT list(regexp_extract(path, '[0-9]+$') ORDER BY path) = getvariable('doomed') FROM writes() WHERE method = 'DELETE';
+----
+true
+
+query IIII
+SELECT count(*), list(DISTINCT op || ' ' || status), count(verification), bool_or(may_have_mailed) FROM jira_last_commit();
+----
+11	[delete applied]	0	true
+
+query I
+SELECT count(*) FROM jd.issues WHERE summary LIKE 'Row 11%';
+----
+0
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM jd.issues WHERE key = 'DEV-9';
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM jd.issues WHERE key = 'DEV-9';
+----
+1
 
 # --- each connection has its own log
 

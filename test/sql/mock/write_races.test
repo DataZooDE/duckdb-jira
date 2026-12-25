@@ -1,0 +1,222 @@
+# name: test/sql/mock/write_races.test
+# description: other people change, move and delete issues while a statement runs, and between it and COMMIT
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['SUP']);
+
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->'body' AS body FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE path LIKE '%/issue/bulk' OR method IN ('PUT', 'DELETE');
+
+# --- between the statement and COMMIT: moved out of PROJECTS
+
+statement ok
+BEGIN;
+
+query I
+UPDATE sup.issues SET due_date = DATE '2027-01-01' WHERE key IN ('SUP-1', 'SUP-2');
+----
+2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"move": "SUP-1", "to": "HR"}');
+
+statement error
+COMMIT;
+----
+<REGEX>:.*1 of 2 changes was not sent; 1 was applied and stays applied \(Jira has no rollback\)\. First: update of SUP-1: SUP-1 is now in project HR\. See jira_last_commit\(\).*
+
+query III
+SELECT key, status, error_message FROM jira_last_commit() ORDER BY key;
+----
+SUP-1	rejected	not sent: SUP-1 is now in project HR
+SUP-2	applied	NULL
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM sup.issues WHERE key = 'SUP-3';
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"move": "SUP-3", "to": "HR"}');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was not sent; none was applied. First: delete of SUP-3: 
+
+query I
+SELECT count(*) FROM jd.issues WHERE project.key = 'HR' AND id = (SELECT id FROM jira_last_commit());
+----
+1
+
+# --- an issue that somebody changed since the DELETE read it stays, and the others go
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM jd.issues WHERE key IN ('SUP-4', 'SUP-5', 'SUP-6');
+----
+3
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "SUP-5", "fields": {"labels": ["keep"]}}, {"delete": "SUP-6"}]');
+
+statement error
+COMMIT;
+----
+2 of 3 changes were not sent; 1 was applied and stays applied (Jira has no rollback). First: delete of SUP-5: since this statement read SUP-5, it was changed. See jira_last_commit()
+
+query III
+SELECT key, status, error_message FROM jira_last_commit() ORDER BY key;
+----
+SUP-4	applied	NULL
+SUP-5	rejected	not sent: since this statement read SUP-5, it was changed
+SUP-6	rejected	not sent: SUP-6 is gone, or this login may no longer see it
+
+query I
+SELECT labels FROM jd.issues WHERE key = 'SUP-5';
+----
+[keep]
+
+# --- what the transaction itself did to the issue does not keep it
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jd.issues SET summary = 'Goodbye' WHERE key = 'SUP-7';
+
+statement ok
+DELETE FROM jd.issues WHERE key = 'SUP-7';
+
+statement ok
+COMMIT;
+
+query III
+SELECT seq, op, status FROM jira_last_commit() ORDER BY seq;
+----
+1	update	applied
+2	delete	applied
+
+# --- sub-tasks: own ones go first, and those that the statement did not name are not deleted with their parent
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM jd.issues WHERE key IN ('DEV-4', 'DEV-5', 'DEV-11');
+----
+3
+
+statement error
+COMMIT;
+----
+<REGEX>:.*Jira rejected 1 of 3 changes; 2 were applied and stay applied \(Jira has no rollback\)\. First rejected: delete of DEV-11: The issue 'DEV-11' has subtasks\..*
+
+query III
+SELECT seq, key, status FROM jira_last_commit() ORDER BY seq;
+----
+1	DEV-5	applied
+2	DEV-4	applied
+3	DEV-11	rejected
+
+query II
+SELECT key, parent.key FROM jd.issues WHERE key IN ('DEV-4', 'DEV-5', 'DEV-11', 'DEV-12') ORDER BY issue_type.level DESC;
+----
+DEV-11	DEV-3
+DEV-12	DEV-11
+
+# --- while the statement runs, after its scan (the first request for the issue): nothing is staged
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "method": "POST", "skip": 1, "do": {"edit": "SUP-8", "fields": {"labels": ["now"]}}}]');
+
+statement error
+DELETE FROM jd.issues WHERE key = 'SUP-8';
+----
+Invalid Input Error: DELETE issues: SUP-8 was changed while this statement ran. Nothing was staged: run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "method": "POST", "skip": 1, "do": {"edit": "SUP-8", "fields": {"description": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "news"}]}]}}}}]');
+
+statement error
+UPDATE jd.issues SET description = coalesce(description, '') || ' seen' WHERE key = 'SUP-8';
+----
+Invalid Input Error: UPDATE issues.description: the text of SUP-8 was changed while this statement ran. Nothing was staged: run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "method": "POST", "skip": 1, "do": {"move": "SUP-8", "to": "HR"}}]');
+
+statement error
+UPDATE sup.issues SET due_date = NULL WHERE key = 'SUP-8';
+----
+Invalid Input Error: UPDATE issues: HR-5 was moved to another project while this statement ran, and 'sup' is limited by PROJECTS. Nothing was staged: run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "method": "POST", "skip": 1, "do": {"delete": "SUP-9"}}]');
+
+statement error
+UPDATE jd.issues SET due_date = NULL WHERE key = 'SUP-9';
+----
+<REGEX>:Invalid Input Error: UPDATE issues: issue [0-9]+ was deleted while this statement ran, or secret 'j' may no longer see it\. Nothing was staged: run the statement again.*
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- the answer is lost: Jira is asked what became of it, and only what it shows is reported
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/", "method": "PUT", "drop": "after"}]');
+
+query I
+UPDATE jd.issues SET due_date = DATE '2027-02-02' WHERE key = 'SUP-10';
+----
+1
+
+query II
+SELECT status, verification FROM jira_last_commit();
+----
+applied	matched
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/", "method": "DELETE", "drop": "before"}]');
+
+statement error
+DELETE FROM jd.issues WHERE key = 'SUP-10';
+----
+<REGEX>:.*The outcome of 1 change is unknown \(.*\): check the issue before you run it again\. See jira_last_commit\(\).*
+
+query I
+SELECT count(*) FROM jd.issues WHERE key = 'SUP-10';
+----
+1
