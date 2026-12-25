@@ -734,7 +734,8 @@ TEST_CASE("the login is asked first", "[flush][login]") {
 TEST_CASE("plain changes are read 100 issues at a time", "[flush][read]") {
 	std::vector<StagedChange> changes;
 	for (int i = 0; i < 150; i++) {
-		changes.push_back(i % 2 ? Update(std::to_string(100 + i)) : Comment(std::to_string(100 + i), "x"));
+		auto worklog = Worklog(std::to_string(100 + i));
+		changes.push_back(i % 2 ? Update(std::to_string(100 + i)) : worklog);
 	}
 	changes.push_back(Update("100", "again")); // the same issue: read again when it is its turn
 	changes.push_back(Delete("400"));          // read alone, right before
@@ -1205,7 +1206,8 @@ TEST_CASE("silent only with the right", "[flush][mails]") {
 		play.On("RIGHTS 10000", Answer(200, RightsOf(true)))
 		    .On("SEND 1 silent", Answer(200, edited))
 		    .On("SEND 2 silent", Answer(201, logged))
-		    .On("SEND 3", Answer(201, R"({"id":"501","body":)" + Doc("x") + "}"))
+		    .Read("3", {Issue("7")}) // a comment is sent right after a look
+		    .On("SEND 3 look_again", Answer(201, R"({"id":"501","body":)" + Doc("x") + "}"))
 		    .On("SEND 4 silent", Answer(200, R"({"id":"1008","fields":{"summary":"new"}})"))
 		    .End();
 		CHECK(play.Outcomes() == "applied matched,applied matched,applied matched,applied matched");
@@ -1222,7 +1224,8 @@ TEST_CASE("silent only with the right", "[flush][mails]") {
 		SECTION("not our login") {
 			play.On("RIGHTS 10000", Answer(200, RightsOf(true), LoginVerdict::NOT_KNOWN)).On("LOGIN", Lost());
 		}
-		play.On("SEND 1", Answer(200, edited)).On("SEND 2", Answer(201, logged)).On("SEND 3", Lost());
+		play.On("SEND 1", Answer(200, edited)).On("SEND 2", Answer(201, logged));
+		play.Read("3", {Issue("7")}).On("SEND 3 look_again", Lost());
 		CHECK(play.Rest().empty());
 		CHECK(play.Outcomes() == "applied matched,applied matched,unknown,skipped");
 		CHECK((play.C(1).mailed == Mailed::YES && play.C(2).mailed == Mailed::YES));
@@ -1332,7 +1335,7 @@ TEST_CASE("a lost delete", "[flush][settle]") {
 
 TEST_CASE("a lost comment is found by its marker", "[flush][settle]") {
 	Play play({Comment("7", "x")});
-	play.Login().Read("1", {Issue("7")}).On("SEND 1", Lost());
+	play.Login().Read("1", {Issue("7")}).On("SEND 1 look_again", Lost());
 	const auto comment = [](int id, size_t row) {
 		return R"({"id":")" + std::to_string(id) + R"(","body":)" + Doc("x") +
 		       R"(,"properties":[{"key":"other","value":1},{"key":"duckdb-jira","value":{"commit":")" + COMMIT +
@@ -1357,6 +1360,85 @@ TEST_CASE("a lost comment is found by its marker", "[flush][settle]") {
 		play.On("FIND_CHILD 1", list({comment(1, 2)}, 0, 1));
 		CHECK(play.Rest().empty());
 		CHECK(play.Outcomes() == "unknown");
+	}
+}
+
+TEST_CASE("a comment is sent only after a look at its issue", "[flush][comment]") {
+	auto elsewhere = Comment("8", "y");
+	elsewhere.seen.project_id = "10001"; // where the statement saw it
+	Play play({Comment("7", "x"), elsewhere});
+	const auto made = Answer(201, R"({"id":"1","body":)" + Doc("x") + "}");
+	play.Login().Read("1", {Issue("7")});
+	SECTION("each by itself, and again after a 429") {
+		play.On("SEND 1 look_again", Busy()).On("after 1000 READ 1 [project,updated]", Answer(200, Issues({Issue("7")})));
+		play.On("SEND 1 look_again", made).Read("2", {Issue("8")});
+	}
+	SECTION("an issue that moved is not commented: there may be customers") {
+		play.On("SEND 1 look_again", made)
+		    .Read("2", {Issue("8")})
+		    .End();
+		CHECK(play.C(2).error_message == "not sent: SUP-8 is now in project SUP, where a new comment may be shown to a "
+		                                 "customer: run the statement again");
+		CHECK(play.C(2).status == Status::REJECTED);
+	}
+}
+
+StagedChange Link(const std::string &from, const std::string &to, bool outward = true) {
+	auto c = Change(ChangeOp::LINK, from);
+	c.table = "links";
+	c.linked_id = "100" + to;
+	c.linked_key = "SUP-" + to;
+	c.link_type = "Blocks";
+	c.link_outward = outward;
+	return c;
+}
+
+std::string LinksOf(const std::string &number, const std::vector<std::string> &links) {
+	return Issue(number, R"("issuelinks":[)" + Joined(links) + "]");
+}
+
+std::string Entry(const std::string &id, const std::string &end, const std::string &other) {
+	return R"({"id":")" + id + R"(","type":{"name":"Blocks","inward":"is blocked by","outward":"blocks"},")" + end +
+	       R"(":{"id":"100)" + other + R"(","key":"SUP-)" + other + "\"}}";
+}
+
+TEST_CASE("a link", "[flush][link]") {
+	Play play({Link("7", "8")});
+	const std::string look = "READ 1 [project,updated,issuelinks]", back = "READ_BACK 1 [issuelinks]";
+	const auto both = [](const std::vector<std::string> &links) {
+		return Answer(200, Issues({LinksOf("7", links), Issue("8", R"("issuelinks":[])")}));
+	};
+	Reply created = Answer(201);
+	play.Login();
+	SECTION("made and read back") {
+		play.On(look, both({})).On("SEND 1 look_again", created);
+		play.On(back, Answer(200, Issues({LinksOf("7", {Entry("5", "outwardIssue", "8")})}))).End();
+		CHECK(play.Outcomes() == "applied matched");
+		CHECK(play.flush.TouchedIssues() == std::vector<std::string> {"1007", "1008"});
+	}
+	SECTION("the other way round is something else") {
+		play.On(look, both({})).On("SEND 1 look_again", created);
+		play.On(back, Answer(200, Issues({LinksOf("7", {Entry("5", "inwardIssue", "8")})}))).End();
+		CHECK(play.Outcomes() == "applied different");
+	}
+	SECTION("lost, and there now") {
+		play.On(look, both({})).On("SEND 1 look_again", Lost());
+		play.On(back, Answer(200, Issues({LinksOf("7", {Entry("5", "outwardIssue", "8")})}))).End();
+		CHECK(play.Outcomes() == "applied matched");
+		CHECK(play.C(1).child_id == "5");
+	}
+	SECTION("lost, but it was there before") {
+		play.On(look, both({Entry("5", "outwardIssue", "8")})).On("SEND 1 look_again", Lost());
+		CHECK(play.Rest().empty());
+		CHECK(play.Outcomes() == "unknown");
+	}
+	SECTION("the other end is gone") {
+		play.On(look, Answer(200, Issues({LinksOf("7", {})}))).End();
+		CHECK(play.C(1).error_message == "not sent: SUP-8 is gone, or this login may no longer see it");
+	}
+	SECTION("the other end left PROJECTS") {
+		play.On(look, Answer(200, Issues({LinksOf("7", {}), InHr("8")}))).End();
+		CHECK(play.C(1).error_message == "not sent: SUP-8 is now in project HR");
 	}
 }
 

@@ -455,5 +455,17 @@ std::string BodyOfWorklog(const StagedChange &change, const std::string &commit_
 	return BodyOfChild(change, commit_id);
 }
 
+std::string BodyOfLink(const StagedChange &change) {
+	auto doc = NewDoc();
+	auto root = yyjson_mut_obj(doc.get());
+	AddText(doc.get(), yyjson_mut_obj_add_obj(doc.get(), root, "type"), "name", change.link_type);
+	// Jira's inwardIssue is the one that then "blocks": the one with the outward phrase (J-53)
+	const auto &source = change.link_outward ? change.issue_id : change.linked_id;
+	const auto &target = change.link_outward ? change.linked_id : change.issue_id;
+	AddText(doc.get(), yyjson_mut_obj_add_obj(doc.get(), root, "inwardIssue"), "id", source);
+	AddText(doc.get(), yyjson_mut_obj_add_obj(doc.get(), root, "outwardIssue"), "id", target);
+	return Write(doc.get(), root);
+}
+
 } // namespace jira
 } // namespace duckdb

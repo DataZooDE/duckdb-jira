@@ -6,6 +6,7 @@
 #include "jira_names.hpp"
 #include "jira_register.hpp"
 #include "jira_write.hpp"
+#include "jira_write_children.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -431,7 +432,11 @@ public:
 	// DuckDB plans before it looks whether the database is read-only.
 	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &planner, LogicalInsert &op,
 	                             optional_ptr<PhysicalOperator> source) override {
-		return PlanIssueInsert(planner, op, source, CheckInsert(op).Target());
+		CheckInsert(op);
+		if (IsChildTable(op.table)) {
+			return PlanChildInsert(planner, op, source, {Options(), nullptr});
+		}
+		return PlanIssueInsert(planner, op, source, op.table.Cast<IssuesTable>().Target());
 	}
 	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &planner, LogicalUpdate &op,
 	                             PhysicalOperator &source) override {
@@ -477,10 +482,9 @@ public:
 	}
 
 private:
-	IssuesTable &CheckInsert(LogicalInsert &op) {
+	void CheckInsert(LogicalInsert &op) {
 		CheckWritable();
-		const auto issues = dynamic_cast<IssuesTable *>(&op.table);
-		if (!issues) {
+		if (!IsChildTable(op.table) && !dynamic_cast<IssuesTable *>(&op.table)) {
 			throw NotImplementedException("INSERT INTO " + duckdb_compat::Str(op.table.name) +
 			                              " is not supported yet on an attached Jira site");
 		}
@@ -488,7 +492,6 @@ private:
 			throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them "
 			                      "with SELECT key FROM jira_last_commit()");
 		}
-		return *issues;
 	}
 	void CheckUpdate(LogicalUpdate &op) {
 		CheckWritable();
@@ -513,7 +516,7 @@ private:
 	}
 	static void OnlyIssues(const string &statement, TableCatalogEntry &table) {
 		const auto name = duckdb_compat::Str(table.name);
-		if (name == "comments" || name == "worklogs") {
+		if (IsChildTable(table)) {
 			throw BinderException("Jira " + name + " can only be inserted here. Change one with jira_request; "
 			                      "deleting one needs a catalog with ALLOW_DELETE");
 		}

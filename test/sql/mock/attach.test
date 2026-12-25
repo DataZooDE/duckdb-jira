@@ -346,9 +346,9 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 foreach catalog jw jd
 
 statement error
-INSERT INTO ${catalog}.comments (issue_key, body) VALUES ('DEV-1', 'x');
+INSERT INTO ${catalog}.projects (key) VALUES ('NEW');
 ----
-Not implemented Error: INSERT INTO comments is not supported yet on an attached Jira site
+Not implemented Error: INSERT INTO projects is not supported yet on an attached Jira site
 
 statement error
 UPDATE ${catalog}.issues SET status = {'name': 'Done'} WHERE key = 'DEV-1';

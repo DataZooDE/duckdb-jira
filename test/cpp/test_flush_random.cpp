@@ -683,7 +683,8 @@ void PlayOne(Rng &rng) {
 				}
 				const auto &issue = world.issues[c.issue_id];
 				const bool text = c.op == ChangeOp::UPDATE && c.fields[0].id == "description";
-				const bool looks = c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION || text;
+				const bool looks = c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION || c.op == ChangeOp::COMMENT ||
+				                   text;
 				REQUIRE(step.look_again == looks);
 				if (looks) {
 					REQUIRE((options.projects.ids.empty() || issue.project == "10000"));

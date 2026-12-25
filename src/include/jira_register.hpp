@@ -13,6 +13,7 @@
 namespace duckdb {
 
 class ExtensionLoader;
+class TableCatalogEntry;
 
 namespace jira {
 

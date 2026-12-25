@@ -362,6 +362,24 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`contains(<list>, column)` is read as `IN`:** DuckDB 1.5 plans `issue_id IN getvariable('ids')` so, and every issue would be read. `NOT contains` is
   `NOT IN` only if the list has a value; a NULL in it equals nothing. With an empty list of ids or keys no issue is read.
 
+## New comments, worklogs and links (packages 11 and 12 of the writes)
+
+- **A comment only where no customer can be.** It is staged only for projects of the type `software` or `business`;
+  `service_desk`, every other type and a type that cannot be read are refused. A list of the forbidden would let a new kind
+  of project through.
+- **A comment is sent right after a look at its issue**, like a delete: an issue that is in another project than the
+  statement saw is not commented (`rejected`, `not sent: ...`). This costs one read per comment.
+- **A link needs both ends inside `PROJECTS`**, while staging and at COMMIT: it changes both issues.
+- **A relation that reads the same from both ends** (`relates to`) is taken as the outward phrase. One phrase of two types,
+  or of both directions, is refused.
+- **A link is looked up right before and read back after it.** `POST /issueLink` answers 201 without a body (from
+  Atlassian's API document, **not checked**). A lost one is `applied` only if it is there now and was not before; otherwise
+  `unknown`.
+- **A column that cannot be written is refused**, such as the `visibility` of a comment: dropped silently, the comment would
+  be open to more readers than the statement said.
+- **UPDATE and DELETE of the three tables** reach the catalog because their scans name their table entry (`FixedTableBind`);
+  before, DuckDB refused them in its own words.
+
 ## Changelog (package 4B)
 
 - **A block of up to 1000 issues is paged by token.** A change is kept once (by issue and change id), so a change that a new one pushed to the next page is not

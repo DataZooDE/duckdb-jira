@@ -137,7 +137,11 @@ private:
 	std::vector<std::string> Issues(const Step &step) const {
 		std::vector<std::string> ids;
 		for (auto i : step.changes) {
-			ids.push_back(flush.Changes().at(i).issue_id);
+			auto &change = flush.Changes().at(i);
+			ids.push_back(change.issue_id);
+			if (step.kind == Step::Kind::READ && change.op == ChangeOp::LINK) { // the other end, too
+				ids.push_back(change.linked_id);
+			}
 		}
 		return ids;
 	}
@@ -188,6 +192,8 @@ private:
 			return api->Comment(change.issue_id, BodyOfComment(change, commit_id));
 		case ChangeOp::WORKLOG:
 			return api->Worklog(change.issue_id, BodyOfWorklog(change, commit_id), step.silent);
+		case ChangeOp::LINK:
+			return api->Link(BodyOfLink(change));
 		default:
 			throw InternalException("jira: a change that cannot be sent");
 		}

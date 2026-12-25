@@ -11,6 +11,7 @@
 #include "jira_encode.hpp"
 #include "jira_error.hpp"
 #include "jira_json.hpp"
+#include "jira_links.hpp"
 #include "jira_transitions.hpp"
 #include "jira_verify.hpp"
 
@@ -171,7 +172,9 @@ bool IsText(const SentField &field) {
 
 //! What was read of the issue right before must still be so when this is sent.
 bool MustLook(const StagedChange &c) {
-	return c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION ||
+	// a comment: its issue may have moved to where customers see it; a link: whether it is there already
+	return c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION || c.op == ChangeOp::COMMENT ||
+	       c.op == ChangeOp::LINK ||
 	       (c.op == ChangeOp::UPDATE && std::any_of(c.fields.begin(), c.fields.end(), IsText));
 }
 
@@ -219,6 +222,23 @@ bool RowOf(yyjson_val *entry, const std::string &commit_id, size_t &seq) {
 	return marker && ReadMarker(Write(marker), commit, seq) && commit == commit_id;
 }
 
+//! The id of the link that the change makes, among those of its issue; empty: not there. False: unreadable.
+bool FindLink(yyjson_val *issue, const StagedChange &c, std::string &id) {
+	std::vector<IssueLink> links;
+	std::string error;
+	id.clear();
+	if (!ReadIssueLinks(JsonMember(JsonMember(issue, "fields"), "issuelinks"), c.issue_id, links, error)) {
+		return false;
+	}
+	const auto direction = c.link_outward ? LinkDirection::OUTWARD : LinkDirection::INWARD;
+	for (auto &link : links) {
+		if (link.direction == direction && link.linked_id == c.linked_id && JsonText(link.type, "name") == c.link_type) {
+			id = link.id;
+		}
+	}
+	return true;
+}
+
 //! What an answer to a change says, before it is known whose login it was for (P-8).
 enum class Meaning { MADE, REFUSED, PUT_OFF, UNCLEAR };
 
@@ -239,6 +259,7 @@ enum class Purpose {
 	SETTLE_CREATED, //
 	SETTLE_CHILD,   //
 	CHECK_MOVED,    //!< transitions, at the end
+	CHECK_LINKS,    //
 	CHECK_CREATED   //
 };
 
@@ -295,13 +316,15 @@ struct Settling {
 struct Flush::State {
 	State(std::vector<StagedChange> changes_p, FlushOptions options_p)
 	    : changes(std::move(changes_p)), options(std::move(options_p)), sent(changes.size(), false),
-	      silent(changes.size(), false), request(changes.size(), 0), before(changes.size()), causes(changes.size()) {
+	      silent(changes.size(), false),
+	      linked_before(changes.size(), false), request(changes.size(), 0), before(changes.size()), causes(changes.size()) {
 	}
 
 	std::vector<StagedChange> changes;
 	FlushOptions options;
 
 	std::vector<bool> sent, silent;
+	std::vector<bool> linked_before; //!< the link was there when its issue was read
 	std::vector<size_t> request;     //!< which one carried it: the created issues of one are read together
 	std::vector<std::string> before; //!< `updated` before an edit
 	std::vector<std::string> causes; //!< why it is unknown
@@ -383,6 +406,9 @@ struct Flush::State {
 			issues[c.issue_id].broken = true;
 		} else if (sent[i]) {
 			issues[c.issue_id].current = false;
+		}
+		if (c.op == ChangeOp::LINK && sent[i] && status == ChangeStatus::APPLIED) {
+			issues[c.linked_id].current = false;
 		}
 	}
 
@@ -635,10 +661,6 @@ struct Flush::State {
 			}
 			return Send(together);
 		}
-		if (c.op == ChangeOp::LINK) {
-			HoldBack(i, "links cannot be written yet");
-			return false;
-		}
 		auto &issue = issues[c.issue_id];
 		if (issue.broken) {
 			Skip(i, "an earlier change of " + KeyOf(c) + " was not applied");
@@ -684,8 +706,15 @@ struct Flush::State {
 			return true;
 		}
 		if (!options.projects.Allows(issue.present.project_id)) {
-			HoldBack(i, KeyOf(c) + " is now in project " +
-			                (issue.project_key.empty() ? issue.present.project_id : issue.project_key));
+			HoldBack(i, KeyOf(c) + " is now in project " + ProjectName(issue));
+			return false;
+		}
+		if (c.op == ChangeOp::COMMENT && issue.present.project_id != c.seen.project_id) {
+			HoldBack(i, KeyOf(c) + " is now in project " + ProjectName(issue) +
+			                ", where a new comment may be shown to a customer: run the statement again");
+			return false;
+		}
+		if (c.op == ChangeOp::LINK && !OtherEndAllows(i)) {
 			return false;
 		}
 		const auto changed = look ? ChangedByOthers(c, issue) : std::string();
@@ -697,6 +726,27 @@ struct Flush::State {
 			return false;
 		}
 		return Send({i});
+	}
+
+	static std::string ProjectName(const IssueState &issue) {
+		return issue.project_key.empty() ? issue.present.project_id : issue.project_key;
+	}
+
+	//! A link changes both of its issues.
+	bool OtherEndAllows(size_t i) {
+		auto &c = changes[i];
+		auto &other = issues[c.linked_id];
+		const auto key = c.linked_key.empty() ? "issue " + c.linked_id : c.linked_key;
+		if (other.deleted) {
+			HoldBack(i, "this COMMIT has deleted " + key + " already");
+		} else if (other.gone) {
+			HoldBack(i, key + " is gone, or this login may no longer see it");
+		} else if (!options.projects.Allows(other.present.project_id)) {
+			HoldBack(i, key + " is now in project " + ProjectName(other));
+		} else {
+			return true;
+		}
+		return false;
 	}
 
 	std::string ExpectedStatus(const StagedChange &c) {
@@ -789,8 +839,11 @@ struct Flush::State {
 			step.fields.push_back("updated");
 		}
 		if (MustLook(c)) {
+			if (c.op == ChangeOp::LINK) {
+				step.fields.push_back("issuelinks");
+			}
 			for (auto &field : c.fields) {
-				if (IsText(field)) {
+				if (IsText(field) && c.op != ChangeOp::COMMENT) { // a new text overwrites nothing
 					AddOnce(step.fields, field.id);
 				}
 			}
@@ -950,6 +1003,9 @@ struct Flush::State {
 		case Purpose::CHECK_MOVED:
 			Moved(step, reply, what.purpose == Purpose::CHECK_MOVED);
 			break;
+		case Purpose::CHECK_LINKS:
+			CheckLinks(step, reply);
+			break;
 		case Purpose::CHECK_UPDATED:
 			CheckUpdated(reply);
 			break;
@@ -1057,7 +1113,34 @@ struct Flush::State {
 				return;
 			}
 		}
+		if (changes[first].op == ChangeOp::LINK && !LookedAtLink(first, brought, page, fail)) {
+			return;
+		}
 		head.looked = true;
+	}
+
+	template <class FAIL>
+	bool LookedAtLink(size_t i, const std::map<std::string, yyjson_val *> &brought, const FetchedPage &page,
+	                  const FAIL &fail) {
+		auto &c = changes[i];
+		const auto own = brought.find(c.issue_id), other = brought.find(c.linked_id);
+		if (own != brought.end()) {
+			std::string id;
+			if (!FindLink(own->second, c, id)) {
+				fail("its links cannot be read");
+				return false;
+			}
+			linked_before[i] = !id.empty();
+		}
+		if (other != brought.end()) {
+			Remember(other->second, issues[c.linked_id]);
+		} else if (std::find(page.again.begin(), page.again.end(), c.linked_id) == page.again.end()) {
+			issues[c.linked_id].gone = true;
+		} else {
+			fail(Redacted(page.why));
+			return false;
+		}
+		return true;
 	}
 
 	static int HttpStatusOf(const Reply &reply) {
@@ -1073,6 +1156,9 @@ struct Flush::State {
 		std::vector<std::string> ids;
 		for (auto i : step.changes) {
 			ids.push_back(changes[i].issue_id);
+			if (step.kind == Step::Kind::READ && changes[i].op == ChangeOp::LINK) {
+				ids.push_back(changes[i].linked_id);
+			}
 		}
 		auto body = reply.body;
 		if (!ReadFetchedPage(std::move(body), ids, jira::Asked::IDS, ProjectScope(), page, error)) {
@@ -1141,6 +1227,9 @@ struct Flush::State {
 		if (c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION) {
 			return status == 204;
 		}
+		if (c.op == ChangeOp::LINK) {
+			return status == 201; // without a body
+		}
 		if (status != (c.op == ChangeOp::UPDATE ? 200 : 201)) {
 			return false;
 		}
@@ -1155,7 +1244,8 @@ struct Flush::State {
 			return Meaning::PUT_OFF;
 		}
 		if (reply.kind != Reply::Kind::ANSWERED || status < 200 || (status >= 300 && status < 400) || status >= 500 ||
-		    (!reply.json && status != 204)) {
+		    (!reply.json && status != 204 &&
+		     !(status == 201 && reply.body.empty() && changes[step.changes[0]].op == ChangeOp::LINK))) {
 			return Meaning::UNCLEAR;
 		}
 		if (status == 429) {
@@ -1291,6 +1381,9 @@ struct Flush::State {
 	void Made(size_t i, const Reply &reply) {
 		auto &c = changes[i];
 		auto &issue = issues[c.issue_id];
+		if (c.op == ChangeOp::LINK) {
+			return; // read back at the end
+		}
 		if (c.op == ChangeOp::DELETE) {
 			issue.deleted = true;
 		} else if (c.op == ChangeOp::TRANSITION) {
@@ -1392,12 +1485,65 @@ struct Flush::State {
 		return positions;
 	}
 
+	static bool IsUnchecked(const StagedChange &c, ChangeOp op) {
+		return c.op == op && c.status == ChangeStatus::APPLIED && c.verification == Verification::NONE;
+	}
+
+	//! One link for each issue with links to read back: an issue is asked for once.
+	std::vector<size_t> UncheckedLinks() const {
+		std::vector<size_t> positions;
+		std::set<std::string> met;
+		for (size_t i = 0; i < changes.size() && positions.size() < MAX_ISSUES; i++) {
+			if (IsUnchecked(changes[i], ChangeOp::LINK) && met.insert(changes[i].issue_id).second) {
+				positions.push_back(i);
+			}
+		}
+		return positions;
+	}
+
+	void CheckLinks(const Step &step, const Reply &reply) {
+		FetchedPage page;
+		std::string error;
+		const bool usable = Fetch(step, reply, page, error);
+		if (reply.kind != Reply::Kind::ANSWERED) {
+			unread = error;
+		}
+		for (auto asked_for : step.changes) {
+			const auto id = changes[asked_for].issue_id;
+			yyjson_val *stored = nullptr;
+			for (auto entry : page.issues) {
+				stored = JsonText(entry, "id") == id ? entry : stored;
+			}
+			for (size_t i = 0; i < changes.size(); i++) {
+				auto &c = changes[i];
+				if (!IsUnchecked(c, ChangeOp::LINK) || c.issue_id != id) {
+					continue;
+				}
+				std::string link;
+				if (!stored || !FindLink(stored, c, link)) {
+					NotReadBack(i, usable ? "Jira did not bring the links of " + KeyOf(c) : error);
+				} else if (link.empty()) {
+					c.verification = Verification::DIFFERENT;
+					Note(i, "Jira does not show the link on " + KeyOf(c));
+				} else {
+					c.verification = Verification::MATCHED;
+					c.child_id = link;
+				}
+			}
+		}
+	}
+
 	bool NextCheck() {
 		if (!unread.empty()) {
 			return false;
 		}
 		auto step = Ask(Step::Kind::READ_BACK, Unchecked(ChangeOp::TRANSITION));
 		auto purpose = Purpose::CHECK_MOVED;
+		if (step.changes.empty()) {
+			step = Ask(Step::Kind::READ_BACK, UncheckedLinks());
+			step.fields = {"issuelinks"};
+			purpose = Purpose::CHECK_LINKS;
+		}
 		if (step.changes.empty()) {
 			step = Ask(Step::Kind::READ_MARKERS, Unchecked(ChangeOp::INSERT));
 			step.fields = {"summary"};
@@ -1544,6 +1690,8 @@ struct Flush::State {
 			}
 			if (c.op == ChangeOp::DELETE) {
 				step.fields = {"project"};
+			} else if (c.op == ChangeOp::LINK) {
+				step.fields = {"issuelinks"};
 			}
 			Give(c.op == ChangeOp::DELETE ? Purpose::SETTLE_GONE : Purpose::SETTLE_VALUES, step);
 		}
@@ -1584,6 +1732,15 @@ struct Flush::State {
 			if (what.purpose == Purpose::SETTLE_GONE) {
 				if (login == LoginVerdict::PROVEN && page.gone == 1) {
 					settling.ask_project = true;
+					return;
+				}
+			} else if (c.op == ChangeOp::LINK) {
+				std::string link;
+				// one that was there before proves nothing
+				if (!linked_before[i] && !page.issues.empty() && FindLink(page.issues[0], c, link) && !link.empty()) {
+					Found(i, "reading " + KeyOf(c) + " showed that the link was made");
+					c.verification = Verification::MATCHED;
+					c.child_id = link;
 					return;
 				}
 			} else if (!page.issues.empty() &&
@@ -1822,6 +1979,9 @@ std::vector<std::string> Flush::TouchedIssues() const {
 		const bool changed = c.status == ChangeStatus::UNKNOWN || (c.status == ChangeStatus::APPLIED && state->sent[i]);
 		if (changed && c.op != ChangeOp::INSERT && !c.issue_id.empty()) {
 			AddOnce(ids, c.issue_id);
+			if (c.op == ChangeOp::LINK) {
+				AddOnce(ids, c.linked_id);
+			}
 		}
 	}
 	for (auto &id : state->created) {

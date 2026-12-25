@@ -24,6 +24,9 @@ public:
 	virtual Request Comment(const std::string &issue_id, const std::string &body) const = 0;
 	virtual Request Worklog(const std::string &issue_id, const std::string &body, bool silent) const = 0;
 
+	virtual Request Link(const std::string &body) const = 0;
+
+	virtual Request LinkTypes() const = 0;
 	virtual Request Permissions(const std::string &project_id) const = 0;
 	virtual Request Project(const std::string &project_id) const = 0;
 	//! Of one issue, with their fields.

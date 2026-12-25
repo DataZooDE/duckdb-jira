@@ -348,3 +348,16 @@ TEST_CASE("the bodies of the writes", "[encode]") {
 	      R"({"timeSpentSeconds":3600,"started":"2026-01-05T09:30:45.123+0000",)"
 	      R"("properties":[{"key":"duckdb-jira","value":{"commit":"c1","row":4}}]})");
 }
+
+TEST_CASE("the body of a link: the issue that has the outward phrase is the inwardIssue of Jira", "[encode]") {
+	StagedChange c;
+	c.op = ChangeOp::LINK;
+	c.issue_id = "10001";
+	c.linked_id = "10002";
+	c.link_type = "Blocks";
+	CHECK(BodyOfLink(c) ==
+	      R"({"type":{"name":"Blocks"},"inwardIssue":{"id":"10001"},"outwardIssue":{"id":"10002"}})");
+	c.link_outward = false;
+	CHECK(BodyOfLink(c) ==
+	      R"({"type":{"name":"Blocks"},"inwardIssue":{"id":"10002"},"outwardIssue":{"id":"10001"}})");
+}

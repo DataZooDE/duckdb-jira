@@ -59,6 +59,13 @@ public:
 		return Send("POST", "/issue/" + Issue(issue_id) + "/worklog" + Silently(silent, "?notifyUsers=false"), body);
 	}
 
+	Request Link(const std::string &body) const override {
+		return Send("POST", "/issueLink", body);
+	}
+
+	Request LinkTypes() const override {
+		return Send("GET", "/issueLinkType", "");
+	}
 	Request Permissions(const std::string &project_id) const override {
 		return Send("GET",
 		            "/mypermissions?projectId=" + ProjectId(project_id) +
