@@ -479,3 +479,12 @@ The search answer can also carry `warnings`, among them that the result was cut 
   extension-ci-tools' matrix: what is published is what was loaded.
 - **GitHub's own runners**, which cost a public repository nothing.
 - **No wasm** (datazoo-http has no Emscripten build) and **no MinGW** (vcpkg's OpenSSL port is fragile there).
+
+## Claude Code plugin
+
+| Decision | Reason |
+|---|---|
+| The plugin (`plugins/jira`) holds skills only: no hooks, MCP servers or scripts. | A plugin runs on users' machines with their API token at hand; text is all an assistant needs to write correct SQL. |
+| The skills are checked by `make test_skills`: names against the build, a Rules block, a deny-list, and their SQL against the mock; quoted refusals run as `-- refused: <text>` blocks. | A wrong name in a skill becomes wrong SQL on a user's machine. |
+| The skills describe writing as it is once a real site can be attached writable; until then `ATTACH` refuses that. The marketplace serves the default branch, so `main` shows them as soon as they are merged. | One text for one state; a second version for the closed state would be thrown away. |
+| No counterpart of `servicenow-platform`. | `jira_query` and `jira_request` are covered by jira-query and jira-write. |

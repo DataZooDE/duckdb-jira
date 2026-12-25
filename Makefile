@@ -35,8 +35,8 @@ TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test test_duckdb
 test: release check_scripts unit_test test_duckdb mock_test mock_contract
-test_duckdb: release test_release decode_test site_test test_mock test_stories test_readme test_examples smoke_loadable \
-  test_e2e test_ducklake
+test_duckdb: release test_release decode_test site_test test_mock test_stories test_readme test_skills test_examples \
+  smoke_loadable test_e2e test_ducklake
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -123,6 +123,11 @@ cloud_stories: release
 .PHONY: test_readme
 test_readme: release
 	scripts/run_readme_tests.sh
+
+# The Claude Code plugin (plugins/jira): its names and rules against the build, its SQL in a stock CLI against the mock.
+.PHONY: test_skills
+test_skills: release
+	scripts/run_skills_tests.sh
 
 # examples/: every step against the mock, the results against the data set, the README's blocks against the run.
 .PHONY: test_examples

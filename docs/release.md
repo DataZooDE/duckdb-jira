@@ -13,6 +13,8 @@ The first release is read-only. A release is a tag `vYYYY.MM.DD` on `main`; the 
 
 - [ ] Set `JIRA_VERSION` in `src/ext/jira_extension.cpp` (it is `jira_version()`, the metadata of the built file and the
       telemetry) and `extension.version` in `docs/community/description.yml`. `make check_scripts` fails if they differ.
+- [ ] Give the Claude Code plugin the same version: `plugins/jira/.claude-plugin/plugin.json` and the frontmatter and text
+      of `plugins/jira/skills/*/SKILL.md`. `make test_skills` fails if the manifest or a frontmatter differ.
 - [ ] DuckDB versions are not set here: the build takes the tag of the `duckdb` submodule, the workflows name v2.0.1 and
       v1.5.6 (`scripts/check_duckdb_pin.sh`).
 

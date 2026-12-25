@@ -48,7 +48,7 @@ docs:
     `changelog`, `statuses`, `links`.
 
     Functions: `jira_ping`, `jira_query` (your own JQL), `jira_approximate_count`, `jira_describe`,
-    `jira_refresh_metadata`, `jira_request` (the rest of the REST API, reading), `jira_adf_text`,
+    `jira_refresh_metadata`, `jira_request` (the rest of the REST API, reading), `jira_sync`, `jira_adf_text`,
     `jira_conversion_failures`, `jira_version`.
 
     `jira_sync` keeps a copy of issues, comments, worklogs, changelog or links up to date in a table of your own database:
