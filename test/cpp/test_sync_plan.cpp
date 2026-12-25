@@ -314,17 +314,6 @@ TEST_CASE("the fate of an issue, for every combination of the proofs", "[sync]")
 	}
 }
 
-TEST_CASE("the changes that Jira did not bring", "[sync]") {
-	using Ids = std::vector<std::string>;
-	CHECK(MissingChanges({}, {}) == Ids {});
-	CHECK(MissingChanges({}, {"1"}) == Ids {});
-	CHECK(MissingChanges({"1", "2"}, {"3", "2", "1"}) == Ids {});
-	CHECK(MissingChanges({"9", "10", "2"}, {"10", "11"}) == Ids {"9", "2"});
-	CHECK(MissingChanges({"1", "2"}, {}) == Ids {"1", "2"});
-	// a change of three fields is three rows; as many ids as before do not mean the same ones
-	CHECK(MissingChanges({"1", "1", "1", "2", "2"}, {"2", "3", "3", "3"}) == Ids {"1"});
-}
-
 namespace {
 
 //! Losses by the key of the project; its id is "id-" and the key.

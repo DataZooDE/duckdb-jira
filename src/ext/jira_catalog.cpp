@@ -700,7 +700,9 @@ std::map<string, string> VisibleProjects(ClientContext &context, Site &site) {
 		text += "The closest of the " + to_string(keys.size()) + " it can see: " + keys[0] + ", " + keys[1] + ", " +
 		        keys[2];
 	}
-	throw BinderException(text);
+	// a mirror of it finds out at its next run
+	throw BinderException(text + ". If it was deleted, leave it out of PROJECTS; a mirror then asks for "
+	                             "accept_missing_projects");
 }
 
 ProjectScope Scope(ClientContext &context, Site &site, const vector<string> &wanted) {

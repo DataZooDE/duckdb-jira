@@ -1,0 +1,691 @@
+# name: test/sql/mock/sync_unread.test
+# description: P-3b, P-3c: Jira leaves out an issue without a word, at any request of a run; no row of it goes, and its change comes with the next run at the latest
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+# --- issues, a normal run
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO issues() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM issues();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id FROM lake.main.issues;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM issues();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id FROM lake.main.issues)), (SELECT count(*) > 0 FROM lake.main.issues WHERE id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM issues();
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- issues, a refresh
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO issues() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM issues();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id FROM lake.main.issues;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM issues();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id FROM lake.main.issues)), (SELECT count(*) > 0 FROM lake.main.issues WHERE id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM issues();
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- comments, a normal run
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO comments() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'comments', target := 'lake.main.comments');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM comments();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.comments;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM comments();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.comments)), (SELECT count(*) > 0 FROM lake.main.comments WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM comments();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.comments EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM j.comments));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- comments, a refresh
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.comments;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO comments() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'comments', target := 'lake.main.comments', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM comments();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.comments;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM comments();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.comments)), (SELECT count(*) > 0 FROM lake.main.comments WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM comments();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.comments EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM j.comments));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- worklogs, a normal run
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO worklogs() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'worklogs', target := 'lake.main.worklogs');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM worklogs();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.worklogs;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM worklogs();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.worklogs)), (SELECT count(*) > 0 FROM lake.main.worklogs WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM worklogs();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.worklogs EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM j.worklogs));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- worklogs, a refresh
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.worklogs;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO worklogs() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'worklogs', target := 'lake.main.worklogs', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM worklogs();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.worklogs;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM worklogs();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.worklogs)), (SELECT count(*) > 0 FROM lake.main.worklogs WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM worklogs();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.worklogs EXCEPT ALL SELECT * FROM lake.main.worklogs) UNION ALL (SELECT * FROM lake.main.worklogs EXCEPT ALL SELECT * FROM j.worklogs));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- changelog, a normal run
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO changelog() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'changelog', target := 'lake.main.changelog');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM changelog();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.changelog;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM changelog();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.changelog)), (SELECT count(*) > 0 FROM lake.main.changelog WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM changelog();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.changelog EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM j.changelog));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- changelog, a refresh
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.changelog;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO changelog() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'changelog', target := 'lake.main.changelog', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM changelog();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.changelog;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM changelog();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.changelog)), (SELECT count(*) > 0 FROM lake.main.changelog WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM changelog();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.changelog EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM j.changelog));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- links, a normal run
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO links() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'links', target := 'lake.main.links');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM links();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.links;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM links();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.links)), (SELECT count(*) > 0 FROM lake.main.links WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM links();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.links EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM j.links));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- links, a refresh
+
+foreach skip 0 1 2
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.links;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO links() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'links', target := 'lake.main.links', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "Before"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+FROM links();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS SELECT id, issue_id FROM lake.main.links;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_comment": "SUP-2"}, {"add_worklog": "SUP-2"}, {"edit": "SUP-2", "fields": {"summary": "After"}}, {"add_link": "SUP-2", "to": "SUP-3"}]');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": ${skip}}, {"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 0}]');
+
+query I
+SELECT note IS NULL OR note LIKE '%(10034); it stays, and the next run reads it again' FROM links();
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM (FROM memory.main.kept EXCEPT ALL SELECT id, issue_id FROM lake.main.links)), (SELECT count(*) > 0 FROM lake.main.links WHERE issue_id = '10034');
+----
+0	true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+FROM links();
+
+query I
+SELECT count(*) FROM ((SELECT * FROM j.links EXCEPT ALL SELECT * FROM lake.main.links) UNION ALL (SELECT * FROM lake.main.links EXCEPT ALL SELECT * FROM j.links));
+----
+0
+
+query I
+SELECT count(*) FROM lake._jira.sync_issues WHERE read_again;
+----
+0
+
+endloop
+
+# --- when only the comments are read: the text
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP SCHEMA lake._jira CASCADE;
+
+statement ok
+DROP TABLE lake.main.comments;
+
+statement ok
+CREATE OR REPLACE MACRO comments() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'comments', target := 'lake.main.comments');
+
+statement ok
+FROM comments();
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_comment": "SUP-2"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": 1, "times": 9}]');
+
+query III
+SELECT inserted, deleted, note FROM comments();
+----
+0	0	Jira left out 1 issue without saying why (10034); it stays, and the next run reads it again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query III
+SELECT inserted, deleted, note FROM comments();
+----
+1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0
+
+# and a first load: they are missing, and the run says so
+
+statement ok
+DROP SCHEMA lake._jira CASCADE;
+
+statement ok
+DROP TABLE lake.main.comments;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "omit": ["10034"], "skip": 1, "times": 9}]');
+
+query II
+SELECT mode, note FROM comments();
+----
+full	Jira left out 1 issue without saying why (10034); it is missing here, and the next run reads it again
+
+query I
+SELECT count(*) FROM lake.main.comments WHERE issue_id = '10034';
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query II
+SELECT mode, note FROM comments();
+----
+incremental	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.comments WHERE true) EXCEPT ALL SELECT * FROM lake.main.comments) UNION ALL (SELECT * FROM lake.main.comments EXCEPT ALL SELECT * FROM (SELECT * FROM j.comments WHERE true)));
+----
+0

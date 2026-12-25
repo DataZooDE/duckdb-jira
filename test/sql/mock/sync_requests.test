@@ -1,0 +1,166 @@
+# name: test/sql/mock/sync_requests.test
+# description: what a run asks Jira, and in which order; nothing but reads
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP');
+
+# jql/parse: once for the run, once by the scan, once more at the end, when a sprint that the query names can be gone
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	40	40	0	0	0	0	0	NULL
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field, jql/parse, jql/parse, search/jql, issue/bulkfetch, jql/parse
+
+# a night without changes: the window has one issue
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	1	0	0	1	0	0	0	NULL
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field, jql/parse, jql/parse, search/jql, issue/bulkfetch, search/jql, jql/parse
+
+# a deleted issue: both proofs, and after them the projects
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "SUP-3"}');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	1	0	0	1	0	1	0	NULL
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field, jql/parse, jql/parse, search/jql, issue/bulkfetch, search/jql, issue/bulkfetch, search/jql reconciled, project/search, project/search, jql/parse
+
+# one that the search does not list is read by its id, which needs no search
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"unlist": ["SUP-4"]}');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	0	2	0	0	0	NULL
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field, jql/parse, jql/parse, search/jql, issue/bulkfetch, search/jql, issue/bulkfetch, search/jql reconciled, project/search, project/search, issue/bulkfetch, jql/parse
+
+# jira_pushdown of the caller changes nothing
+
+statement ok
+SET jira_pushdown = false;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	0	2	0	0	0	NULL
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field, jql/parse, jql/parse, search/jql, issue/bulkfetch, search/jql, issue/bulkfetch, search/jql reconciled, project/search, project/search, issue/bulkfetch, jql/parse
+
+statement ok
+RESET jira_pushdown;
+
+# without a query nothing is parsed, and without a comparison nothing is listed twice
+
+statement ok
+CREATE MACRO all_of_them() AS TABLE FROM jira_sync('j', 'issues', target := 'lake.main.whole', reconcile_every := NULL);
+
+statement ok
+FROM all_of_them();
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+FROM all_of_them();
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field, search/jql, issue/bulkfetch
+
+# a run that is refused asks for nothing else
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.whole', fields := ['summary']);
+----
+jira_sync: lake.main.whole mirrors the fields all, not summary; use another target, or full := true to load it anew
+
+query I
+SELECT string_agg(replace(r->>'$.path', '/rest/api/3/', '') || CASE WHEN (r->'$.body.reconcileIssues') IS NOT NULL THEN ' reconciled' ELSE '' END, ', ' ORDER BY n) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r, generate_subscripts(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]'), 1) AS n) WHERE (r->>'$.path') NOT LIKE '/__mock/%';
+----
+myself, field
+
+# one thread is enough, though the run holds it
+
+statement ok
+SET threads = 1;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "SUP-5", "fields": {"summary": "One thread"}}, {"add_issues": 150, "project": "SUP"}]');
+
+query II
+SELECT inserted, updated FROM mirror();
+----
+150	1
+
+statement ok
+RESET threads;

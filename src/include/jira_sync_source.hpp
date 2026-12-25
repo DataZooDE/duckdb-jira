@@ -41,6 +41,7 @@ void ListIssueIds(ClientContext &context, const SyncStart &start, const ProjectS
 struct FoundIssue {
 	string project_id, project_key;
 	bool archived; //!< the issue itself; whether its project is, ProjectsNow says
+	int64_t updated; //!< NO_TIME if Jira did not say it
 };
 
 //! The first proof: issue/bulkfetch, without PROJECTS. Those that Jira does not bring are missing in the result. One

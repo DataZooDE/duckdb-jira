@@ -139,9 +139,5 @@ void CheckLosses(const Losses &losses, const SyncOptions &options, const std::st
 //! What the run says about the projects that were dropped; empty if none were.
 std::string NoteOfDropped(const ProjectChange &projects, const Losses &losses);
 
-//! The change ids of an issue that the mirror has and Jira did not bring: an issue's history only grows, so there is
-//! something missing in the answer.
-std::vector<std::string> MissingChanges(const std::vector<std::string> &mirrored, const std::vector<std::string> &read);
-
 } // namespace jira
 } // namespace duckdb

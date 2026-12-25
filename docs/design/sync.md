@@ -1,6 +1,6 @@
 # Design: `jira_sync`
 
-Status: reviewed and revised 2026-12-25; the interfaces (package S1), the mock (S2), the decisions without DuckDB (S3), the internal connection (S4) and what is asked of Jira besides the scans (S5) are there. It replaces §9 of [duckdb-layer.md](duckdb-layer.md). The
+Status: reviewed and revised 2026-12-25; the interfaces (package S1), the mock (S2), the decisions without DuckDB (S3), the internal connection (S4) what is asked of Jira besides the scans (S5), the store (S6), the report of the scans (S9) and the run for all five tables (S7, S8) are there. It replaces §9 of [duckdb-layer.md](duckdb-layer.md). The
 model is `servicenow_sync` (`sn_sync.cpp` and `sn_internal.*` in duckdb-servicenow). J-x: [assumptions.md](../assumptions.md).
 M-x: a measurement, §7. `jira_sync` never writes to Jira.
 
@@ -76,7 +76,7 @@ Line numbers are of main at 4989080. "§9" is `duckdb-layer.md:418-444`. P-10 (t
 | **P-6** | Lost permission looks like deletion, and one number for everything makes the guard useless: a query such as `sprint IN openSprints()` rightly loses most of its issues every two weeks, so its owner sets `max_delete := 1000` for good. | `sn_sync.cpp:611`; J-27 not checked | Issues that left the query are not guarded, but counted in `note`, after the query was parsed once more: a sprint or field that it names may be gone. The guard is for gone issues. A project that is not visible any more, or a mirror that would end empty through a loss, need a consent of their own. Losses are counted by project id, as a key can belong to a new project. Issue security stays undetectable; the docs say so |
 | **P-6b** | The project of a removed row is not known in a mirror with `fields := ['summary']`. | §9: only `id`, `key`, `updated` are always mirrored | `project_id` in `_jira.sync_issues` |
 | **P-6c** | The list of visible projects may contain some that the user only administers. | `/project/search` is asked without `action` (`jira_site_api.cpp:123`); J-77 not checked | `action=browse`, and archived ones too |
-| **P-7** | The history of an issue could be wiped: `changelog/bulkfetch` names no errors at all. | `AcceptChanges` in `jira_changelog_table.cpp` notices only issues that were not asked for | History only grows. A change that comes is replaced as a whole; one that does not come stays as long as its issue. If Jira brings fewer changes than the mirror has, the issue is asked for once more in the same run |
+| **P-7** | The history of an issue could be wiped: `changelog/bulkfetch` names no errors at all. | `AcceptChanges` in `jira_changelog_table.cpp` notices only issues that were not asked for | History only grows. A change that comes is replaced as a whole; one that does not come stays as long as its issue. If Jira brings fewer changes than the mirror has, or none, the issue is asked for once more in the same run |
 | **P-23** | An archived project vanishes from every search: the check of projects would stop the nightly run for all projects. | J-59; J-78 not checked | Issues of an archived project stay as they are, with a `note`; so does a single archived issue, if Jira tells that it is one (M-33) |
 
 ### A change could be missed
@@ -154,7 +154,12 @@ So for `links` a run reads again every mirrored issue that has a link to one it 
 
 **Child tables, one run.** (1) `id, updated, project.id` of the changed issues; (2) the ids of all issues of the query; (3) the rows of changed, new and `read_again` issues,
 `WHERE issue_id IN getvariable('...')`, 10,000 ids at a time. That is reading by id, without a search (`by_name.test`). A comment written between (1) and (3) moves
-`updated` past the watermark and is read once more next time.
+`updated` past the watermark and is read once more next time. Between (2) and (3) come the two proofs, as for `issues`. An issue that does not come in (3), though it was there a moment ago, keeps its rows and is
+read again by the next run (N4). For `links`, (3) also reads the issues with a link to one that was found deleted.
+
+**An incomplete history.** `changelog/bulkfetch` does not say which issues it left out (J-79). In (3) an issue without any change, or with fewer than the mirror has, is asked for once more, also in a first
+load: one request per 1000 of them. If changes that the mirror has are still missing, the rows stay, the run says so (N11), and the next one reads the issue again. **What cannot be seen**: an issue left out twice whose new changes the mirror does not know, if it had none before; they
+come when the issue changes again, or with the refresh.
 
 **Lists** (`projects`, `users`, `statuses`, `versions`, `components`, `boards`, `sprints`) are read whole each time, so a mirror would save nothing. The refusal gives the line to
 copy, `CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints`: a read that fails leaves the old table.
@@ -179,6 +184,8 @@ To this come 3 to 6 requests at the start (`/myself`, fields, projects, `/jql/pa
 1. **Options**, then Jira: the login of now, `/myself` (proof and clock), fields read fresh, `/jql/parse`. A mistake ends here; the target database is untouched.
 2. **Claim**, in its own transaction: state tables if missing; foreign table, running claim, other binding. From here on a thread renews the claim.
 3. **Read** into temporary tables. No transaction on the target is open. Issues that were asked for and did not come go to step 4.
+   Then, if ids are compared, the list of all ids (an id that the mirror has not is read by id, as are the waiting ones). Without a comparison, `ListIssueIds` over all projects for `updated` in the window (12 hours
+   earlier, as JQL reads a time in the user's zone): a mirrored issue in it that did not come may have left the query or `PROJECTS`, and goes to step 4 too.
 4. **Judge** the mirrored issues that were not listed or did not come. `bulkfetch` for their project, without the limit of `PROJECTS`; then the reconciled search for the query within `PROJECTS`.
 
    | `bulkfetch` | Search | Fate |
@@ -194,14 +201,16 @@ To this come 3 to 6 requests at the start (`/myself`, fields, projects, `/jql/pa
    else or for nobody ends the run, even if `/myself` works again afterwards, as issues could be missing in it. Only if `/myself` itself came without that header, which a proxy may take
    away, is it enough to ask `/myself` again after the last answer of each step. An issue that was once in `issueErrors` and is then left out ends the run too: it was there a moment ago.
 
-5. **Consent.** For those that left: `/jql/parse` once more. For the gone ones, in this order: is their project still visible (`accept_missing_projects`); would all issues of the mirror be gone (`accept_empty`); are they more than
+   An issue that belongs here is read again by its id in the same run; if it still does not come, it waits for the next one (`read_again`, N4).
+
+5. **Consent.** Before it `/jql/parse` once more, in every run with a query, not only if issues left: a query that broke while it ran also hides changes. The names of the fields are read again too; if they changed, the run ends (E28). For the gone ones, in this order: is their project still visible (`accept_missing_projects`); would all issues of the mirror be gone (`accept_empty`); are they more than
    max(5 %, 20) or `max_delete`. Issues of an accepted project do not count for the limit, and the 5 % are of the issues that stay in `PROJECTS`. `accept_empty` is also needed if the mirror would *end* empty and at least
    one issue is gone or dropped, though others left the query; not if all of them left, nor if new ones come. It is enough then: no number besides. With `deletes := 'none'` nothing is removed as gone, and only dropped issues are checked. A row that is missing from an issue that came needs no
    consent.
 6. **Apply** in one transaction: DDL, delete, insert, `sync_issues`, state (`WHERE run_id = <mine>`), row in `sync_runs`. `COMMIT` is not interrupted. After a conflict: again, up to 5 times.
 7. On any error: roll back, release the claim if it is still ours, log.
 
-Watermark: `max(old, least(max(updated) read, Date of /myself))`. If nothing was read it stays. A refresh and a full run read everything, so they
+Watermark: `max(old, least(max(updated) read, Date of /myself))`, where only what the window brought counts, not issues that were read by their ids. If nothing was read it stays. A refresh and a full run read everything, so they
 leave out `old`. If they find no issue there is none, and the next run reads without a lower bound (S7: not `updated >= NULL`, which finds nothing).
 
 A run is a **refresh** if `refresh_every` has passed since the last one, a column was added or came back, a project was added to `PROJECTS`, or the target has not the number of rows that the last run left. It is **full** if there is no state,
@@ -217,6 +226,8 @@ no target, or `full := true`. A run with a dropped project compares ids, whateve
 
 A row of `sync_state` whose `columns` are NULL is the claim of a first run; nothing is mirrored yet. In `sync_issues` an issue without a `project_id` has never come and only waits to be read again.
 `restored` counts new rows of issues whose `updated` is older than the window of the run; they are not in `inserted`.
+`deletes_by` is `reconcile` if ids were compared, else `none`: so for a full run and with `deletes := 'none'`.
+`parent`, `subtasks` and `issue_links` show other issues. If those change, `updated` of this one stays, and the mirror has the new values only after a refresh.
 
 "Mirrored" means: in the target for `issues`, in `sync_issues` for the others. `full` clears the target's rows in `sync_issues` first.
 
@@ -261,23 +272,25 @@ Errors begin with `jira_sync: `. In the examples the mirror is `lake.main.issues
 | E24 | `full` finds nothing | `full := true found no issue and would empty lake.main.issues, which has 40. If that is right: accept_empty := true` |
 | E27 | a column of the mirror was dropped by hand | `lake.main.issues has no column 'points' any more; full := true loads it anew`, unless the run is a refresh, which fills it |
 | E25 | claim lost | `another run has taken over lake.main.issues, as this one gave no sign of life for 3 hours` |
+| E28 | a field was renamed during the run | `fields were renamed in Jira while they were read. Run the statement again` |
 
 E13 can also come here, when the query was broken during the run. Errors of the scans and of the database come with their own texts.
 
-**Notes**, joined by `; `. At most 5 ids or keys are named, then `and 7 more`:
+**Notes**, joined by `; `, in the order N6 or N7, N5, N10, N1, N2, N8, N3, N4, N11, N9. At most 5 ids or keys are named, then `and 7 more`:
 
 | # | Text |
 |---|---|
 | N1 | `12 issues left the query` |
 | N2 | `3 issues are gone from Jira and were kept (deletes := 'none')` |
-| N3 | `Jira gave two answers about 2 issues (10007, 10012); they stay, and the next run reads them again` |
-| N4 | `Jira left out 1 issue without saying why (10007); it stays, and the next run reads it again` |
+| N3 | `Jira gave two answers about 2 issues (10007, 10012); they stay, and the next run reads them again`; for an issue that the mirror has not yet: `it is missing here, and the next run reads it again` |
+| N4 | `Jira left out 1 issue without saying why (10007); it stays, and the next run reads it again`; `it is missing here, and ...` as N3 |
 | N5 | `root_cause is not in Jira any more, or hidden: the column keeps its values`, in every run; `..., though another field is called root_cause now (root_cause_10099 in this mirror)` or `(not in this mirror)` |
 | N6 | `added root_cause: everything was read again` · `added project NEW: everything was read again` |
 | N7 | `lake.main.issues had 38 rows, not the 40 of the last run: everything was read again` |
 | N8 | `project OLD is archived: its 12 issues stay as they are` · `3 archived issues stay as they are` |
 | N9 | `overlap is less than 10 minutes: Jira's search was seen 2 to 6 minutes behind` |
 | N10 | `project OLD is not in PROJECTS any more: its 12 issues were removed` |
+| N11 | `Jira brought less of the history of 1 issue (10007) than the mirror has; the changes stay, and the next run reads it again` |
 
 ## 6. Modules
 

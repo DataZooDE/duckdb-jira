@@ -7,6 +7,7 @@
 #include "jira_listing.hpp"
 #include "jira_login_proof.hpp"
 #include "jira_sync_plan.hpp"
+#include "jira_time.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -17,7 +18,7 @@ namespace {
 
 constexpr const char *LISTING_ORDER = "created ASC, key ASC"; // neither an edit nor a move shifts an issue in it
 constexpr size_t MOST_IDS = 5000;                             // on a page of ids alone (J-2)
-constexpr size_t MOST_FETCHED = 1000;                         // by one bulkfetch, of two simple fields (J-24)
+constexpr size_t MOST_FETCHED = 1000;                         // by one bulkfetch, of three simple fields (J-24)
 constexpr size_t MOST_RECONCILED = 50;                        // by one search (J-17)
 
 [[noreturn]] void AnotherUser(const Site &site) {
@@ -140,6 +141,9 @@ FoundIssue ReadFound(yyjson_val *issue, const string &id) {
 	}
 	const auto archived = JsonMember(fields, "archiveddate");
 	found.archived = archived && !yyjson_is_null(archived);
+	if (!ParseTimestamp(JsonText(fields, "updated"), found.updated)) {
+		found.updated = NO_TIME;
+	}
 	return found;
 }
 
@@ -177,7 +181,7 @@ std::map<string, FoundIssue> FetchExisting(ClientContext &context, const SyncSta
 		return found;
 	}
 	const auto fetching = make_shared_ptr<Fetching>(start.site, ProjectScope(), Asked::IDS);
-	fetching->fields = {"project", "archiveddate"};
+	fetching->fields = {"project", "archiveddate", "updated"};
 	fetching->rule = {MOST_FETCHED, MOST_FETCHED};
 	IssueFetch fetch(fetching, std::move(asked));
 	Asking asking(context, start);
