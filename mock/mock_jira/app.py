@@ -7,14 +7,15 @@ from dataclasses import dataclass, field
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, control, issues, metadata, search, seed, support, workflow
+from . import changes, control, issues, metadata, permissions, search, seed, support, workflow
 from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
 from .store import Store
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue"} | search.MEMBERS
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue",
+              "projectKey", "permissions"} | search.MEMBERS
 
 
 @dataclass
@@ -114,6 +115,7 @@ def create_app(data: str = "default") -> Flask:
     search.register(app, site)
     issues.register(app, site)
     workflow.register(app, site)
+    permissions.register(app, site)
     return app
 
 
