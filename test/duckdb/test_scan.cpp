@@ -513,7 +513,7 @@ TEST_CASE("every fault at every request: an error or all rows", "[scan][faults]"
 	const string query = GENERATE(as<string> {}, ISSUE_ROWS, LINK_ROWS);
 	Db db;
 	const auto all = query == ISSUE_ROWS ? db.Truth("project IS NOT EMPTY") : db.IdsOf(query);
-	REQUIRE(all.size() == (query == ISSUE_ROWS ? 81 : 6));
+	REQUIRE(all.size() == (query == ISSUE_ROWS ? 81 : 8));
 	struct Case {
 		string fault;
 		bool passes;  //!< asked again, all rows come
