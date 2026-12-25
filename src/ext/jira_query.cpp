@@ -8,6 +8,7 @@
 #include "datazoo/http/redactor.hpp"
 
 #include "jira_issue_scan.hpp"
+#include "jira_jql_check.hpp"
 #include "jira_json.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
@@ -15,13 +16,9 @@ using namespace duckdb_yyjson; // NOLINT
 namespace duckdb {
 namespace jira {
 
-namespace {
-
-const char *const QUERY = "jira_query";
-
-//! Jira's strict parser has its say on the user's text alone, before it is put together with anything. What it cannot
-//! resolve would find nothing or be ignored, without an error. And a text that is JQL by itself cannot close the
-//! parenthesis that is put around it.
+// Jira's strict parser has its say on the user's text alone, before it is put together with anything. What it cannot
+// resolve would find nothing or be ignored, without an error. And a text that is JQL by itself cannot close the
+// parenthesis that is put around it.
 void CheckJql(ClientContext &context, Site &site, const string &function, const string &jql, const JqlParts &parts) {
 	if (!parts.where.empty() || !parts.order_by.empty() || !parts.error.empty()) {
 		const auto request = site.Api().CheckJql({jql});
@@ -55,6 +52,10 @@ void CheckJql(ClientContext &context, Site &site, const string &function, const 
 		throw BinderException(function + ": this JQL cannot be used: " + parts.error);
 	}
 }
+
+namespace {
+
+const char *const QUERY = "jira_query";
 
 struct QueryBind : public IssueScanBind {
 	string text; //!< the user's JQL, as written

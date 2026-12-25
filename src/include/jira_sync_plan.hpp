@@ -1,0 +1,111 @@
+// The decisions of a run of jira_sync, without DuckDB and without a request (docs/design/sync.md, 3 and 4).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "jira_sync_options.hpp"
+
+namespace duckdb {
+namespace jira {
+
+//! Times are microseconds since 1970 in UTC; this one stands for none.
+extern const int64_t NO_TIME;
+
+struct SyncColumn {
+	std::string name;     //!< in the mirror; it stays when the label changes
+	std::string field_id; //!< of issues; empty for the columns of the other tables, which are fixed
+	std::string type;     //!< as DuckDB writes it
+	bool gone;            //!< Jira does not list the field any more: the values stay as they are
+};
+
+//! What a mirror is a mirror of. Another call on the same target is refused.
+struct Binding {
+	std::string site, user; //!< host; account id
+	SyncTable table;
+	std::string query;
+	std::vector<std::string> project_ids, project_keys; //!< PROJECTS of the ATTACH; keys only for texts
+	bool adf;                                           //!< RICH_TEXT 'adf'
+	bool all_fields;
+	std::vector<SyncColumn> columns;
+};
+
+//! What the state says about the last run that committed.
+struct MirrorState {
+	int64_t watermark, last_reconcile, last_refresh;
+	int64_t rows; //!< of the target
+};
+
+//! False with a text if they are not the same mirror. Fields are compared by id, projects without regard to order.
+bool SameMirror(const Binding &then, const Binding &now, const std::string &target, std::string &error);
+
+struct ColumnPlan {
+	std::vector<SyncColumn> columns; //!< of the target after the run, `gone` ones too
+	std::vector<std::string> read;   //!< name in Jira of each column that is not gone, in the same order
+	std::vector<std::string> added;  //!< new, or back again: they need a refresh
+	std::vector<std::string> newly_gone;
+};
+
+//! `available`: the columns of the table in Jira now. `wanted`: names of today or of the mirror; empty: all but
+//! last_viewed, which is different for each user. Throws std::invalid_argument: an unknown name, a changed type.
+ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vector<SyncColumn> &available,
+                       const std::vector<std::string> &wanted, SyncTable table, const std::string &target);
+
+struct RunKind {
+	bool full;        //!< nothing of the mirror is kept
+	bool refresh;     //!< everything is read, and the differences are applied
+	bool compare;     //!< the ids are compared; always with refresh
+	std::string note; //!< why there is a refresh that was not due
+};
+
+//! `rows_now`: of the target, -1 if it does not exist. `state` is null for the first run.
+RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t rows_now, bool columns_added,
+                  int64_t now);
+
+//! The Date header of an answer ("Tue, 05 Jan 2027 09:30:45 GMT"). False if it is not that.
+bool ParseHttpDate(const std::string &text, int64_t &utc_micros);
+
+//! The newest `updated` that was read, but not later than Jira's clock at the start of the run, and never earlier than
+//! before.
+int64_t NextWatermark(int64_t before, int64_t newest_read, int64_t started);
+
+//! What becomes of a mirrored issue that a run did not find.
+enum class Fate {
+	KEEP,         //!< it belongs here, and the search was behind: read it again by its id
+	ARCHIVED,     //!< it stays as it is
+	LEFT,         //!< it is there and is not meant by the query or PROJECTS any more
+	DELETED,      //!< or hidden from this user: neither of the two proofs has it
+	CONTRADICTION //!< the proofs disagree: it stays, and is read again
+};
+
+struct Evidence {
+	bool fetched;  //!< issue/bulkfetch brought it
+	bool matches;  //!< the reconciled search for the query has it
+	bool in_scope; //!< fetched, and its project is one of PROJECTS (or there are none)
+	bool archived; //!< itself, or its project
+};
+
+Fate FateOf(const Evidence &evidence, bool has_query);
+
+//! Issues that would be removed because both proofs miss them.
+struct Losses {
+	size_t covered;                           //!< issues of the mirror before the run
+	std::map<std::string, size_t> by_project; //!< DELETED ones, by key; "" if the project is not known
+	std::vector<std::string> hidden_projects; //!< those of by_project that the user does not see any more
+	size_t left;                              //!< LEFT ones, only for the text
+};
+
+//! Throws std::invalid_argument if the options do not allow them. LEFT issues need no consent. `secret` is for the
+//! texts.
+void CheckLosses(const Losses &losses, const SyncOptions &options, const std::string &target,
+                 const std::string &secret);
+
+//! The change ids of an issue that the mirror has and Jira did not bring: an issue's history only grows, so there is
+//! something missing in the answer.
+std::vector<std::string> MissingChanges(const std::vector<std::string> &mirrored, const std::vector<std::string> &read);
+
+} // namespace jira
+} // namespace duckdb

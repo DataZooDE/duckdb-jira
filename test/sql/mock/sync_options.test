@@ -1,0 +1,184 @@
+# name: test/sql/mock/sync_options.test
+# description: jira_sync refuses a wrong call when it runs, before any request and before it creates anything
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM jira_sync('j', 'issues', target := 'lake.main.issues'));
+----
+run_id	VARCHAR
+target	VARCHAR
+mode	VARCHAR
+rows_read	BIGINT
+inserted	BIGINT
+updated	BIGINT
+unchanged	BIGINT
+left_query	BIGINT
+deleted	BIGINT
+restored	BIGINT
+deletes_by	VARCHAR
+watermark	TIMESTAMP WITH TIME ZONE
+duration	INTERVAL
+conversion_failures	BIGINT
+note	VARCHAR
+
+# --- which table, and where to
+
+statement error
+CALL jira_sync(NULL, 'issues', target := 'lake.main.issues');
+----
+jira_sync: the catalog and the table must not be NULL
+
+statement error
+CALL jira_sync('j', NULL, target := 'lake.main.issues');
+----
+jira_sync: the catalog and the table must not be NULL
+
+statement error
+CALL jira_sync('j', 'issues');
+----
+jira_sync: name the target table: target := 'mydb.main.issues'
+
+statement error
+CALL jira_sync('j', 'issues', target := 'a.b.c.d');
+----
+jira_sync: the target is database.schema.table, not 'a.b.c.d'
+
+statement error
+CALL jira_sync('j', 'issues', target := 'nowhere.main.issues');
+----
+jira_sync: the database 'nowhere' of the target is not attached
+
+statement error
+CALL jira_sync('j', 'issues', target := 'j.main.copy');
+----
+jira_sync: the target must be a table in a DuckDB database, not in the Jira catalog 'j'
+
+statement error
+CALL jira_sync('j', 'isues', target := 'lake.main.issues');
+----
+jira_sync: there is no table 'isues' to mirror; choose issues, comments, worklogs, changelog or links
+
+# a short list needs no mirror, and the line that is given instead works
+statement error
+CALL jira_sync('j', 'sprints', target := 'lake.main.sprints');
+----
+jira_sync: 'sprints' is a short list that is read whole each time, so there is nothing to keep up to date. Copy it: CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints
+
+# --- options
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', deletes := 'some');
+----
+jira_sync: deletes is 'auto' or 'none', not 'some'
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', deletes := 'audit');
+----
+jira_sync: deletes is 'auto' or 'none', not 'audit': Jira has no list of deleted issues that every user can read, and 'auto' compares the ids instead
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', deletes := 'reconcile');
+----
+jira_sync: deletes is 'auto' or 'none', not 'reconcile': 'auto' compares the ids already, as often as reconcile_every says
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', overlap := -INTERVAL 1 HOUR);
+----
+jira_sync: overlap must not be negative
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', reconcile_every := -INTERVAL 1 DAY);
+----
+jira_sync: reconcile_every must not be negative; NULL compares the ids only when everything is read again
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := -INTERVAL 1 MONTH);
+----
+jira_sync: refresh_every must not be negative; NULL never reads everything again
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', max_delete := -1);
+----
+jira_sync: max_delete must not be negative
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', fields := []);
+----
+jira_sync: fields must name columns; leave it out for all of them
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', NULL]);
+----
+jira_sync: fields must name columns; leave it out for all of them
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP ORDER BY created DESC');
+----
+jira_sync: query must not have an ORDER BY: a table has no order
+
+# DuckDB 1.5 binds a macro with placeholders when it is created
+statement ok
+CREATE MACRO mirror(mode) AS TABLE FROM jira_sync('j', 'issues', target := 'lake.main.issues', deletes := mode);
+
+statement error
+FROM mirror('some');
+----
+jira_sync: deletes is 'auto' or 'none', not 'some'
+
+# --- a run commits on its own
+
+statement ok
+BEGIN;
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues');
+----
+jira_sync commits on its own; run it outside BEGIN ... COMMIT
+
+statement ok
+ROLLBACK;
+
+# --- nothing of this asked Jira anything or left something behind
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r)
+WHERE r->>'$.path' NOT LIKE '/__mock/%';
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'lake' AND schema_name = '_jira';
+----
+0
+
+statement ok
+CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints;
+
+query I
+SELECT count(*) > 0 FROM lake.main.sprints;
+----
+true

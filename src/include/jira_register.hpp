@@ -50,6 +50,7 @@ void RegisterConversionFailures(ExtensionLoader &loader); // 1B, jira_decode.cpp
 void RegisterRequest(ExtensionLoader &loader);            // 1F
 void RegisterTextFunctions(ExtensionLoader &loader);      // 1F
 void RegisterQuery(ExtensionLoader &loader);              // 2E: also jira_approximate_count
+void RegisterSync(ExtensionLoader &loader);               // jira_sync.cpp
 void RegisterOptimizer(ExtensionLoader &loader);          // 2B
 
 } // namespace jira

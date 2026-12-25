@@ -94,6 +94,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	jira::RegisterRequest(loader);
 	jira::RegisterTextFunctions(loader);
 	jira::RegisterQuery(loader);
+	jira::RegisterSync(loader);
 	jira::RegisterOptimizer(loader);
 
 	datazoo::RegisterBannerOption(loader);
