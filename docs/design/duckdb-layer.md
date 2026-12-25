@@ -417,6 +417,8 @@ counts rows from 1 in the order they were staged, so a source table can be joine
 
 ## 9. `jira_sync`
 
+**Replaced by [sync.md](sync.md)**, which names what was wrong here. Kept, as that document refers to it.
+
 `CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP', fields := ['summary', 'status'])`: ServiceNow's design
 (`mirror-governed-writes.md` §1: claim, one transaction, binding to site, user, query and fields, state in `_jira.sync_state` and
 `_jira.sync_runs`, guard of max(5 %, 100) removals, `full := true`), with these differences:
