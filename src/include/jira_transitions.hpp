@@ -27,16 +27,18 @@ bool ReadWaysOfIssues(const std::string &body, std::map<std::string, std::vector
 bool ReadWays(const std::string &body, std::vector<TransitionWay> &out, std::string &error);
 
 struct Wish {
-	std::string key, from_name, to_id, to_name;
-	std::string preferred;          //!< jira_transition: a name or an id; used only if several ways exist
-	std::set<std::string> sent;     //!< the fields of the UPDATE
-	std::set<std::string> no_value; //!< fields known to be empty in the issue
+	std::string key, from_name, to_id, to_name; //!< `to_id` empty: only the name is known, and it must match exactly
+	std::string preferred;                      //!< jira_transition: a name or an id; used only if several ways exist
+	std::set<std::string> sent;                 //!< the fields that the UPDATE gives a value, without those it clears
+	std::set<std::string> no_value;             //!< fields known to be empty in the issue, or cleared by the UPDATE
 };
 
 struct Choice {
 	const TransitionWay *way = nullptr; //!< one of `ways`; null with a mistake
 	std::string mistake;                //!< error 14, 15 or a required field, without "Nothing was sent"
+	std::string advice; //!< of error 15, for behind "Nothing was sent. ": "Choose one: SET jira_transition = ..."
 };
+//! Not for an issue that is in the wanted status already: it needs no way, and its workflow may have none.
 Choice ChooseWay(const std::vector<TransitionWay> &ways, const Wish &wish);
 
 //! The fields of an UPDATE that also names a status. `edit` goes first, as it can be silent; `transition` has the
