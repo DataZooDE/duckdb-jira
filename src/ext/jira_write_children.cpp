@@ -122,6 +122,7 @@ public:
 		auto &state = input.global_state.Cast<ChildState>();
 		std::vector<Row> rows(chunk.size());
 		std::vector<std::pair<string, string>> wanted; // column family and text of the issues that are not known yet
+		const auto room = state.staging.Room(context.client); // nothing is asked for the rows beyond the limit
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			const auto number = ++state.rows;
 			for (auto &column : written) {
@@ -133,7 +134,7 @@ public:
 			RequireValues(rows[i], number);
 			for (auto &column : rows[i]) {
 				const auto reference = Reference(column.first, column.second.ToString());
-				if (!reference.first.empty() && !state.issues.count(reference.first + " " + reference.second)) {
+				if (i < room && !reference.first.empty() && !state.issues.count(reference.first + " " + reference.second)) {
 					wanted.push_back(reference);
 				}
 			}
@@ -293,9 +294,11 @@ private:
 		auto known = state.types.find(issue.project_id);
 		if (known == state.types.end()) {
 			const auto api = CloudWriteApi(site.Login().origin);
-			const auto answer = site.Ask(context, api->Project(issue.project_id));
+			const auto request = api->Project(issue.project_id);
+			auto answer = site.Ask(context, request);
 			string type;
-			if (answer.status == 200) {
+			if (answer.status != 403 && answer.status != 404) { // these: it may not be read
+				site.CheckAnswer(request, answer);
 				const auto doc = ReadJson(answer.body);
 				type = JsonText(JsonRoot(doc), "projectTypeKey");
 			}

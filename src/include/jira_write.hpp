@@ -55,6 +55,8 @@ public:
 
 	//! The login as the secret holds it now. Throws if the transaction has staged with another one.
 	const shared_ptr<Site> &Login(ClientContext &context);
+	//! How many more changes jira_max_write_rows allows: for rows that cost a request each.
+	idx_t Room(ClientContext &context) const;
 	//! False: jira_max_write_rows or jira_max_delete_rows is reached. The row is only counted, for the error of
 	//! CheckLimits, so it need not be made. All rows of a statement have the same `op`.
 	bool TakesMore(ClientContext &context, ChangeOp op = ChangeOp::INSERT);
