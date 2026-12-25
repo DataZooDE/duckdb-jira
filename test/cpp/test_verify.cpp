@@ -90,6 +90,15 @@ TEST_CASE("what was cleared", "[verify]") {
 	}
 }
 
+TEST_CASE("a parent that was cleared is left out of the issue", "[verify]") { // J-54
+	auto parent = Field(FieldKind::ISSUE, "null");
+	CHECK(CompareStored({parent}, R"({"id":"1","fields":{"summary":"x"}})").verification == SAME);
+	CHECK(CompareStored({parent}, R"({"id":"1"})").verification == SAME);
+	CHECK(CompareStored({parent}, "").verification == NOBODY_KNOWS); // no answer proves nothing
+	CHECK(CompareStored({Field(FieldKind::ISSUE, R"({"id":"5"})")}, R"({"id":"1"})").verification == OTHER);
+	CHECK(CompareStored({Field(FieldKind::NUMBER, "null")}, R"({"id":"1"})").verification == NOBODY_KNOWS);
+}
+
 TEST_CASE("rich text is compared as text", "[verify]") {
 	auto sent = Field(FieldKind::RICH_TEXT, Doc("Seen twice"));
 	CHECK(Against(sent, Doc("Seen twice", R"(,"marks":[{"type":"strong"}])")) == SAME);

@@ -312,8 +312,12 @@ Comparison CompareStored(const std::vector<SentField> &sent, const std::string &
 		auto stored = JsonMember(fields, field.id.c_str());
 		auto wanted = ReadJson(field.json);
 		auto names = ReadJson(field.names);
-		const auto result = stored && JsonRoot(wanted) ? Value(field, JsonRoot(wanted), JsonRoot(names), stored)
-		                                               : Result::NOT_KNOWN;
+		auto result = Result::NOT_KNOWN;
+		if (stored && JsonRoot(wanted)) {
+			result = Value(field, JsonRoot(wanted), JsonRoot(names), stored);
+		} else if (!stored && field.kind == FieldKind::ISSUE && yyjson_is_obj(JsonRoot(issue))) {
+			result = SameIf(yyjson_is_null(JsonRoot(wanted))); // an issue without a parent has no such member (J-54)
+		}
 		unknown = unknown || result == Result::NOT_KNOWN;
 		if (result != Result::OTHER) {
 			continue;

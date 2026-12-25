@@ -146,6 +146,8 @@ package 15 of [design/writes.md](design/writes.md); "mock" says that the mock ha
 | J-127 | Time per change, one after the other (median): edit with `returnIssue` 0.51 s, comment 0.36 s, transition 0.48 s, DELETE 0.73 s. | Measured, through the proxy |
 | J-128 | `notifyUsers=false` without the right to administer the project: refused, ignored, or the edit not made. | **Not checked**; needs a second user |
 | J-129 | In a service desk project a new comment is shown to the customer, unless it has the property `sd.public.comment` with `{"internal": true}`. | **Not checked** (from Atlassian's documentation) |
+| J-130 | A create takes null for `duedate`, `description`, `parent`, `assignee` and `components` (stored as an empty list). Null for `priority` is a 400, `Specify the Priority (name) in the string format`. An issue without a parent has no member `parent`. | Measured | `test_verify.cpp` |
+| J-131 | A document without content is stored as null by a create, and as an empty document by an edit; an edit to null gives an empty document too. An empty string is a 400. | Measured | `test_verify.cpp` |
 
 ## Not covered
 
