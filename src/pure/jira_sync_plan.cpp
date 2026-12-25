@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
+#include <stdexcept>
 
 #include "jira_time.hpp"
 
@@ -13,6 +15,8 @@ const int64_t NO_TIME = std::numeric_limits<int64_t>::min();
 
 namespace {
 
+const size_t NAMED = 5; // projects in a text; the others are counted
+
 std::string Join(const std::vector<std::string> &items) {
 	std::string text;
 	for (auto &item : items) {
@@ -22,7 +26,7 @@ std::string Join(const std::vector<std::string> &items) {
 }
 
 //! "1 issue", "2 issues"
-std::string Count(int64_t n, const std::string &what) {
+std::string Count(uint64_t n, const std::string &what) {
 	return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
 }
 
@@ -116,15 +120,113 @@ int64_t NextWatermark(int64_t before, int64_t newest_read, int64_t started) {
 	return std::max(before, std::min(newest_read, started)); // NO_TIME is the smallest, so nothing read changes nothing
 }
 
-Fate FateOf(const Evidence &, bool) {
-	return Fate::CONTRADICTION; // removes nothing
+Fate FateOf(const Evidence &evidence, bool has_query) {
+	if (!evidence.fetched) {
+		if (evidence.matches) {
+			return Fate::CONTRADICTION;
+		}
+		return evidence.archived ? Fate::ARCHIVED : Fate::DELETED;
+	}
+	if (evidence.archived) {
+		return Fate::ARCHIVED;
+	}
+	if (evidence.matches) {
+		return Fate::KEEP;
+	}
+	return has_query || !evidence.in_scope ? Fate::LEFT : Fate::CONTRADICTION;
 }
 
-void CheckLosses(const Losses &, const SyncOptions &, const std::string &, const std::string &) {
+void CheckLosses(const Losses &losses, const SyncOptions &options, const std::string &target,
+                 const std::string &secret) {
+	if (KeepsDeleted(options)) {
+		return;
+	}
+	const std::set<std::string> hidden(losses.hidden_projects.begin(), losses.hidden_projects.end());
+	const std::set<std::string> accepted(options.accept_missing_projects.begin(),
+	                                     options.accept_missing_projects.end());
+	size_t gone = 0, counted = 0, refused_issues = 0; // counted: for the limit
+	std::vector<std::string> refused, to_accept;
+	std::vector<std::pair<std::string, size_t>> projects; // of the counted ones
+	for (auto &project : losses.by_project) {
+		const auto &key = project.first;
+		const auto issues = project.second;
+		if (issues == 0) {
+			continue;
+		}
+		gone += issues;
+		if (key.empty() || hidden.count(key) == 0) {
+			counted += issues;
+			projects.push_back(project);
+			continue;
+		}
+		to_accept.push_back("'" + key + "'");
+		if (accepted.count(key) == 0) {
+			refused.push_back(key);
+			refused_issues += issues;
+		}
+	}
+	if (gone == 0) {
+		return;
+	}
+	if (!refused.empty()) {
+		const bool one = refused.size() == 1;
+		throw std::invalid_argument("the user of secret '" + secret + "' does not see project" + (one ? " " : "s ") +
+		                            Join(refused) + " any more, which " + (one ? "has " : "have ") +
+		                            Count(refused_issues, "issue") + " in " + target + ". If the project" +
+		                            (one ? " was" : "s were") + " deleted: accept_missing_projects := [" +
+		                            Join(to_accept) + "]");
+	}
+	const auto why = " gone from Jira: deleted, or hidden from the user of secret '" + secret + "'";
+	if (gone >= losses.covered) {
+		if (options.accept_empty) {
+			return;
+		}
+		const bool one = gone == 1;
+		throw std::invalid_argument((one ? "the only issue in " : "all " + std::to_string(gone) + " issues in ") +
+		                            target + (one ? " is" : " are") + why + ". If " + (one ? "it was" : "they were") +
+		                            " deleted: accept_empty := true");
+	}
+	const auto limit = options.limited ? static_cast<size_t>(std::max<int64_t>(options.max_delete, 0))
+	                                   : std::max<size_t>(losses.covered / 20, 20);
+	if (counted <= limit) {
+		return;
+	}
+	std::stable_sort(projects.begin(), projects.end(),
+	                 [](const std::pair<std::string, size_t> &a, const std::pair<std::string, size_t> &b) {
+		                 return a.second > b.second;
+	                 });
+	std::vector<std::string> named;
+	for (size_t i = 0; i < projects.size() && i < NAMED; i++) {
+		named.push_back((projects[i].first.empty() ? "unknown project" : projects[i].first) + ": " +
+		                std::to_string(projects[i].second));
+	}
+	if (projects.size() > NAMED) {
+		named.push_back("and " + std::to_string(projects.size() - NAMED) + " more");
+	}
+	const bool one = counted == 1;
+	auto text = std::to_string(counted) + " of the " + std::to_string(losses.covered) + " issues in " + target +
+	            (one ? " is" : " are") + why + " (" + Join(named) + "). " +
+	            (options.limited ? "max_delete allows " + std::to_string(options.max_delete) + "."
+	                             : "A run removes up to " + std::to_string(limit) + " by itself.") +
+	            " Check what the user may see; if " + (one ? "it was" : "they were") +
+	            " deleted: max_delete := " + std::to_string(counted);
+	if (losses.left > 0) {
+		text += ". Besides, " + Count(losses.left, "issue") + " left the query; " +
+		        (losses.left == 1 ? "it needs" : "they need") + " no consent";
+	}
+	throw std::invalid_argument(text);
 }
 
-std::vector<std::string> MissingChanges(const std::vector<std::string> &, const std::vector<std::string> &) {
-	return {};
+std::vector<std::string> MissingChanges(const std::vector<std::string> &mirrored,
+                                        const std::vector<std::string> &read) {
+	std::set<std::string> seen(read.begin(), read.end());
+	std::vector<std::string> missing;
+	for (auto &id : mirrored) {
+		if (seen.insert(id).second) { // each once, though a change has a row per field
+			missing.push_back(id);
+		}
+	}
+	return missing;
 }
 
 } // namespace jira

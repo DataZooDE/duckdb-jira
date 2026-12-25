@@ -100,8 +100,9 @@ struct Losses {
 	size_t left;                              //!< LEFT ones, only for the text
 };
 
-//! Throws std::invalid_argument if the options do not allow them. LEFT issues need no consent. `secret` is for the
-//! texts.
+//! Throws std::invalid_argument if the options do not allow them. LEFT issues need no consent, and with deletes 'none'
+//! there is nothing to consent to: the caller removes no DELETED ones then. Issues of an accepted project do not count
+//! for the limit, and accept_empty is enough if all are gone. `secret` is for the texts.
 void CheckLosses(const Losses &losses, const SyncOptions &options, const std::string &target,
                  const std::string &secret);
 
