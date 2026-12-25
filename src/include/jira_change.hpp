@@ -39,7 +39,7 @@ struct StagedChange {
 	size_t statement = 0; //!< creates of one statement share a request
 	ChangeOp op = ChangeOp::UPDATE;
 	std::string table;                //!< issues, comments, worklogs, links
-	std::string issue_id;             //!< of the issue it changes or adds to; empty for a new issue
+	std::string issue_id;             //!< of the issue it changes or adds to; of a new issue once it is known
 	std::string key, summary;         //!< for texts and the log
 	std::string child_id;             //!< of the new comment, worklog or link, once it is known
 	std::vector<SentField> fields;    //!< of a transition: only what is on its screen
@@ -47,7 +47,8 @@ struct StagedChange {
 	std::string to_status_id;         //!< of a transition
 	std::string to_status_name;       //!< of a transition
 	std::string preferred_transition; //!< jira_transition as the statement saw it
-	SeenIssue seen;                   //!< as the statement read it
+	//! As the statement read it. Of a new issue: the id of its project, without which a lost create is not looked for.
+	SeenIssue seen;
 
 	// ---- what became of it
 	ChangeStatus status = ChangeStatus::PENDING;

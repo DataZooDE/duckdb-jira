@@ -1,17 +1,9 @@
 // What jira_site.hpp promises, where SQL cannot look yet. Against the mock: test/duckdb/run.sh.
 #include "jira_extension.hpp"
-#include "jira_register.hpp"
-#include "jira_site.hpp"
-
-#include "datazoo/http/exchange.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
-
-#include <catch2/catch_test_macros.hpp>
-#include <catch2/matchers/catch_matchers_string.hpp>
+#include "jira_catalog.hpp"
+#include "site_db.hpp"
 
 #include <atomic>
-#include <cstdlib>
-#include <functional>
 #include <thread>
 
 namespace duckdb {
@@ -24,112 +16,29 @@ string JiraExtension::Name() {
 string JiraExtension::Version() const {
 	return "0.0.0";
 }
-//! As jira_extension.cpp has it; this program registers no catalog.
+//! As jira_extension.cpp has it, but only the tables whose rows come out of issues.
 const duckdb::vector<jira::TableSpec> &jira::FixedTables() {
-	static const duckdb::vector<jira::TableSpec> none;
-	return none;
+	static const duckdb::vector<jira::TableSpec> tables = [] {
+		duckdb::vector<jira::TableSpec> out;
+		jira::AddCommentTables(out);
+		jira::AddChangelogTable(out);
+		jira::AddLinkTable(out);
+		return out;
+	}();
+	return tables;
 }
 
 } // namespace duckdb
 
-using namespace duckdb;
-using namespace duckdb::jira;
 using Catch::Matchers::ContainsSubstring;
-namespace http = datazoo::http;
 
 namespace {
-
-//! DuckDB has an Equals too.
-auto Is(const string &text) {
-	return Catch::Matchers::Equals(text);
-}
-
-string Env(const char *name) {
-	const auto value = std::getenv(name);
-	return value ? value : "";
-}
-
-struct Db {
-	DuckDB db;
-	Connection con;
-
-	static DBConfig *Config() {
-		static DBConfig config;
-		config.SetOptionByName("allocator_background_threads", Value(true));
-		return &config;
-	}
-	Db() : db(nullptr, Config()), con(db) {
-		ExtensionLoader loader(*db.instance, "jira");
-		RegisterSettings(loader);
-		RegisterSecrets(loader);
-		RegisterPing(loader);
-		Do("SET GLOBAL jira_allow_insecure_loopback = true");
-		Do("SELECT jira_mock('POST', '/__mock/reset')");
-	}
-	void Do(const string &sql) {
-		const auto result = con.Query(sql);
-		INFO(sql);
-		if (result->HasError()) {
-			FAIL(result->GetError());
-		}
-	}
-	string One(const string &sql) {
-		const auto result = con.Query(sql);
-		INFO(sql);
-		if (result->HasError()) {
-			FAIL(result->GetError());
-		}
-		for (auto &row : *result) {
-			return row.template GetValue<string>(0);
-		}
-		return "no row";
-	}
-	void Secret(const string &name, const string &email = "admin@example.com", const string &token = "mock-token",
-	            const string &site = Env("JIRA_MOCK_URL")) {
-		Do("CREATE OR REPLACE SECRET " + name + " (TYPE jira, SITE '" + site + "', EMAIL '" + email + "', API_TOKEN '" +
-		   token + "')");
-	}
-	void Faults(const string &json) {
-		Do("SELECT jira_mock('POST', '/__mock/faults', '" + json + "')");
-	}
-	//! How many requests the mock got for this path.
-	int Asked(const string &path) {
-		const auto log = One("SELECT jira_mock('GET', '/__mock/requests')");
-		int n = 0;
-		for (auto at = log.find("\"" + path + "\""); at != string::npos; at = log.find("\"" + path + "\"", at + 1)) {
-			n++;
-		}
-		return n;
-	}
-};
-
-//! As a table function would: inside a transaction of this connection.
-void In(Connection &con, const std::function<void(ClientContext &)> &what) {
-	con.context->RunFunctionInTransaction([&] { what(*con.context); });
-}
-
-string ErrorOf(Connection &con, const std::function<void(ClientContext &)> &what) {
-	try {
-		In(con, what);
-	} catch (std::exception &e) {
-		return ErrorData(e).RawMessage();
-	}
-	return "no error";
-}
-
-shared_ptr<Site> Get(Connection &con, const string &secret) {
-	shared_ptr<Site> site;
-	In(con, [&](ClientContext &context) { site = SiteOf(context, secret); });
-	return site;
-}
 
 Request EmptySearch(const Site &site) {
 	SearchRequest search;
 	search.jql = "project = NOSUCH";
 	return site.Api().Search(search);
 }
-
-constexpr const char *MYSELF = "/rest/api/3/myself";
 
 } // namespace
 
@@ -170,6 +79,58 @@ TEST_CASE("what is remembered belongs to the login, the name to the Site", "[sit
 	Db other;
 	other.Secret("a");
 	CHECK(&Get(other.con, "a")->Names() != names);
+}
+
+TEST_CASE("the issues that a login changed are known to all catalogs of the instance", "[site]") {
+	Db db;
+	ExtensionLoader loader(*db.db.instance, "jira");
+	RegisterCatalog(loader);
+	db.Secret("a");
+	db.Secret("b");
+	db.Secret("c", "agent@example.com", "agent-token");
+	for (const string name : {"a", "b", "c"}) {
+		db.Do("ATTACH '" + Env("JIRA_MOCK_URL") + "' AS j" + name + " (TYPE jira, SECRET " + name + ")");
+	}
+	const auto now = std::chrono::steady_clock::now();
+	In(db.con, [&](ClientContext &context) {
+		AttachedAs(context, "ja").site->Recent().Remember({"10001"}, now);
+		CHECK(AttachedAs(context, "ja").site->Recent().Of(now) == std::vector<std::string> {"10001"});
+		CHECK(AttachedAs(context, "jb").site->Recent().Of(now) == std::vector<std::string> {"10001"});
+		CHECK(AttachedAs(context, "jc").site->Recent().Of(now).empty());
+	});
+	db.Do("DETACH ja");
+	Connection other(db.db);
+	CHECK(Get(other, "a")->Recent().Of(now).size() == 1);
+	Db elsewhere;
+	elsewhere.Secret("a");
+	CHECK(Get(elsewhere.con, "a")->Recent().Of(now).empty());
+}
+
+TEST_CASE("two Sites with one login, or with two", "[site]") {
+	Db db;
+	db.Secret("a");
+	db.Secret("b");
+	const auto a = Get(db.con, "a");
+	CHECK(a->SameLogin(*Get(db.con, "a")));
+	CHECK(a->SameLogin(*Get(db.con, "b")));
+	db.Secret("b", "agent@example.com", "agent-token");
+	CHECK_FALSE(a->SameLogin(*Get(db.con, "b")));
+	db.Secret("b", "admin@example.com", "mock-token", Env("JIRA_MOCK_URL2"));
+	CHECK_FALSE(a->SameLogin(*Get(db.con, "b")));
+	db.Secret("a", "admin@example.com", "new");
+	CHECK_FALSE(a->SameLogin(*Get(db.con, "a")));
+}
+
+TEST_CASE("the login is taken out of a text, also after its Site is gone", "[site]") {
+	std::function<std::string(const std::string &)> redact;
+	{
+		Db db;
+		db.Secret("j");
+		redact = Get(db.con, "j")->Redactor();
+	}
+	CHECK(redact("mock-token of admin@example.com, " + http::Base64Encode("admin@example.com:mock-token")) ==
+	      "*** of ***, ***");
+	CHECK(redact("Issue does not exist") == "Issue does not exist");
 }
 
 TEST_CASE("an empty answer is proven by the user it names", "[site]") {
@@ -340,6 +301,11 @@ TEST_CASE("many threads", "[site]") {
 					const auto site = t % 2 ? shared : SiteOf(context, "j");
 					const auto me = site->Me(context, i % 3 == 0);
 					site->ScanOptions(context);
+					const auto id = std::to_string(100 * t + i);
+					const auto now = std::chrono::steady_clock::now();
+					site->Recent().Remember({id}, now);
+					const auto recent = site->Recent().Of(now);
+					wrong += std::count(recent.begin(), recent.end(), id) != 1;
 					if (me.account_id != "712020:a0000001" ||
 					    !site->Proven({200, {{"x-aaccountid", me.account_id}}, ""})) {
 						wrong++;
@@ -353,6 +319,7 @@ TEST_CASE("many threads", "[site]") {
 		thread.join();
 	}
 	CHECK(wrong == 0);
+	CHECK(shared->Recent().Of(std::chrono::steady_clock::now()).size() == 80);
 }
 
 // Last, and at the mock's other name: the pause stays with the address for the rest of the process.

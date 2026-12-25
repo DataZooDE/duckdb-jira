@@ -1,6 +1,7 @@
 #include "jira_issue_fetch.hpp"
 
 #include "jira_json.hpp"
+#include "jira_unread.hpp"
 
 #include <algorithm>
 
@@ -142,6 +143,9 @@ bool IssueFetch::Accept(Response &answer, LoginProof &proof, FetchedPage &page) 
 	proof.Look(answer);
 	if (!plan->Again(page.again)) {
 		throw IOException(Undelivered(page));
+	}
+	if (scan->unread && !page.unread.empty()) {
+		scan->unread->Unread(page.unread);
 	}
 	if (scan->asked == Asked::KEYS) {
 		auto &issues = page.issues;

@@ -45,7 +45,7 @@ before it commits (`duckdb/src/transaction/transaction_context.cpp:67-69`), and 
 (`transaction_context.hpp:32-35`). It also turns every failure into an exception (`jira_site.cpp:338-343`), so whether the request was sent is lost.
 *Fix:* `SiteWriter` (§3) uses the login of the staging and reads no secret. It is made once, before the first request: external access, limits, CA file. What throws there is "nothing was sent". Later, what fails before the request goes
 out is `NOT_SENT`, all else `LOST`; nothing throws. The secret is compared once per statement while staging; two logins in one transaction are an error.
-A COMMIT goes on after `DROP SECRET`: ROLLBACK is the way to stop. Read in 2.0.1, not run; package 7 starts with a test on both lines.
+A COMMIT goes on after `DROP SECRET`: ROLLBACK is the way to stop. Tested on 2.0.1 inside `CommitTransaction` (`test_site_write.cpp`); 1.5.6 follows with all packages.
 Bodies are repaired (half surrogates) before anybody reads them, as `Site::CheckAnswer` does, and every text of the site is redacted after its JSON was decoded.
 
 **P-2. A revoked token can look like a successful delete.** §8 settles a lost delete by "gone is `applied`" (line 403). A wrong token sees nothing (J-13).
@@ -108,7 +108,7 @@ Settling has its own deadline of 30 s, as with the query's canceller it would en
 
 **P-9. Reads get old.** `PROJECTS` is checked while staging; an issue can move before COMMIT, and a pause of the site can last minutes. *Fix:* before the first change of an issue, READ asks for `project` and `updated`, 100 issues at a time. Right before each
 DELETE `project` is read again, and right before a transition or an edit of rich text also status and text. For these three a 429 is not repeated by the library: it comes back, everything is read again, then the change is sent
-(`Step::look_again`). Outside `PROJECTS`: `rejected`, `not sent: SUP-7 is now in project HR`. A deleted issue cannot be brought back, so 100 deletes cost 100 reads more.
+(`Step::look_again`). Nor does such a change wait for more than a second for a pause that another request caused: it is `NOT_SENT` with the time that is left. Outside `PROJECTS`: `rejected`, `not sent: SUP-7 is now in project HR`. A deleted issue cannot be brought back, so 100 deletes cost 100 reads more.
 
 **P-19. The second change of an issue is not a colleague's.** Both statements saw the issue as it was before the transaction. Comparing with that would reject `description = 'a'` then `'b'`, and To Do → In Progress → Done.
 *Fix:* the flush keeps what it expects of each issue: for a field that an earlier change of this COMMIT touched, the stored value after it; for every other, what this change's statement saw. The first red tests are
@@ -219,6 +219,19 @@ tells them apart, `id` is that of the new comment or worklog, and `key` that of 
 
 A row to send again is one `WHERE status IN ('rejected', 'skipped')`. `may_have_mailed` is NULL where nobody can know: the outcome is unknown.
 
+### What package 3 added to these rules
+
+- **Whoever stages** gives a new issue the id of its project in `seen.project_id`: without it a lost create is not looked for, and stays `unknown`. Its `transition_id` stays empty where the ways could not be known; the flush
+  then takes along what the screen requires from the other fields of the same UPDATE.
+- **The status after our own transition is the one it leads to** (P-19 says "the stored value"). If the issue is somewhere else afterwards, the transition is `different` and a later one of that issue is held back: a rule of the
+  workflow and a colleague look the same, and a colleague is not overwritten.
+- **An answer that is not clear is `unknown` before the login is looked at**: a 408 that names nobody can have come after the change, also if the token is dead a second later. HTML with a 429 or 401 is not clear either (P-8, from the top).
+- **Every lost change is looked for until the 30 s are over**, not only creates: an edit that is not to be seen yet may still be running.
+- **Order at the end:** first what was lost is settled, then transitions and new issues are read back. After a cancel or with a dead login nothing is read back: `applied`, `unverifiable`.
+- COMMIT succeeds if everything was `applied`, also if it was cancelled or the login died after the last change.
+- *Known limits:* an edit that Jira accepted and ignored is `applied`, `different` if somebody else changed the issue in the same second, as `updated` moved. A lost delete is `applied` if somebody moved the issue at
+  that moment to where this login cannot see it.
+
 ## 3. Modules
 
 The headers are there, with stubs that throw (package 0); **they are the interface, and this section does not repeat them**. Pure code is tested with Catch2 and has no DuckDB header. `CMakeLists.txt` collects files by pattern.
@@ -290,7 +303,7 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 | 4 | **Ways** and which field goes where | `jira_transitions` | `test_transitions.cpp`: two ways are error 15, with `jira_transition` one is taken | 0 | **delicate** |
 | 5 | Requests and small rules: `BodyMistake`, labels (P-12), pause for one issue (L-1) | `jira_write_api`, `jira_request_rules`, `jira_error`, `jira_retry` | `test_retry.cpp`: a 429 for one issue does not pause the site | 0 | defined |
 | 6 | Own writes seen at once | `jira_issue_scan`, `jira_query` | `test/duckdb/test_scan.cpp`: a remembered issue is found although the search lags | 7 | defined |
-| 7 | **`SiteWriter`**, 180 s, login of the staging; `RecentIssues` in `LoginState` | `jira_site`, `jira_site_write`, `jira_recent`, `test_site.cpp` | a request during `CommitTransaction` on both lines, with the secret dropped after staging | 5 | **delicate** |
+| 7 | **`SiteWriter`**, 180 s, login of the staging; `RecentIssues` in `LoginState`. **Done** on 2.0.1 | `jira_site`, `jira_site_write`, `jira_recent`, `test_site.cpp`, `test_site_write.cpp` | a request during `CommitTransaction` on both lines, with the secret dropped after staging | 5 | **delicate** |
 | 8 | First the ATTACH gate; then transaction manager, executor, settling, log, INSERT of issues | `jira_commit`, `jira_last_commit`, `jira_write`, `jira_catalog` | `write_basic.test`: ROLLBACK sends nothing; COMMIT sends exactly one request | 1, 3, 7 | **delicate** |
 | 9 | UPDATE and DELETE; caps, guards, `RETURNING` spike, names of users, rich text guard | `jira_write`, `jira_commit`, `jira_optimizer`, `jira_names` | `write_basic.test`: an UPDATE sends only the column it names | 8 | defined, but the spike |
 | 10 | **Transitions** from staging to verification, `jira_transition` | `jira_write`, `jira_commit`, `jira_settings` | `write_transitions.test`: a bug that cannot jump (error 14) | 9 | **delicate** |
@@ -362,7 +375,7 @@ Everything whose failure would lose, double or misreport data, or write where it
 | `RETURNING`, `MERGE`, `ON CONFLICT`, `DEFAULT VALUES`, missing columns | mock `write_guards` | 8, 9 |
 | `jira_strict_writes` | unit `test_flush`; mock `write_outcomes` | 3, 14 |
 | Ctrl-C: between requests, in a pause, while settling | unit `test_flush`; `test/duckdb/test_commit.cpp` | 3, 14 |
-| two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp` | 7, 14 |
+| two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp` | 7, 14 |
 | `jira_request` cannot delete through a body, also with a key twice | unit `test_request_rules`; mock `request_write` | 5, 13 |
 | `jira_request` after a lost answer; its issue is seen at once | mock `request_write` | 13 |
 | own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_scan.cpp`; stories with `index_lag` 60 | 6, 14 |

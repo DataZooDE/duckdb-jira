@@ -9,6 +9,7 @@
 #include "jira_login_proof.hpp"
 #include "jira_names.hpp"
 #include "jira_pushdown.hpp"
+#include "jira_unread.hpp"
 
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -555,10 +556,12 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto state = make_uniq<IssueScanState>();
 	const auto site = PresentSite(context, *bind.attached.site); // the statement can be an old, prepared one
 	const auto sent = SentNow(context, *site, bind);
+	const auto unread = BeginUnread(context, sent);
 	if (sent.nothing) {
 		return std::move(state);
 	}
 	const auto scan = make_shared_ptr<Reading>(context, site, bind, sent.asked, input.column_indexes);
+	scan->unread = unread;
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
@@ -591,6 +594,31 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 OperatorPartitionData Partition(ClientContext &, TableFunctionGetPartitionInput &input) {
 	return http::PagedScan::Partition(input.local_state->Cast<IssueScanLocal>().pages);
 }
+
+//! Tells when every issue is listed.
+class FollowedListing : public RangeListing {
+public:
+	FollowedListing(shared_ptr<UnreadScan> unread, std::shared_ptr<RangeListing> listing)
+	    : unread(std::move(unread)), listing(std::move(listing)) {
+	}
+	Request Next() override {
+		return listing->Next();
+	}
+	PageStep Accept(Response &answer, std::vector<std::unique_ptr<PageSource>> &ranges) override {
+		const auto step = listing->Accept(answer, ranges);
+		if (step == PageStep::DONE) {
+			unread->ExpectNoMore();
+		}
+		return step;
+	}
+	PageStep Failed(const Outcome &outcome) override {
+		return listing->Failed(outcome);
+	}
+
+private:
+	const shared_ptr<UnreadScan> unread;
+	const std::shared_ptr<RangeListing> listing;
+};
 
 template <class FN>
 struct NoCopy;
@@ -652,9 +680,27 @@ string DescribeJql(const IssueScanBind &bind) {
 	return bind.jql.order_by.empty() ? all : all + " ORDER BY " + bind.jql.order_by;
 }
 
+shared_ptr<UnreadScan> BeginUnread(ClientContext &context, const SentFilters &sent) {
+	auto unread = UnreadIssues::Begin(context);
+	if (unread && sent.nothing) {
+		unread->ExpectNoMore();
+	}
+	return unread;
+}
+
 void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
-                const MakeBlock &make) {
+                const MakeBlock &make_block) {
 	auto &names = sent.ids_or_keys;
+	const auto unread = scan.unread;
+	auto make = make_block;
+	if (unread) {
+		make = [unread, make_block, listed = names.empty()](std::vector<std::string> ids) {
+			if (listed) {
+				unread->Expect(1, ids.size());
+			}
+			return UnreadScan::Follow(unread, make_block(std::move(ids)));
+		};
+	}
 	if (names.empty()) {
 		SearchRequest search;
 		search.jql = JqlOf(bind, sent, LISTING_ORDER);
@@ -667,10 +713,20 @@ void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScan
 			                                                 }
 			                                                 return make(std::move(ids));
 		                                                 });
+		if (unread) {
+			options.listing = std::make_shared<FollowedListing>(unread, std::move(options.listing));
+		}
 		return;
 	}
 	const auto size = scan.rule.first;
 	options.ranges = (names.size() + size - 1) / size;
+	if (unread) {
+		unread->Expect(options.ranges, names.size());
+		unread->ExpectNoMore();
+		if (sent.asked == Asked::KEYS) {
+			unread->CannotTell(); // an issue can come under another key
+		}
+	}
 	options.open = [make, names, size](size_t range) {
 		const auto first = range * size, end = MinValue(first + size, names.size());
 		return make(std::vector<std::string>(names.begin() + static_cast<std::ptrdiff_t>(first),

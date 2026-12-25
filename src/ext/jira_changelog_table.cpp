@@ -8,6 +8,7 @@
 #include "jira_issue_scan.hpp"
 #include "jira_json.hpp"
 #include "jira_pushdown.hpp"
+#include "jira_unread.hpp"
 
 #include "duckdb_compat.hpp"
 
@@ -79,8 +80,8 @@ shared_ptr<const Metadata> ColumnsForFilters() {
 	return std::move(metadata);
 }
 
-//! What a filter says about the issue. Nothing on times: a link writes into the history of both issues, and may move
-//! `updated` of only one.
+//! What a filter says about the issue. Nothing on times: a link writes into the history of both issues and moves `updated`
+//! of both (J-63), but nobody has measured that every entry of a history does (M-28).
 Pred OfIssue(Pred pred) {
 	if (pred.op == PredOp::AND || pred.op == PredOp::OR) {
 		for (auto &child : pred.children) {
@@ -481,6 +482,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto state = make_uniq<ChangelogState>();
 	const auto site = PresentSite(context, *bind.issues.attached.site); // the statement can be an old, prepared one
 	const auto sent = SentNow(context, *site, bind.issues);
+	const auto unread = BeginUnread(context, sent);
 	if (sent.nothing) {
 		return std::move(state);
 	}
@@ -489,10 +491,14 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 		return std::move(state);
 	}
 	const auto scan = make_shared_ptr<Reading>(context, site, bind, sent.asked, fields.ids, input.column_indexes);
+	scan->unread = scan->again->unread = unread;
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
 	const bool are_named = !sent.ids_or_keys.empty();
+	if (unread && !are_named) {
+		unread->CannotTell(); // changelog/bulkfetch names no issue that it left out (J-79)
+	}
 	ReadBlocks(options, *scan, bind.issues, sent, [scan, are_named](std::vector<std::string> issues) {
 		return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(issues), are_named));
 	});

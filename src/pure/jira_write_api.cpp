@@ -84,11 +84,19 @@ public:
 		                                       .Add("fields", FieldsOrId(fields))
 		                                       .Add("properties", std::vector<std::string> {MARKER_KEY}));
 	}
-	Request CreatedLately(int minutes, const std::string &page_token) const override {
+	Request CreatedLately(int minutes, const std::vector<std::string> &project_ids,
+	                      const std::string &page_token) const override {
+		if (project_ids.empty()) {
+			throw std::invalid_argument("jira: a search for created issues needs their projects");
+		}
+		std::string projects;
+		for (auto &id : project_ids) {
+			projects += (projects.empty() ? "" : ", ") + ProjectId(id);
+		}
 		// JQL cannot ask for a property that no app declared (J-6): the answers carry it
 		RequestBody body;
-		body.Add("jql", "creator = currentUser() AND created >= \"-" + std::to_string(std::max(minutes, 1)) +
-		                    "m\" ORDER BY created DESC")
+		body.Add("jql", "project IN (" + projects + ") AND creator = currentUser() AND created >= \"-" +
+		                    std::to_string(std::max(minutes, 1)) + "m\" ORDER BY created DESC")
 		    .Add("fields", std::vector<std::string> {"summary", "project", "created"})
 		    .Add("properties", std::vector<std::string> {MARKER_KEY})
 		    .Add("maxResults", size_t(100));

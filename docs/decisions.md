@@ -206,6 +206,13 @@ The search answer can also carry `warnings`, among them that the result was cut 
   so that a create whose answer was lost can be found again.
 - **What is not certain is `unknown`**, and only an answer that names our account is about the row (J-124). The rules, the reviews' findings and what was not taken from
   them are in [design/writes.md](design/writes.md).
+- **A COMMIT reads secret, settings and CA file never or once** (`SiteWriter`): DuckDB has no transaction then, and what fails before the
+  first request is surely "nothing was sent". Changes have a transport of their own that waits 180 s. However a request is marked, a change is never repeated
+  after a lost answer.
+- **Who we are is fixed when the COMMIT begins**, from the `/myself` of the staging; only if nobody asked, the COMMIT's own `/myself` says it. Otherwise an answer for
+  somebody else could make his answers count as ours. Where a proxy cuts the header, only the text of `/myself` proves the login.
+- **Bodies of a COMMIT keep the e-mail address**, as it can be a value that is compared; the token is taken out of them. Every text for a
+  user is redacted after its JSON was decoded.
 - **A `resolution` that a transition does not take follows as an edit** (J-122). Refusing it, or dropping it, was rejected.
 - **A comment into a service desk is refused** until its behaviour is measured: it could reach a customer.
 - **`jira_transition`** chooses among several ways to a status. It is never used where one way exists, so that it cannot send an issue somewhere else.
@@ -334,6 +341,19 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`field_id` is sent only if the site lists every value of the filter as a field.** What Jira does with another id is not known; a refusal would make an error
   of a filter that finds nothing. So `issuekey` is filtered by DuckDB alone. A filter without a value (an empty list) reads nothing.
 - **A heavy page of changes is not asked for in smaller ones** (`maxResults` is not sent): an answer over the size limit is an error.
+
+## What a scan did not get (package S9 of `jira_sync`)
+
+- **A report per query, not a set per connection.** A connection of our own listens (`UnreadIssues::Listen`); DuckDB's `QueryBegin` starts a new report, and `Take()` hands out the one
+  of the last query, once. So whoever forgets to take it, or runs another statement in between, gets one that is empty *and not complete*, never that of another query.
+- **`complete` is said, not assumed.** Only if the query succeeded, and every scan of it asked by id and handed out its last row. After a LIMIT that stopped it, an error or an interrupt some blocks were never
+  asked for, and an empty set would read as "nothing is missing".
+- **Not complete either:** a scan by key, as an issue can come under another key than the one asked for; one that a search alone answers; and a changelog of listed issues.
+- **`issueErrors` are not in it:** such an issue is asked for again, and if it never comes, the query fails with its id.
+- **The changelog says nothing about `changelog/bulkfetch`** (J-79). By id, `issue/bulkfetch` comes first and shows what is missing; an issue that only the changelog left out looks like
+  one without changes. `jira_sync` has to compare with the history that it has.
+- **Rows of an issue in the report can have come:** its list of comments has several pages, and it went between two of them.
+- **Users pay nothing:** without a listener a scan looks once whether there is one, and its blocks and listing are the ones from before. With one they are wrapped.
 
 ## Contract suite on a real site
 

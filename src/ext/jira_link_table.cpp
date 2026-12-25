@@ -320,10 +320,12 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	const auto site = PresentSite(context, *bind.issues.attached.site); // the statement can be an old, prepared one
 	RequireLinking(context, *site, bind.issues.attached.options.rich_text);
 	const auto sent = SentNow(context, *site, bind.issues);
+	const auto unread = BeginUnread(context, sent);
 	if (sent.nothing) {
 		return std::move(state);
 	}
 	const auto scan = make_shared_ptr<Reading>(context, site, bind, sent.asked, input.column_indexes);
+	scan->unread = unread;
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);

@@ -33,8 +33,9 @@ public:
 	                              const std::vector<std::string> &fields) const = 0;
 	//! bulkfetch with the marker.
 	virtual Request Marked(const std::vector<std::string> &issue_ids, const std::vector<std::string> &fields) const = 0;
-	//! What the login created in the last minutes, with the marker, newest first.
-	virtual Request CreatedLately(int minutes, const std::string &page_token) const = 0;
+	//! What the login created in these projects in the last minutes, with the marker, newest first.
+	virtual Request CreatedLately(int minutes, const std::vector<std::string> &project_ids,
+	                              const std::string &page_token) const = 0;
 	//! Comments or worklogs with the marker.
 	virtual Request MarkedChildren(const std::string &issue_id, bool comments, size_t start_at) const = 0;
 };

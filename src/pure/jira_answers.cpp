@@ -258,6 +258,12 @@ bool ReadFetchedPage(std::string &&body, const std::vector<std::string> &asked, 
 			page.issues.push_back(entry);
 		}
 	}
+	std::vector<bool> missing; // not among the issues that are shown; by place
+	if (by_id && std::find(page.issues.begin(), page.issues.end(), nullptr) != page.issues.end()) {
+		for (auto issue : page.issues) {
+			missing.push_back(!issue);
+		}
+	}
 	page.issues.erase(std::remove(page.issues.begin(), page.issues.end(), nullptr), page.issues.end());
 
 	yyjson_arr_foreach(failures, i, n, entry) {
@@ -271,6 +277,9 @@ bool ReadFetchedPage(std::string &&body, const std::vector<std::string> &asked, 
 		}
 		if (first) {
 			page.again.push_back(id);
+			if (by_id) {
+				missing[places[id]] = false; // it is asked for again
+			}
 			page.why = page.why.empty() ? JsonText(entry, "errorMessage") : page.why;
 		}
 	}
@@ -281,6 +290,13 @@ bool ReadFetchedPage(std::string &&body, const std::vector<std::string> &asked, 
 		return reader.Fail("the answer names more issues than were asked for");
 	}
 	page.gone = places.size() - named.size();
+	for (size_t at = 0; !missing.empty() && at < asked.size(); at++) {
+		const auto place = places[asked[at]];
+		if (missing[place]) {
+			missing[place] = false; // it can be asked for twice
+			page.unread.push_back(asked[at]);
+		}
+	}
 	out = std::move(page);
 	return true;
 }

@@ -6,11 +6,13 @@
 // another login: a catalog asks PresentSite for each statement, and a Site whose secret has changed sends nothing more.
 #pragma once
 
+#include <functional>
 #include <memory>
 
 #include "datazoo/http_duckdb/paged_scan.hpp"
 #include "duckdb.hpp"
 
+#include "jira_recent.hpp"
 #include "jira_site_api.hpp"
 
 namespace duckdb {
@@ -19,8 +21,9 @@ namespace jira {
 using datazoo::http::PagedScanOptions;
 using datazoo::http::Response;
 
-class SiteNames;   // jira_names.hpp
-class SiteColumns; // jira_metadata.hpp
+class SiteNames;    // jira_names.hpp
+class SiteColumns;  // jira_metadata.hpp
+struct CommitParts; // jira_site_write.hpp
 
 struct Credentials {
 	std::string secret_name, provider, email, token;
@@ -76,6 +79,17 @@ public:
 	SiteNames &Names();
 	//! The columns of its issues table, kept for MetadataOf; lives as long as the Site.
 	SiteColumns &Columns();
+	//! The issues that this login changed lately, through any catalog of the instance; lives as long as the Site.
+	RecentIssues &Recent();
+
+	//! The same user with the same token on the same site, whatever the names of the secrets. Two logins in one
+	//! transaction are an error: a COMMIT sends with one.
+	bool SameLogin(const Site &other) const;
+	//! Takes the login out of a text: for every text of the site after its JSON was decoded. May outlive the Site.
+	std::function<std::string(const std::string &)> Redactor() const;
+	//! For SiteWriter: everything a COMMIT reads outside of Jira. It asks for no secret, as no transaction is active
+	//! then. Throws if nothing can be sent.
+	CommitParts ForCommit(ClientContext &context) const;
 
 private:
 	std::unique_ptr<State> state;

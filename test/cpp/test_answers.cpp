@@ -193,6 +193,25 @@ TEST_CASE("a block of ids brings what was asked for, each once", "[answers]") {
 	CHECK((IdsOf(page) == Texts {"1"} && page.gone == 1));
 }
 
+TEST_CASE("a page names the ids that are missing", "[answers][unread]") {
+	FetchedPage page;
+	std::string error;
+	// not in either list, or of another project; in the order asked for, and each once
+	REQUIRE(ReadFetchedPage(Answer({Issue("1"), Issue("2", "HR-2", "10001")}, {Failed("4", "Try again.")}),
+	                        {"5", "4", "3", "2", "1", "3", "4"}, Asked::IDS, ONLY_DEV, page, error));
+	CHECK(page.unread == Texts {"5", "3", "2"});
+	CHECK(page.again == Texts {"4"}); // it is not gone, only late
+	REQUIRE(ReadFetchedPage(Answer({}), {"2", "1"}, Asked::IDS, EVERYWHERE, page, error));
+	CHECK(page.unread == Texts {"2", "1"});
+	REQUIRE(ReadFetchedPage(Answer({Issue("2"), Issue("1")}), {"1", "2"}, Asked::IDS, ONLY_DEV, page, error));
+	CHECK(page.unread.empty());
+	REQUIRE(ReadFetchedPage(Answer({}, {Failed("1", "x")}), {"1"}, Asked::IDS, EVERYWHERE, page, error));
+	CHECK(page.unread.empty());
+	// OLD-1 or NEW-7 led to it: nobody can tell which one is missing
+	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7")}), {"OLD-1", "NEW-7"}, Asked::KEYS, EVERYWHERE, page, error));
+	CHECK((page.unread.empty() && page.gone == 1));
+}
+
 TEST_CASE("a moved issue comes under its new key, and once", "[answers]") {
 	FetchedPage page;
 	std::string error;
@@ -312,7 +331,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 		for (int i = rng.Int(1, 60); i > 0; i--) {
 			distinct.insert(std::to_string(rng.Int(1, 200)));
 		}
-		Texts asked(distinct.begin(), distinct.end()), issues, errors, brought;
+		Texts asked(distinct.begin(), distinct.end()), issues, errors, brought, unread;
 		std::shuffle(asked.begin(), asked.end(), rng.gen);
 		std::set<std::string> again;
 		size_t gone = 0, outside = 0;
@@ -324,6 +343,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 				break;
 			case 1:
 				issues.push_back(Issue(id, "HR-" + id, "10001"));
+				unread.push_back(id);
 				outside++;
 				break;
 			case 2:
@@ -331,6 +351,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 				again.insert(id);
 				break;
 			default:
+				unread.push_back(id);
 				gone++;
 			}
 		}
@@ -344,6 +365,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 		REQUIRE(page.again.size() == again.size());
 		REQUIRE(std::set<std::string>(page.again.begin(), page.again.end()) == again);
 		REQUIRE((page.gone == gone && page.outside == outside));
+		REQUIRE(page.unread == unread);
 
 		// Cut off anywhere, it is an error and never a shorter answer.
 		const auto cut = body.substr(0, static_cast<size_t>(rng.Int(0, static_cast<int>(body.size()) - 1)));
