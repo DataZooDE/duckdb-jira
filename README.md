@@ -67,7 +67,8 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 
 ## What it does not do yet
 
-- **It only reads.** There is no `INSERT`, `UPDATE` or `DELETE`, and every `ATTACH` is read-only.
+- **It only reads from a Jira site.** `INSERT`, `UPDATE` and `DELETE` exist, but in this version only against a mock on your computer; an
+  `ATTACH` of a Jira site is read-only. What they do: [writing](docs/reference.md#writing).
 - **Jira Cloud only**, not Jira Server or Data Center.
 - **API token only**, no OAuth or service account.
 - **No ready-made download.** It is not in any extension repository; you build it.
@@ -235,7 +236,7 @@ from a support project to development and back.
 | [Tables](docs/tables.md) | the tables, the columns of `issues`, ids, lists and structs, rich text |
 | [Filters and JQL](docs/filters.md) | what is sent to Jira, how to read less, `jira_query` |
 | [History, comments and worklogs](docs/history.md) | changelog, time in status, comments, worklogs |
-| [Reference](docs/reference.md) | functions, settings, logging, limits |
+| [Reference](docs/reference.md) | functions, writing, settings, logging, limits |
 | [Errors](docs/errors.md) | error texts and what to do |
 
 For work on the extension: [architecture](docs/architecture.md), [design](docs/design/duckdb-layer.md),
