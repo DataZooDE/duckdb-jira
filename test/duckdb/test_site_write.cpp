@@ -154,7 +154,7 @@ struct CommitDb : MockDb {
 			   Catalog &) -> unique_ptr<TransactionManager> {
 			return make_uniq<ProbeManager>(attached);
 		};
-		Do("ATTACH '" + between.Url() + "' AS jw (TYPE jira, SECRET j)");
+		Do("ATTACH '' AS jw (TYPE jira, SECRET j)");
 	}
 	~CommitDb() {
 		on_commit = nullptr;

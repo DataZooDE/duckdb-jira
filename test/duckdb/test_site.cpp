@@ -83,7 +83,7 @@ TEST_CASE("the issues that a login changed are known to all catalogs of the inst
 	db.Secret("b");
 	db.Secret("c", "agent@example.com", "agent-token");
 	for (const string name : {"a", "b", "c"}) {
-		db.Do("ATTACH '" + Env("JIRA_MOCK_URL") + "' AS j" + name + " (TYPE jira, SECRET " + name + ")");
+		db.Do("ATTACH '' AS j" + name + " (TYPE jira, SECRET " + name + ")");
 	}
 	const auto now = std::chrono::steady_clock::now();
 	In(db.con, [&](ClientContext &context) {
