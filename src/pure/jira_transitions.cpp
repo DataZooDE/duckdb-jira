@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <stdexcept>
 #include <utility>
 
 #include "jira_ids.hpp"
@@ -15,11 +14,6 @@ namespace duckdb {
 namespace jira {
 
 namespace {
-
-//! Until its package is built (docs/design/writes.md, 5): nothing calls it yet.
-[[noreturn]] void NotBuilt() {
-	throw std::logic_error("jira: not built yet: package 4");
-}
 
 //! Control characters, line ends, and what has no width or turns the direction of the text.
 bool IsUnseen(uint32_t cp) {
@@ -263,8 +257,18 @@ Choice ChooseWay(const std::vector<TransitionWay> &ways, const Wish &wish) {
 	return choice;
 }
 
-SplitFields Split(const std::vector<SentField> &, const TransitionWay *) {
-	NotBuilt();
+SplitFields Split(const std::vector<SentField> &fields, const TransitionWay *way) {
+	SplitFields split;
+	for (auto &field : fields) {
+		const bool resolution = field.id == "resolution";
+		const bool on_screen = way && way->on_screen.count(field.id);
+		if (on_screen && (resolution || way->required.count(field.id))) {
+			split.transition.push_back(field);
+		} else {
+			(resolution ? split.after : split.edit).push_back(field);
+		}
+	}
+	return split;
 }
 
 } // namespace jira

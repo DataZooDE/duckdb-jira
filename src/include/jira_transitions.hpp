@@ -44,9 +44,9 @@ struct Choice {
 //! Not for an issue that is in the wanted status already: it needs no way, and its workflow may have none.
 Choice ChooseWay(const std::vector<TransitionWay> &ways, const Wish &wish);
 
-//! The fields of an UPDATE that also names a status. `edit` goes first, as it can be silent; `transition` has the
-//! resolution if it is on the screen, and what the screen requires; `after` has the resolution if it is not on the
-//! screen, or if the issue is in the status already (`way` null).
+//! The fields of an UPDATE that also names a status, without the status itself. `edit` goes first, as it can be silent;
+//! `transition` has the resolution if it is on the screen, and what the screen requires; `after` has the resolution if
+//! it is not on the screen, or if the issue is in the status already (`way` null).
 struct SplitFields {
 	std::vector<SentField> edit, transition, after;
 };

@@ -422,3 +422,62 @@ TEST_CASE("two changes of status of one issue in one transaction", "[transitions
 	REQUIRE(choice.way);
 	CHECK(choice.way->id == "41");
 }
+
+TEST_CASE("which field goes with what", "[transitions]") {
+	using Ids = std::vector<std::string>;
+	const std::map<std::string, std::string> fields = {
+	    {"resolution", "Resolution"}, {"customfield_1", "Root cause"}, {"customfield_2", "Team"}};
+	const auto full = Screen(CLOSE, fields, {"customfield_1"});
+	const auto needs_resolution = Screen(CLOSE, {{"resolution", "Resolution"}}, {"resolution"});
+	const auto no_resolution = Screen(CLOSE, {{"customfield_1", "Root cause"}}, {"customfield_1"});
+	auto no_screen = CLOSE;
+	no_screen.may_have_screen = false;
+	struct Case {
+		std::string what;
+		const TransitionWay *way;
+		Ids sent, edit, transition, after;
+	};
+	const std::vector<Case> cases = {
+	    {"resolution on the screen", &full, {"resolution"}, {}, {"resolution"}, {}},
+	    {"resolution required", &needs_resolution, {"resolution"}, {}, {"resolution"}, {}},
+	    {"resolution not on the screen", &no_resolution, {"resolution"}, {}, {}, {"resolution"}},
+	    {"no screen", &no_screen, {"summary", "resolution"}, {"summary"}, {}, {"resolution"}},
+	    {"the screen is not known", &CLOSE, {"summary", "resolution"}, {"summary"}, {}, {"resolution"}},
+	    {"in the status already", nullptr, {"summary", "resolution"}, {"summary"}, {}, {"resolution"}},
+	    {"required goes along, optional is a silent edit",
+		 &full,
+		 {"summary", "customfield_2", "resolution", "customfield_1", "labels"},
+		 {"summary", "customfield_2", "labels"},
+		 {"resolution", "customfield_1"},
+		 {}},
+	    {"required but not sent", &full, {"summary"}, {"summary"}, {}, {}},
+	    {"only the status", &full, {}, {}, {}, {}},
+	};
+	const auto ids = [](const std::vector<SentField> &sent) {
+		Ids out;
+		for (auto &field : sent) {
+			out.push_back(field.id);
+			CHECK(field.label == "label of " + field.id);
+			CHECK(field.kind == FieldKind::NAMED);
+			CHECK(field.json == "null"); // a field that is cleared goes the same way
+		}
+		return out;
+	};
+	for (auto &c : cases) {
+		INFO(c.what);
+		std::vector<SentField> sent;
+		for (auto &id : c.sent) {
+			SentField field;
+			field.id = id;
+			field.label = "label of " + id;
+			field.kind = FieldKind::NAMED;
+			field.json = "null";
+			sent.push_back(field);
+		}
+		const auto split = Split(sent, c.way);
+		CHECK(ids(split.edit) == c.edit);
+		CHECK(ids(split.transition) == c.transition);
+		CHECK(ids(split.after) == c.after);
+		CHECK(split.edit.size() + split.transition.size() + split.after.size() == sent.size());
+	}
+}
