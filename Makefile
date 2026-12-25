@@ -116,6 +116,7 @@ test_mock: release
 .PHONY: test_stories cloud_stories
 test_stories: release
 	scripts/run_story_tests.sh
+	INDEX_LAG=60 ONLY_LINKED=1 scripts/run_story_tests.sh
 cloud_stories: release
 	cd mock && uv run --locked python contract/proxy.py -- ../scripts/run_story_tests.sh --any-site
 
