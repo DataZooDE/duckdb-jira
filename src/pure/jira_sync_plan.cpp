@@ -145,6 +145,19 @@ std::string FreeName(const SyncColumn &column, const std::vector<SyncColumn> &av
 	return name;
 }
 
+//! Its name can mean another field by now: a call with that name still means the old column, so the user must be told.
+std::string NoteOfGone(const SyncColumn &gone, const std::vector<SyncColumn> &available,
+                       const std::vector<SyncColumn> &mirrored) {
+	auto note = gone.name + " is not in Jira any more, or hidden: the column keeps its values";
+	const auto other = FindName(available, gone.name);
+	if (other) {
+		const auto column = Find(mirrored, Identify(*other));
+		note += ", though another field is called " + gone.name + " now (" +
+		        (column ? column->name + " in this mirror" : "not in this mirror") + ")";
+	}
+	return note;
+}
+
 //! For texts, `all` if there are no projects; `with_ids` where the keys alone do not show the difference.
 std::string ProjectsOf(const Binding &binding, bool with_ids) {
 	std::set<std::string> names;
@@ -249,9 +262,6 @@ ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vecto
 		const auto today = Find(available, identity);
 		plan.columns.back().gone = !today;
 		if (!today) {
-			if (!old.gone) {
-				plan.newly_gone.push_back(old.name);
-			}
 			continue;
 		}
 		if (today->type != old.type) {
@@ -276,6 +286,11 @@ ColumnPlan PlanColumns(const std::vector<SyncColumn> &mirrored, const std::vecto
 		plan.read.push_back(today->name);
 		if (!mirrored.empty()) {
 			plan.added.push_back(column.name);
+		}
+	}
+	for (auto &column : plan.columns) {
+		if (column.gone) {
+			plan.notes.push_back(NoteOfGone(column, available, plan.columns));
 		}
 	}
 	return plan;
@@ -339,8 +354,9 @@ bool ParseHttpDate(const std::string &text, int64_t &utc_micros) {
 	return true;
 }
 
-int64_t NextWatermark(int64_t before, int64_t newest_read, int64_t started) {
-	return std::max(before, std::min(newest_read, started)); // NO_TIME is the smallest, so nothing read changes nothing
+int64_t NextWatermark(const RunKind &kind, int64_t before, int64_t newest_read, int64_t started) {
+	const auto newest = std::min(newest_read, started); // NO_TIME is the smallest, so nothing read changes nothing
+	return kind.full || kind.refresh ? newest : std::max(before, newest);
 }
 
 Fate FateOf(const Evidence &evidence, bool has_query) {

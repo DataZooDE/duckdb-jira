@@ -52,7 +52,7 @@ struct ColumnPlan {
 	std::vector<SyncColumn> columns; //!< of the target after the run, `gone` ones too
 	std::vector<std::string> read;   //!< name in Jira of each column that is not gone, in the same order
 	std::vector<std::string> added;  //!< new, or back again: they need a refresh. Empty if nothing was mirrored yet
-	std::vector<std::string> newly_gone;
+	std::vector<std::string> notes;  //!< one for each column that is gone, in every run
 };
 
 //! `mirrored`: empty for a full run. `available`: the columns of the table in Jira now. `wanted`: names of the mirror,
@@ -79,9 +79,10 @@ RunKind KindOfRun(const SyncOptions &options, const MirrorState *state, int64_t 
 //! The Date header of an answer ("Tue, 05 Jan 2027 09:30:45 GMT"). False if it is not that.
 bool ParseHttpDate(const std::string &text, int64_t &utc_micros);
 
-//! The newest `updated` that was read, but not later than Jira's clock at the start of the run, and never earlier than
-//! before.
-int64_t NextWatermark(int64_t before, int64_t newest_read, int64_t started);
+//! The newest `updated` that was read, but not later than Jira's clock at the start of the run. Never earlier than
+//! before, unless this run read everything: then the old one counts for nothing, so that a wrong one heals. NO_TIME, if
+//! such a run found no issue: the next one has no lower bound, and must not compare with NULL.
+int64_t NextWatermark(const RunKind &kind, int64_t before, int64_t newest_read, int64_t started);
 
 //! What becomes of a mirrored issue that a run did not find.
 enum class Fate {

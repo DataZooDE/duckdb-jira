@@ -88,29 +88,43 @@ TEST_CASE("a Date header that is anything else is no clock", "[sync]") {
 	}
 }
 
+const RunKind CHANGES = {false, false, true, ""}, REFRESH = {false, true, true, ""}, FULL = {true, false, false, ""};
+
 TEST_CASE("the watermark is the newest that was read, not after Jira's clock, never lower than before", "[sync]") {
 	const auto before = At("2027-01-04T02:00:00Z"), started = At("2027-01-05T02:00:00Z");
 	const auto between = At("2027-01-04T17:00:00Z"), older = At("2027-01-04T01:30:00Z");
 	const auto in_2030 = At("2030-01-01T00:00:00Z"), behind = At("2027-01-03T00:00:00Z");
 
-	CHECK(NextWatermark(NO_TIME, between, started) == between); // the first run
-	CHECK(NextWatermark(before, between, started) == between);
-	CHECK(NextWatermark(before, started, started) == started);
-	CHECK(NextWatermark(before, started + 1, started) == started); // changed while the run was reading
-	CHECK(NextWatermark(before, older, started) == before);        // from the overlap
+	CHECK(NextWatermark(CHANGES, NO_TIME, between, started) == between); // the first run
+	CHECK(NextWatermark(CHANGES, before, between, started) == between);
+	CHECK(NextWatermark(CHANGES, before, started, started) == started);
+	CHECK(NextWatermark(CHANGES, before, started + 1, started) == started); // changed while the run was reading
+	CHECK(NextWatermark(CHANGES, before, older, started) == before);        // from the overlap
 
-	CHECK(NextWatermark(before, in_2030, started) == started);
-	CHECK(NextWatermark(NO_TIME, in_2030, started) == started);
+	CHECK(NextWatermark(CHANGES, before, in_2030, started) == started);
+	CHECK(NextWatermark(CHANGES, NO_TIME, in_2030, started) == started);
 
 	// nothing was read: the time of the run proves nothing, as the search can be behind
-	CHECK(NextWatermark(before, NO_TIME, started) == before);
-	CHECK(NextWatermark(NO_TIME, NO_TIME, started) == NO_TIME);
+	CHECK(NextWatermark(CHANGES, before, NO_TIME, started) == before);
+	CHECK(NextWatermark(CHANGES, NO_TIME, NO_TIME, started) == NO_TIME);
 
 	// a clock behind the old watermark
-	CHECK(NextWatermark(before, between, behind) == before);
-	CHECK(NextWatermark(before, in_2030, behind) == before);
-	CHECK(NextWatermark(before, NO_TIME, behind) == before);
-	CHECK(NextWatermark(NO_TIME, between, behind) == behind);
+	CHECK(NextWatermark(CHANGES, before, between, behind) == before);
+	CHECK(NextWatermark(CHANGES, before, in_2030, behind) == before);
+	CHECK(NextWatermark(CHANGES, before, NO_TIME, behind) == before);
+	CHECK(NextWatermark(CHANGES, NO_TIME, between, behind) == behind);
+
+	// everything was read: the old one does not matter, also if it was wrong
+	for (auto &kind : {REFRESH, FULL}) {
+		for (auto old : {NO_TIME, older, before, in_2030}) {
+			CHECK(NextWatermark(kind, old, between, started) == between);
+			CHECK(NextWatermark(kind, old, older, started) == older);
+			CHECK(NextWatermark(kind, old, in_2030, started) == started);
+			CHECK(NextWatermark(kind, old, between, behind) == behind);
+			CHECK(NextWatermark(kind, old, NO_TIME, started) == NO_TIME);
+		}
+	}
+	CHECK(NextWatermark(CHANGES, in_2030, between, started) == in_2030); // until the next refresh
 }
 
 // The kind of run
@@ -527,12 +541,12 @@ TEST_CASE("without fields a mirror has all columns but last_viewed", "[sync]") {
 	CHECK(Shown(plan) == Names {"summary=summary", "status=status", "points=customfield_10016"});
 	REQUIRE(plan.columns.size() == 6);
 	CHECK(plan.columns.back().type == "DOUBLE");
-	CHECK((plan.added.empty() && plan.newly_gone.empty())); // nothing was there before
+	CHECK((plan.added.empty() && plan.notes.empty())); // nothing was there before
 
 	// the same again
 	plan = Plan(plan.columns, available);
 	CHECK(plan.read == Names {"id", "key", "summary", "status", "updated", "points"}); // in the order of the table
-	CHECK((plan.added.empty() && plan.newly_gone.empty()));
+	CHECK((plan.added.empty() && plan.notes.empty()));
 
 	// a custom field with that label is no such column
 	CHECK(Shown(Plan({}, Issues({Field("last_viewed", "customfield_1")}))) == Names {"last_viewed=customfield_1"});
@@ -594,7 +608,7 @@ TEST_CASE("a renamed label does not rename the column of the mirror", "[sync]") 
 		const auto plan = Plan(mirrored, Issues({SUMMARY, effort}), wanted);
 		CHECK(Shown(plan) == Names {"points=customfield_10016", "summary=summary"});
 		CHECK(plan.read == Names {"id", "key", "updated", "effort", "summary"});
-		CHECK((plan.added.empty() && plan.newly_gone.empty()));
+		CHECK((plan.added.empty() && plan.notes.empty()));
 	}
 }
 
@@ -612,7 +626,7 @@ TEST_CASE("a new field that takes the name of a renamed one gets its number", "[
 		const auto next = Plan(plan.columns, available);
 		CHECK(Shown(next) == Shown(plan));
 		CHECK(next.read == plan.read);
-		CHECK((next.added.empty() && next.newly_gone.empty()));
+		CHECK((next.added.empty() && next.notes.empty()));
 
 		// in a call the old name means what the mirror has under it
 		CHECK(Shown(Plan(mirrored, available, {"points"})) == Names {"points=customfield_10016"});
@@ -653,6 +667,8 @@ TEST_CASE("names in a mirror stay different, whatever the fields are called", "[
 	CHECK(Shown(plan) == Names {"Points=customfield_4!", "points_7=customfield_7"});
 }
 
+const std::string GONE = "points is not in Jira any more, or hidden: the column keeps its values";
+
 TEST_CASE("a field that goes keeps its column, and its return is a refresh", "[sync]") {
 	const auto mirrored = Issues({POINTS, SUMMARY});
 	for (auto &wanted : {Names {}, Names {"points", "summary"}}) {
@@ -660,22 +676,23 @@ TEST_CASE("a field that goes keeps its column, and its return is a refresh", "[s
 		auto plan = Plan(mirrored, Issues({SUMMARY}), wanted);
 		CHECK(Shown(plan) == Names {"points=customfield_10016!", "summary=summary"});
 		CHECK(plan.read == Names {"id", "key", "updated", "summary"});
-		CHECK(plan.newly_gone == Names {"points"});
+		CHECK(plan.notes == Names {GONE});
 		CHECK(plan.added.empty());
 		CHECK(plan.columns[3].type == "DOUBLE");
 
-		plan = Plan(plan.columns, Issues({SUMMARY}), wanted); // still gone, which is no news
+		plan = Plan(plan.columns, Issues({SUMMARY}), wanted); // still gone, and said again
 		CHECK(Shown(plan) == Names {"points=customfield_10016!", "summary=summary"});
-		CHECK((plan.added.empty() && plan.newly_gone.empty()));
+		CHECK(plan.added.empty());
+		CHECK(plan.notes == Names {GONE});
 
 		plan = Plan(plan.columns, Issues({SUMMARY, POINTS}), wanted); // back
 		CHECK(Shown(plan) == Names {"points=customfield_10016", "summary=summary"});
 		CHECK(plan.read == Names {"id", "key", "updated", "points", "summary"});
 		CHECK(plan.added == Names {"points"});
-		CHECK(plan.newly_gone.empty());
+		CHECK(plan.notes.empty());
 
 		plan = Plan(plan.columns, Issues({SUMMARY, POINTS}), wanted);
-		CHECK((plan.added.empty() && plan.newly_gone.empty()));
+		CHECK((plan.added.empty() && plan.notes.empty()));
 	}
 	// back under another name, while a new field has the old one
 	const auto plan =
@@ -686,12 +703,30 @@ TEST_CASE("a field that goes keeps its column, and its return is a refresh", "[s
 	CHECK(plan.read == Names {"id", "key", "updated", "effort", "points"});
 }
 
+TEST_CASE("the note about a gone column says who has its name now", "[sync]") {
+	const auto usurper = Field("points", "customfield_10099");
+	auto plan = Plan(Issues({POINTS, SUMMARY}), Issues({SUMMARY, usurper}));
+	const Names all = {GONE + ", though another field is called points now (points_10099 in this mirror)"};
+	CHECK(plan.notes == all);
+	CHECK(Plan(plan.columns, Issues({SUMMARY, usurper})).notes == all); // every time
+	// `points` in the call means the old column, which nobody fills any more
+	CHECK(Plan(Issues({POINTS, SUMMARY}), Issues({SUMMARY, usurper}), {"points", "summary"}).notes ==
+	      Names {GONE + ", though another field is called points now (not in this mirror)"});
+	// one for each; a column that is not wanted has none
+	const auto team = Field("team", "customfield_2");
+	CHECK(Plan(Issues({POINTS, Gone(team)}), Issues({SUMMARY})).notes ==
+	      Names {GONE, "team is not in Jira any more, or hidden: the column keeps its values"});
+	CHECK(Plan(Issues({POINTS, Gone(team)}), Issues({SUMMARY}), {"points"}).notes == Names {GONE});
+	// only renamed: nothing to say, though another field has the name
+	CHECK(Plan(Issues({POINTS}), Issues({usurper, Field("effort", "customfield_10016", "DOUBLE")})).notes == Names {});
+}
+
 TEST_CASE("the columns of the other tables are found by their names", "[sync]") {
 	const Columns then = {ID, Field("issue_id", ""), Field("body", "")};
 	const auto plan = Plan(then, {ID, Field("issue_id", ""), Field("author", "")}, {}, SyncTable::COMMENTS);
 	CHECK(Shown(plan) == Names {"issue_id=", "body=!", "author="});
 	CHECK(plan.added == Names {"author"});
-	CHECK(plan.newly_gone == Names {"body"});
+	CHECK(plan.notes == Names {"body is not in Jira any more, or hidden: the column keeps its values"});
 	// a field whose id reads like the name of a fixed column is another one
 	CHECK(Shown(Plan(Issues({}), Issues({Field("id_2", "id")}))) == Names {"id_2=id"});
 }
