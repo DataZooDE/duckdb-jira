@@ -40,8 +40,8 @@ struct Step {
 		WAYS,         //!< the transitions of the issue of `changes`, with their fields
 		SEND,         //!< `changes` themselves: one, or up to 50 creates of one statement
 		READ_BACK,    //!< as READ, after the change
-		READ_MARKERS, //!< bulkfetch of created issues, with the marker
-		FIND_CREATED, //!< search for the marker among what this login created since the COMMIT began
+		READ_MARKERS, //!< bulkfetch of the created issues of `changes`, with `fields` and the marker
+		FIND_CREATED, //!< search for the marker among what this login created: `minutes`, `project_ids`, `page_token`
 		FIND_CHILD,   //!< the comments or worklogs of the issue of `changes`, with the marker
 		DONE
 	};
@@ -49,10 +49,12 @@ struct Step {
 	std::vector<size_t> changes; //!< positions in Changes()
 	std::string project_id;
 	std::vector<std::string> fields;
-	std::string page_token; //!< FIND_CREATED: of the page before
-	size_t start_at = 0;    //!< FIND_CHILD
-	Millis wait = 0;        //!< before it, and it can be cancelled
-	bool silent = false;    //!< SEND: with notifyUsers=false
+	std::vector<std::string> project_ids; //!< FIND_CREATED: where the lost creates went, never empty
+	int minutes = 0;                      //!< FIND_CREATED: how far back, by the clock of the site
+	std::string page_token;               //!< FIND_CREATED: of the page before
+	size_t start_at = 0;                  //!< FIND_CHILD
+	Millis wait = 0;                      //!< before it, and it can be cancelled
+	bool silent = false;                  //!< SEND: with notifyUsers=false
 	//! SEND: an answer 429, and a request that was not sent, come back instead of being repeated: what was read before
 	//! must be read again. For deletes, transitions and rich text.
 	bool look_again = false;
@@ -72,12 +74,12 @@ struct Reply {
 	};
 	Kind kind = Kind::LOST;
 	int http_status = 0;
-	std::string body;           //!< half surrogates already replaced; not redacted
+	std::string body;           //!< without half surrogates and the token; to be redacted once decoded
 	bool json = false;          //!< by its content type and its first character: never a page of a proxy
 	std::string cause;          //!< without an answer: why
 	Millis retry_after = -1;    //!< -1: Jira names no time
 	bool for_one_issue = false; //!< RateLimit-Reason jira-per-issue-on-write
-	bool cancelled = false;     //!< with NOT_SENT: by the user
+	bool cancelled = false;     //!< without an answer: by the user; a change is NOT_SENT then
 	LoginVerdict login = LoginVerdict::NOT_KNOWN;
 };
 
@@ -89,15 +91,17 @@ public:
 	Flush &operator=(const Flush &) = delete;
 
 	//! The next request; DONE when there is none. A change is given out with SEND once, and again only after an answer
-	//! 429 or NOT_SENT. Every Step but DONE is answered with Done before the next call.
+	//! 429 or NOT_SENT. Every Step but DONE is answered with Done before the next call; without it, it counts as lost.
 	Step Next(Millis now);
 	void Done(const Step &step, const Reply &reply, Millis now);
 
 	//! Nothing can be sent at all: every change is skipped.
 	void NotStarted(const std::string &why);
-	//! The user stopped the COMMIT: no new change is sent. What is lost is still looked for.
+	//! The user stopped the COMMIT: no new change is sent. What is lost is still looked for, with a canceller of its
+	//! own. The same as a Reply that is `cancelled`; a second one of those ends the looking too.
 	void Cancel();
-	//! What is not settled stays unknown; the next Step is DONE. For a second stop, and for an exception on the way.
+	//! What is not settled stays unknown, also what was given out with SEND and has no answer yet; the next Step is
+	//! DONE. For a second stop, and for an exception on the way.
 	void GiveUp(const std::string &why);
 
 	//! No change is PENDING once Next has returned DONE.

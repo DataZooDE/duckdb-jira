@@ -206,6 +206,13 @@ The search answer can also carry `warnings`, among them that the result was cut 
   so that a create whose answer was lost can be found again.
 - **What is not certain is `unknown`**, and only an answer that names our account is about the row (J-124). The rules, the reviews' findings and what was not taken from
   them are in [design/writes.md](design/writes.md).
+- **A COMMIT reads secret, settings and CA file never or once** (`SiteWriter`): DuckDB has no transaction then, and what fails before the
+  first request is surely "nothing was sent". Changes have a transport of their own that waits 180 s. However a request is marked, a change is never repeated
+  after a lost answer.
+- **Who we are is fixed when the COMMIT begins**, from the `/myself` of the staging; only if nobody asked, the COMMIT's own `/myself` says it. Otherwise an answer for
+  somebody else could make his answers count as ours. Where a proxy cuts the header, only the text of `/myself` proves the login.
+- **Bodies of a COMMIT keep the e-mail address**, as it can be a value that is compared; the token is taken out of them. Every text for a
+  user is redacted after its JSON was decoded.
 - **A `resolution` that a transition does not take follows as an edit** (J-122). Refusing it, or dropping it, was rejected.
 - **A comment into a service desk is refused** until its behaviour is measured: it could reach a customer.
 - **`jira_transition`** chooses among several ways to a status. It is never used where one way exists, so that it cannot send an issue somewhere else.

@@ -64,11 +64,12 @@ TEST_CASE("the reads that only a COMMIT needs", "[write_api]") {
 	CHECK(Read(api->Marked({"10001"}, {})) ==
 	      R"(POST /rest/api/3/issue/bulkfetch {"issueIdsOrKeys":["10001"],"fields":["id"],)"
 	      R"("properties":["duckdb-jira"]})");
-	const std::string lately = R"(POST /rest/api/3/search/jql {"jql":"creator = currentUser() AND created >= )"
+	const std::string lately = R"(POST /rest/api/3/search/jql {"jql":"project IN (10000, 10001) AND creator = )"
+	                           R"(currentUser() AND created >= )"
 	                           R"(\"-3m\" ORDER BY created DESC","fields":["summary","project","created"],)"
 	                           R"("properties":["duckdb-jira"],"maxResults":100)";
-	CHECK(Read(api->CreatedLately(3, "")) == lately + "}");
-	CHECK(Read(api->CreatedLately(3, "Ch0j+/=")) == lately + R"(,"nextPageToken":"Ch0j+/="})");
+	CHECK(Read(api->CreatedLately(3, {"10000", "10001"}, "")) == lately + "}");
+	CHECK(Read(api->CreatedLately(3, {"10000", "10001"}, "Ch0j+/=")) == lately + R"(,"nextPageToken":"Ch0j+/="})");
 	CHECK(Read(api->MarkedChildren("10001", true, 100)) ==
 	      "GET /rest/api/3/issue/10001/comment?startAt=100&maxResults=100&expand=properties");
 	CHECK(Read(api->MarkedChildren("10001", false, 0)) ==
@@ -90,7 +91,10 @@ TEST_CASE("only an id or key reaches a path", "[write_api]") {
 		CHECK_THROWS_AS(api->Transitions(bad), std::invalid_argument);
 		CHECK_THROWS_AS(api->MarkedChildren(bad, true, 0), std::invalid_argument);
 	}
-	// a project is named by its id only
+	// a project is named by its id only; without one the search would go through the whole site
+	CHECK_THROWS_AS(api->CreatedLately(3, {}, ""), std::invalid_argument);
+	CHECK_THROWS_AS(api->CreatedLately(3, {"10000", "SUP"}, ""), std::invalid_argument);
+	CHECK_THROWS_AS(api->CreatedLately(3, {"10000) OR (project = 1"}, ""), std::invalid_argument);
 	CHECK_THROWS_AS(api->Permissions("SUP-7"), std::invalid_argument);
 	CHECK_THROWS_AS(api->Project("SUP-7"), std::invalid_argument);
 }
