@@ -32,3 +32,19 @@ def test_a_failing_search_does_not_stop_the_cleanup(base_url, mock, search):
     with pytest.raises(AssertionError, match="HTTP 503"):
         site.cleanup()
     assert search("labels = duckdb-jira-test") == []
+
+
+def test_a_refused_request_prints_the_status_and_nothing_of_the_answer(base_url, mock):
+    """A real site's error texts and the project key can be site content: a failure shows neither."""
+    site = Site(base_url, *ADMIN, "SUP")
+    issue = site.create("known")
+    refused = [(f"{API}/issue", "POST", lambda: site.create("refused")),
+               (f"{API}/issue/{issue['id']}", "PUT", lambda: site.edit(issue["id"], summary="x")),
+               (f"{API}/search/jql", "POST", lambda: site.ids('labels = "private"'))]
+    for path, method, request in refused:
+        mock.post("/faults", json=[{"path": path, "method": method, "status": 403, "message": "words of the site"}])
+        with pytest.raises(AssertionError) as failure:
+            request()
+        said = str(failure.value)
+        assert "HTTP 403" in said and "words of the site" not in said and "private" not in said
+    assert site.cleanup() == 0
