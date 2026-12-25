@@ -39,7 +39,7 @@ TEST_CASE("the created issues belong to the rows that did not fail, in order", "
 	                         R"({"issues":[)" + Issue(7) + "," + Issue(8) + R"(],"errors":[)" + Failure(2, "too long") +
 	                             "," + Failure(0, "missing") + "]}");
 	REQUIRE(r.size() == 4);
-	CHECK((r[0].outcome == Outcome::REJECTED && r[0].message == "summary: missing"));
+	CHECK((r[0].outcome == Outcome::REJECTED && r[0].message == "summary: missing" && r[0].http_status == 400));
 	CHECK((r[1].outcome == Outcome::CREATED && r[1].key == "SUP-7" && r[1].id == "7" && r[1].message.empty()));
 	CHECK((r[2].outcome == Outcome::REJECTED && r[2].message == "summary: too long"));
 	CHECK((r[3].outcome == Outcome::CREATED && r[3].key == "SUP-8"));

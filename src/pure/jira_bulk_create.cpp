@@ -29,10 +29,11 @@ bool RefusesWith(int http_status) {
 	}
 }
 
-std::vector<CreateResult> AllRows(size_t rows, CreateOutcome outcome, const std::string &message) {
+std::vector<CreateResult> AllRows(size_t rows, CreateOutcome outcome, int http_status, const std::string &message) {
 	CreateResult result;
 	result.outcome = outcome;
 	result.message = message;
+	result.http_status = http_status;
 	return std::vector<CreateResult>(rows, result);
 }
 
@@ -53,6 +54,7 @@ bool ReadFailures(yyjson_val *errors, const FieldLabels &labels, std::vector<Cre
 		ReadErrorCollection(JsonMember(entry, "elementErrors"), error);
 		results[row].outcome = RefusesWith(error.http_status) ? CreateOutcome::REJECTED : CreateOutcome::UNKNOWN;
 		results[row].message = DescribeError(error, labels);
+		results[row].http_status = error.http_status;
 	}
 	return true;
 }
@@ -105,20 +107,22 @@ std::vector<RowRange> CreateBatches(size_t rows) {
 std::vector<CreateResult> ParseBulkCreate(size_t rows, int http_status, const std::string &body,
                                           const FieldLabels &labels) {
 	if (http_status == 0) {
-		return AllRows(rows, CreateOutcome::UNKNOWN, "no answer arrived");
+		return AllRows(rows, CreateOutcome::UNKNOWN, http_status, "no answer arrived");
 	}
 	auto doc = ReadJson(body);
 	auto errors = JsonMember(JsonRoot(doc), "errors");
 	const bool created = http_status == 200 || http_status == 201;
 	if (!created && !(RefusesWith(http_status) && yyjson_is_arr(errors))) { // not one answer per row
 		return AllRows(rows, IsRefusal(http_status, body) ? CreateOutcome::REJECTED : CreateOutcome::UNKNOWN,
-		               DescribeError(ParseError(http_status, body), labels));
+		               http_status, DescribeError(ParseError(http_status, body), labels));
 	}
-	std::vector<CreateResult> results(rows);
+	CreateResult any;
+	any.http_status = http_status;
+	std::vector<CreateResult> results(rows, any);
 	std::vector<bool> failed(rows, false);
 	if (!ReadFailures(errors, labels, results, failed) ||
 	    !ReadCreated(JsonMember(JsonRoot(doc), "issues"), failed, results)) {
-		return AllRows(rows, CreateOutcome::UNKNOWN, "the answer does not name one result per row");
+		return AllRows(rows, CreateOutcome::UNKNOWN, http_status, "the answer does not name one result per row");
 	}
 	return results;
 }
