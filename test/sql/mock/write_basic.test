@@ -1,0 +1,365 @@
+# name: test/sql/mock/write_basic.test
+# description: INSERT INTO issues: nothing is sent before COMMIT, ROLLBACK and a failed statement send nothing; what is sent, and jira_last_commit()
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+# the changes that Jira got, one row for each request
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->'body' AS body FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE path LIKE '%/issue/bulk' OR method IN ('PUT', 'DELETE');
+
+# --- before the first COMMIT
+
+query I
+SELECT count(*) FROM jira_last_commit();
+----
+0
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM jira_last_commit());
+----
+commit_id	VARCHAR
+seq	BIGINT
+site	VARCHAR
+table_name	VARCHAR
+op	VARCHAR
+id	VARCHAR
+key	VARCHAR
+summary	VARCHAR
+status	VARCHAR
+verification	VARCHAR
+may_have_mailed	BOOLEAN
+http_status	INTEGER
+error_message	VARCHAR
+error_detail	VARCHAR
+
+# --- ROLLBACK sends nothing
+
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Dropped'), ({'key': 'DEV'}, {'name': 'Task'}, 'Dropped too');
+----
+2
+
+# a transaction does not see its own changes
+query I
+SELECT count(*) FROM jw.issues WHERE summary LIKE 'Dropped%';
+----
+0
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+query I
+SELECT count(*) FROM jira_last_commit();
+----
+0
+
+# --- COMMIT sends one request
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels, due_date, story_points) VALUES
+  ({'key': 'DEV'}, {'name': 'Task'}, 'Replace the seals', ['leak', 'kühlung'], DATE '2026-03-01', 3),
+  ({'key': 'DEV'}, {'name': 'Bug'}, 'Pump "P-1" leaks', NULL, NULL, 0.5);
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+COMMIT;
+
+query II
+SELECT method, path FROM writes();
+----
+POST	/rest/api/3/issue/bulk
+
+query IIIIIIIIIII
+SELECT seq, site, table_name, op, summary, status, verification, may_have_mailed, http_status, error_message, error_detail FROM jira_last_commit() ORDER BY seq;
+----
+1	${JIRA_MOCK_HOST}	issues	insert	Replace the seals	applied	matched	true	201	NULL	NULL
+2	${JIRA_MOCK_HOST}	issues	insert	Pump "P-1" leaks	applied	matched	true	201	NULL	NULL
+
+query IIIIII
+SELECT i.key = c.key, i.project.key, i.issue_type.name, i.summary, i.labels, i.due_date FROM jira_last_commit() c JOIN jw.issues i USING (id) ORDER BY seq;
+----
+true	DEV	Task	Replace the seals	[leak, kühlung]	2026-03-01
+true	DEV	Bug	Pump "P-1" leaks	[]	NULL
+
+# only the columns that the statement names go out, in the row of their marker
+query II
+SELECT list_sort(json_keys(body->'$.issueUpdates[0].fields')), body->'$.issueUpdates[1].properties[0].value.row' FROM writes();
+----
+[customfield_10016, duedate, issuetype, labels, project, summary]	2
+
+# --- without BEGIN each statement is a COMMIT
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+INSERT INTO jw.issues (summary, issue_type, project) SELECT 'Row ' || i, {'name': 'Task'}, {'key': 'dev'} FROM range(120) t(i) ORDER BY i;
+----
+120
+
+# 50 at a time, in their order
+query II
+SELECT path, json_array_length(body->'$.issueUpdates') FROM writes();
+----
+/rest/api/3/issue/bulk	50
+/rest/api/3/issue/bulk	50
+/rest/api/3/issue/bulk	20
+
+query IIII
+SELECT count(*), count(DISTINCT key), bool_and(summary = 'Row ' || (seq - 1)), list(DISTINCT status || ' ' || verification) FROM jira_last_commit();
+----
+120	120	true	[applied matched]
+
+query I
+SELECT count(*) FROM jira_last_commit() c JOIN jw.issues i ON i.key = c.key AND i.summary = c.summary;
+----
+120
+
+# --- a statement that fails leaves nothing, and those before it are gone with the transaction
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Before the error');
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'DEV'}, {'name': 'Task'}, CASE WHEN i = 2 THEN error('source failed') ELSE 'x' END FROM range(3) t(i);
+----
+source failed
+
+# DuckDB 2.0 takes this for a ROLLBACK and says that all is well
+statement maybe
+COMMIT;
+----
+aborted
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+query I
+SELECT count(*) FROM jw.issues WHERE summary = 'Before the error';
+----
+0
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'a'), ({'key': 'DEV'}, {'name': 'Task'}, 'b'), ({'key': 'DEV'}, {'name': 'Task'}, NULL);
+----
+Invalid Input Error: INSERT INTO issues needs project, issue_type and summary; summary is NULL in row 3
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- a statement without rows is a COMMIT that changed nothing
+
+query I
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'DEV'}, {'name': 'Task'}, 'x' FROM range(0);
+----
+0
+
+query I
+SELECT count(*) FROM jira_last_commit();
+----
+0
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- several statements in one transaction: seq goes on, and each has its own request
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'One');
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'SUP'}, {'name': 'Task'}, 'Two'), ({'id': '10000'}, {'name': 'Task'}, 'Three');
+
+statement ok
+COMMIT;
+
+query III
+SELECT seq, regexp_extract(key, '^[A-Z]+'), summary FROM jira_last_commit() ORDER BY seq;
+----
+1	DEV	One
+2	SUP	Two
+3	DEV	Three
+
+query I
+SELECT count(*) FROM writes();
+----
+2
+
+# --- Jira rejects one row: the others stay
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Good'), ({'key': 'DEV'}, {'name': 'Defect'}, 'Bad');
+----
+Jira rejected 1 of 2 changes; 1 was applied and stays applied (Jira has no rollback). First rejected: insert of row 2 ('Bad'): Issue Type: Specify a valid issue type. See jira_last_commit()
+
+query IIIIII
+SELECT seq, key IS NULL, status, verification, may_have_mailed, error_message FROM jira_last_commit() ORDER BY seq;
+----
+1	false	applied	matched	true	NULL
+2	true	rejected	NULL	false	Issue Type: Specify a valid issue type
+
+# --- the answer is lost: sent once, and found by the marker
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulk", "method": "POST", "drop": "after"}]');
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Lost'), ({'key': 'SUP'}, {'name': 'Task'}, 'Lost too');
+
+query IIII
+SELECT seq, regexp_extract(key, '^[A-Z]+'), status, verification FROM jira_last_commit() ORDER BY seq;
+----
+1	DEV	applied	matched
+2	SUP	applied	matched
+
+query II
+SELECT (SELECT count(*) FROM writes()), (SELECT count(*) FROM jw.issues WHERE summary LIKE 'Lost%');
+----
+1	2
+
+# --- rows from a local table, prepared, and values as text
+
+statement ok
+CREATE TABLE defects AS SELECT * FROM (VALUES (1, 'Seal leaks', 'Bug'), (2, 'Alarm says "null"', 'Bug')) t(row, title, type);
+
+statement ok
+PREPARE import AS INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': $1}, {'name': type}, title FROM defects ORDER BY row;
+
+query I
+EXECUTE import('DEV');
+----
+2
+
+query II
+SELECT seq, summary FROM jira_last_commit() ORDER BY seq;
+----
+1	Seal leaks
+2	Alarm says "null"
+
+# --- a value of every kind, and it reads back as it was written
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, description, priority, assignee, parent, components, labels, due_date, story_points, promised_at, severity_10035, regions, sprint)
+VALUES ({'key': 'DEV'}, {'name': 'Story'}, 'Every kind', 'First' || chr(10) || chr(10) || 'Second', {'name': 'High'}, {'id': '712020:a0000005', 'name': 'Priya Raman'}, {'key': 'DEV-1'},
+        {'name': ['API', 'Firmware']}, ['it''s', 'q"uote', 'back\slash'], DATE '2027-03-31', 2.5, TIMESTAMPTZ '2027-01-02 03:04:05.678+02', {'name': 'S2'}, {'name': ['EMEA']}, {'id': ['2']});
+
+query III
+SELECT status, verification, error_message FROM jira_last_commit();
+----
+applied	matched	NULL
+
+query IIIIIIIIIIIII
+SELECT description = 'First' || chr(10) || chr(10) || 'Second', priority.name, assignee.name, parent.key, list_sort(components.name), labels = ['it''s', 'q"uote', 'back\slash'], due_date, story_points,
+       promised_at = TIMESTAMPTZ '2027-01-02 01:04:05.678+00', severity_10035.name, regions.name, sprint.id, issue_type.name
+FROM jw.issues WHERE summary = 'Every kind';
+----
+true	High	Priya Raman	DEV-1	[API, Firmware]	true	2027-03-31	2.5	true	S2	[EMEA]	[2]	Story
+
+# an error names the column, and nothing is sent
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, assignee) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', {'name': 'Priya Raman'});
+----
+Invalid Input Error: INSERT issues.assignee: write {'id': '<account id>'}; the ids are in the table users
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, due_date) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', DATE 'infinity');
+----
+Invalid Input Error: INSERT issues.due_date: 'infinity' is not a date that Jira takes
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, labels) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', ['a', NULL]);
+----
+Invalid Input Error: INSERT issues.labels: the list holds a NULL. Take it out: list_filter(<list>, x -> x IS NOT NULL)
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'name': 'Pump Controller'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: the struct has neither id nor key (a subquery that finds nothing gives NULL). Check the lookup, or set project = NULL to clear the field
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- documents, if the catalog shows them
+
+statement ok
+ATTACH '' AS docs (TYPE jira, SECRET j, READ_ONLY false, RICH_TEXT 'adf');
+
+statement ok
+INSERT INTO docs.issues (project, issue_type, summary, description) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'A document',
+  '{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "bold", "marks": [{"type": "strong"}]}]}]}');
+
+query II
+SELECT verification, (SELECT description->>'$.content[0].content[0].marks[0].type' FROM docs.issues WHERE summary = 'A document') FROM jira_last_commit();
+----
+matched	strong
+
+statement error
+INSERT INTO docs.issues (project, issue_type, summary, description) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', '"plain"');
+----
+Invalid Input Error: INSERT issues.description: the value is not an Atlassian document ({"type": "doc", ...})
+
+# --- each connection has its own log
+
+query I con2
+SELECT count(*) FROM jira_last_commit();
+----
+0

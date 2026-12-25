@@ -5,6 +5,7 @@
 #include "jira_metadata.hpp"
 #include "jira_names.hpp"
 #include "jira_register.hpp"
+#include "jira_write.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -20,12 +21,10 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
-#include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
-#include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb_compat.hpp"
 
 #include <algorithm>
@@ -150,6 +149,10 @@ public:
 	}
 	vector<column_t> GetRowIdColumns() const override {
 		return {COLUMN_IDENTIFIER_ROW_ID};
+	}
+
+	WriteTarget Target() const {
+		return {attached, metadata};
 	}
 
 	//! Whether this entry has the columns of that metadata.
@@ -391,9 +394,14 @@ public:
 	}
 
 	// DuckDB plans before it looks whether the database is read-only.
-	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &op,
-	                             optional_ptr<PhysicalOperator>) override {
-		NotYet("INSERT INTO", op.table);
+	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &planner, LogicalInsert &op,
+	                             optional_ptr<PhysicalOperator> source) override {
+		CheckWritable();
+		const auto issues = dynamic_cast<IssuesTable *>(&op.table);
+		if (!issues) {
+			NotYet("INSERT INTO", op.table);
+		}
+		return PlanIssueInsert(planner, op, source, issues->Target());
 	}
 	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &op,
 	                             PhysicalOperator &) override {
@@ -403,9 +411,10 @@ public:
 	                             PhysicalOperator &) override {
 		NotYet("DELETE FROM", op.table);
 	}
-	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &op,
+	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &,
 	                                PhysicalOperator &) override {
-		NotYet("MERGE INTO", op.table);
+		CheckWritable();
+		RefuseMerge();
 	}
 
 private:
@@ -626,36 +635,8 @@ unique_ptr<Catalog> Attach(optional_ptr<StorageExtensionInfo>, ClientContext &co
 	return make_uniq<JiraCatalog>(db, std::move(attached), info.path, metadata);
 }
 
-//! A site has no transactions; DuckDB wants an object for each.
-class JiraTransactionManager : public TransactionManager {
-public:
-	explicit JiraTransactionManager(AttachedDatabase &db) : TransactionManager(db) {
-	}
-	Transaction &StartTransaction(ClientContext &context) override {
-		auto transaction = make_uniq<Transaction>(*this, context);
-		auto &result = *transaction;
-		std::lock_guard<std::mutex> guard(lock);
-		transactions[result] = std::move(transaction);
-		return result;
-	}
-	ErrorData CommitTransaction(ClientContext &, Transaction &transaction) override {
-		RollbackTransaction(transaction);
-		return ErrorData();
-	}
-	void RollbackTransaction(Transaction &transaction) override {
-		std::lock_guard<std::mutex> guard(lock);
-		transactions.erase(transaction);
-	}
-	void Checkpoint(ClientContext &, bool) override {
-	}
-
-private:
-	std::mutex lock;
-	reference_map_t<Transaction, unique_ptr<Transaction>> transactions;
-};
-
 unique_ptr<TransactionManager> CreateTransactions(optional_ptr<StorageExtensionInfo>, AttachedDatabase &db, Catalog &) {
-	return make_uniq<JiraTransactionManager>(db);
+	return MakeTransactionManager(db);
 }
 
 class JiraStorage : public StorageExtension {

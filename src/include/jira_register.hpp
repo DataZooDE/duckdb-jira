@@ -51,6 +51,7 @@ void RegisterRequest(ExtensionLoader &loader);            // 1F
 void RegisterTextFunctions(ExtensionLoader &loader);      // 1F
 void RegisterQuery(ExtensionLoader &loader);              // 2E: also jira_approximate_count
 void RegisterOptimizer(ExtensionLoader &loader);          // 2B
+void RegisterLastCommit(ExtensionLoader &loader);         // jira_last_commit.cpp
 
 } // namespace jira
 } // namespace duckdb
