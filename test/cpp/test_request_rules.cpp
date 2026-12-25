@@ -414,8 +414,7 @@ TEST_CASE("any body gets an answer", "[body][property]") {
 
 namespace {
 
-const Refusing MOCK {"c", "ATTACH W", "ATTACH D", ""};
-const Refusing REAL {"c", "ATTACH W", "ATTACH D", "'c' is attached read-only: writing to Jira is not built yet"};
+const Refusing MOCK {"c", "ATTACH W", "ATTACH D"};
 
 const std::string SENTENCE = "The change may have been made: look before you run it again";
 
@@ -444,15 +443,6 @@ TEST_CASE("what a catalog does not send, and what the error says", "[refusal]") 
 		      "jira_request: PUT /rest/api/3/issue/SUP-7: the body names 'update' twice, and Jira may read the other "
 		      "one. It needs a catalog with ALLOW_DELETE: ATTACH D");
 	}
-}
-
-TEST_CASE("a site that cannot be attached for writing gets no ATTACH to copy", "[refusal]") {
-	CHECK(Refusal(Access::READ_ONLY, "GET", EDIT, "", REAL) == "");
-	CHECK(Refusal(Access::READ_ONLY, "PUT", EDIT, "{}", REAL) == REAL.not_built);
-	CHECK(Refusal(Access::READ_ONLY, "DELETE", EDIT, "", REAL) == REAL.not_built);
-	CHECK(Refusal(Access::READ_ONLY, "PUT", V + "issue/archive", "{}", REAL) ==
-	      "jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless. "
-	      "Writing to Jira is not built yet, so this version cannot send it");
 }
 
 TEST_CASE("which answers leave open whether the change was made", "[outcome]") {

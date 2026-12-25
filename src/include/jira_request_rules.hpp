@@ -15,10 +15,9 @@ bool MaySend(Access access, const std::string &method, const std::string &path);
 //! issuelinks or attachment than `add`, or that names a key twice, as Jira may read the other one.
 std::string BodyMistake(const std::string &method, const std::string &path, const std::string &body);
 
-//! What a refusal says about the catalog: its name, the ATTACH lines to copy, and, where a site cannot be attached for
-//! writing yet, the text that says so (then no ATTACH is offered).
+//! What a refusal says about the catalog: its name and the ATTACH lines to copy.
 struct Refusing {
-	std::string catalog, attach_write, attach_delete, not_built;
+	std::string catalog, attach_write, attach_delete;
 };
 //! Empty: a catalog with this access sends it. Else the text of the error (duckdb-layer.md §12, 10 to 12).
 std::string Refusal(Access access, const std::string &method, const std::string &path, const std::string &body,

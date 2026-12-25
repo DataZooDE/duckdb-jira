@@ -450,7 +450,6 @@ public:
 	}
 	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &,
 	                                PhysicalOperator &) override {
-		CheckWritable();
 		RefuseMerge();
 	}
 
@@ -476,14 +475,13 @@ public:
 			               *op.Cast<LogicalDelete>().table.Cast<IssuesTable>().Target().metadata);
 			break;
 		default:
-			CheckWritable();
 			RefuseMerge();
 		}
 	}
 
 private:
+	// The access comes last: no ATTACH is offered to who would get the next error with it.
 	void CheckInsert(LogicalInsert &op) {
-		CheckWritable();
 		if (!IsChildTable(op.table) && !dynamic_cast<IssuesTable *>(&op.table)) {
 			const auto name = duckdb_compat::Str(op.table.name);
 			throw BinderException("INSERT INTO " + name + " is not supported on an attached Jira site; change " +
@@ -493,14 +491,14 @@ private:
 			throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them "
 			                      "with SELECT key FROM jira_last_commit()");
 		}
+		CheckWritable();
 	}
 	void CheckUpdate(LogicalUpdate &op) {
-		CheckWritable();
 		OnlyIssues("UPDATE", op.table);
 		RefuseReturning(op.return_chunk);
+		CheckWritable();
 	}
 	void CheckDelete(LogicalDelete &op) {
-		CheckWritable();
 		OnlyIssues("DELETE", op.table);
 		RefuseReturning(op.return_chunk);
 		if (attached.options.access != Access::ALLOW_DELETE) {
@@ -528,7 +526,10 @@ private:
 	}
 	void CheckWritable() {
 		if (attached.options.access == Access::READ_ONLY) {
-			throw BinderException(WritingNotBuilt(Options().name)); // package 15: error 10 of duckdb-layer.md §12
+			const auto present = Options();
+			throw BinderException("'" + present.name + "' is attached read-only. To change issues, attach the site once "
+			                      "more for writing: " +
+			                      SuggestAttach(present, present.name + "_write", Access::WRITABLE));
 		}
 	}
 
@@ -747,11 +748,6 @@ unique_ptr<Catalog> Attach(optional_ptr<StorageExtensionInfo>, ClientContext &co
 		throw BinderException("ATTACH: '" + info.path + "' is not the site of secret '" + secret + "': ATTACH '" +
 		                      HostOf(origin) + "' AS " + Quoted(name) + " (TYPE jira, SECRET " + Quoted(secret) + ")");
 	}
-	// Until package 15 of docs/design/writes.md: `main` is what users install, so nothing is written to a real site.
-	if (request.access != Access::READ_ONLY && !IsTestSite(context, origin)) {
-		throw BinderException("ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. "
-		                      "Leave out READ_ONLY false and ALLOW_DELETE");
-	}
 	if (request.delete_without_write) {
 		throw BinderException("ATTACH: ALLOW_DELETE needs READ_ONLY false");
 	}
@@ -783,11 +779,6 @@ public:
 
 Attached AttachedAs(ClientContext &context, const string &catalog) {
 	return Present(context, GetJiraCatalog(context, catalog).Options());
-}
-
-string WritingNotBuilt(const string &catalog) {
-	return "'" + catalog +
-	       "' is attached read-only: writing to Jira is not built yet, so this version cannot change issues";
 }
 
 string SuggestAttach(const Attached &present, const string &name, Access access) {

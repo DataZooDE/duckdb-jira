@@ -26,8 +26,6 @@ struct Attached {
 //! Throws if it is no Jira catalog.
 Attached AttachedAs(ClientContext &context, const string &catalog);
 //! ATTACH '<site>' AS <name> (TYPE jira, SECRET j, ...), with every option of the present one.
-//! Until slice 6, for every way to write: no ATTACH to copy, as this version refuses it (SuggestAttach is for then).
-string WritingNotBuilt(const string &catalog);
 string SuggestAttach(const Attached &present, const string &name, Access access);
 
 } // namespace jira

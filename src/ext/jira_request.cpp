@@ -62,10 +62,6 @@ Attached CheckAccess(ClientContext &context, const RequestBind &bind) {
 	refusing.catalog = attached.name;
 	refusing.attach_write = SuggestAttach(attached, attached.name + "_write", Access::WRITABLE);
 	refusing.attach_delete = SuggestAttach(attached, attached.name + "_delete", Access::ALLOW_DELETE);
-	// until package 15 of docs/design/writes.md a real site cannot be attached for writing: no ATTACH to copy
-	if (!IsTestSite(context, attached.site->Login().origin)) {
-		refusing.not_built = WritingNotBuilt(attached.name);
-	}
 	const auto text = Refusal(attached.options.access, bind.method, bind.path, bind.body, refusing);
 	if (!text.empty()) {
 		throw BinderException(text);

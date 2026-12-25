@@ -81,13 +81,6 @@ SELECT http_status, body->>'$.deploymentType' FROM jira_request('j', 'GET', '/re
 200	Cloud
 
 # but not with a reading catalog what changes Jira
-#= only slice 1-5
-statement error
-SELECT * FROM jira_request('j', 'POST', '/rest/api/3/version', body := '{"name": "4.0", "project": "DEV"}');
-----
-'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
-
-#= end
 #= from slice 6
 statement error
 SELECT * FROM jira_request('j', 'POST', '/rest/api/3/version', body := '{"name": "4.0", "project": "DEV"}');

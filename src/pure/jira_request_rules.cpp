@@ -303,11 +303,6 @@ std::string Refusal(Access access, const std::string &method, const std::string 
 	}
 	const auto request = "jira_request: " + method + " " + path;
 	const std::string harm = " can delete or replace records, or is not known to be harmless. ";
-	if (!refusing.not_built.empty()) {
-		return method == "DELETE" || !destructive
-		           ? refusing.not_built
-		           : request + harm + "Writing to Jira is not built yet, so this version cannot send it";
-	}
 	// the ATTACH that is offered is one that sends it: no advice that ends in the next error
 	const auto with_delete = "It needs a catalog with ALLOW_DELETE: " + refusing.attach_delete;
 	if (destructive) {

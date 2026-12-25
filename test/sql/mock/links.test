@@ -726,12 +726,12 @@ true
 statement error
 INSERT INTO j.links (issue_key) VALUES ('DEV-1');
 ----
-'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
 
 statement error
 DELETE FROM j.links;
 ----
-Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: Jira links can only be inserted here. Change one with jira_request; deleting one needs a catalog with ALLOW_DELETE
 
 # --- nothing is sent without external access
 

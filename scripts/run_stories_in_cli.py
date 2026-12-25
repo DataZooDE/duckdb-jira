@@ -20,6 +20,7 @@ from pathlib import Path
 MARK = "=== record "  # printed after each record, to both streams
 REGEX = "<REGEX>:"
 PLAN = "physical_plan\t"  # the first column of EXPLAIN
+CHANGES = re.compile(r"^(?:INSERT|UPDATE|DELETE)\b", re.I)  # the CLI prints their count only when asked
 
 
 @dataclass
@@ -99,7 +100,9 @@ def run(cli: str, extension: str, records: list[Record]) -> list[tuple[str, str]
         script = [f"LOAD '{extension}';", ".mode list", '.separator "\\t"', ".headers off", ".nullvalue NULL"]
         for number in range(len(records) + 1):  # the first mark ends the preparation
             if number:
-                script.append(statement(records[number - 1], Path(home)))
+                record = records[number - 1]
+                counted = record.kind == "query" and CHANGES.match(record.sql)
+                script += [".changes on"] * bool(counted) + [statement(record, Path(home))] + [".changes off"] * bool(counted)
             script += [f".print {MARK}{number}", f".shell sh mark {number}"]
         # a file, as DuckDB 1.5 quotes every word after .shell, also a '>&2'
         Path(home, "mark").write_text(f"echo '{MARK}'$1 >&2\n")
@@ -113,7 +116,8 @@ def run(cli: str, extension: str, records: list[Record]) -> list[tuple[str, str]
         parts.append(cut)
     if parts[1][0].strip():
         raise ValueError(f"LOAD failed: {parts[1][0].strip()}")
-    return list(zip(parts[0][1:-1], parts[1][1:-1]))
+    results = [re.sub(r"^changes: +(\d+) +total_changes: \d+$", r"\1", out, flags=re.M) for out in parts[0][1:-1]]
+    return list(zip(results, parts[1][1:-1]))
 
 
 def main() -> int:

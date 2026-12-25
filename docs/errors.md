@@ -88,7 +88,7 @@ UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-1';
 ```
 
 ```text
-Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH 'acme.atlassian.net' AS j_write (TYPE jira, SECRET acme, READ_ONLY false, PROJECTS ['DEV', 'SUP'])
 ```
 
 Keeping a result: create it in your own database.

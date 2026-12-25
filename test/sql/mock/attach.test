@@ -65,41 +65,33 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS NULL);
 ----
 NULL is not supported
 
-# writing is being built: a real site is refused, before anything is sent to it
-statement ok
-CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
-
-statement error
-ATTACH '' AS j (TYPE jira, SECRET acme, READ_ONLY false);
-----
-Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
-
-statement error
-ATTACH '' AS j (TYPE jira, SECRET acme, READ_WRITE);
-----
-Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
-
-statement error
-ATTACH '' AS j (TYPE jira, SECRET acme, ALLOW_DELETE true);
-----
-Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
-
-statement error
-ATTACH '' AS j (TYPE jira, SECRET acme, READ_ONLY false, ALLOW_DELETE true);
-----
-Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
-
-# nor does it help that the login would be sent to this computer, if nobody said that this is a test
+# a site that is not one for tests can be attached for writing too: it is asked who logs in, which fails here
 statement ok
 CREATE SECRET tunnel (TYPE jira, SITE 'https://${JIRA_MOCK_HOST}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
 
 statement ok
 SET jira_allow_insecure_loopback = false;
 
+statement ok
+SET jira_max_retries = 0;
+
 statement error
 ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_ONLY false);
 ----
-Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+<REGEX>:IO Error: Jira did not answer GET /rest/api/3/myself: no secure connection to .*: the TLS handshake failed\..*
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_WRITE);
+----
+<REGEX>:IO Error: Jira did not answer GET /rest/api/3/myself: no secure connection to .*: the TLS handshake failed\..*
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_ONLY false, ALLOW_DELETE true);
+----
+<REGEX>:IO Error: Jira did not answer GET /rest/api/3/myself: no secure connection to .*: the TLS handshake failed\..*
+
+statement ok
+RESET jira_max_retries;
 
 statement ok
 DROP SECRET tunnel;
@@ -297,7 +289,7 @@ DETACH p;
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
 
-# --- writing: no advice that would end in the next error (slice 6 has test/sql/pending/attach_write.test)
+# --- writing to a read-only ATTACH: the statement to copy keeps every limit of this one
 
 statement ok
 CREATE SECRET "my secret" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
@@ -308,7 +300,28 @@ ATTACH '' AS "my jira" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], 
 statement error
 INSERT INTO "my jira".issues (summary) VALUES ('x');
 ----
-Binder Error: 'my jira' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: 'my jira' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf')
+
+statement ok
+ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+
+statement error
+SELECT * FROM jira_request('my jira', 'POST', '/rest/api/3/issue', body := '{}');
+----
+<REGEX>:.*'my jira' is attached read-only\. To change issues, attach the site once more for writing: ATTACH .* AS "my jira_write" .*
+
+statement error
+SELECT * FROM jira_request('my jira', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*'my jira' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS "my jira_delete" \(TYPE jira, SECRET "my secret", READ_ONLY false, ALLOW_DELETE true, PROJECTS \['SUP', 'DEV'\], RICH_TEXT 'adf'\).*
+
+statement error
+SELECT * FROM jira_request('my jira', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS "my jira_delete" .*
+
+statement ok
+DETACH "my jira_write";
 
 statement ok
 DETACH "my jira";
@@ -325,7 +338,7 @@ SELECT DISTINCT project.key FROM j.issues;
 ----
 DEV
 
-# --- a site for tests can be attached for writing, whatever is not built yet says so
+# --- attached for writing
 
 statement ok
 ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
