@@ -294,5 +294,102 @@ std::string BodyMistake(const std::string &method, const std::string &path, cons
 	return DocumentMistake(JsonRoot(doc), issue);
 }
 
+std::string Refusal(Access access, const std::string &method, const std::string &path, const std::string &body,
+                    const Refusing &refusing) {
+	const bool destructive = !MaySend(Access::WRITABLE, method, path);
+	const auto mistake = access == Access::ALLOW_DELETE ? std::string() : BodyMistake(method, path, body);
+	if (MaySend(access, method, path) && mistake.empty()) {
+		return "";
+	}
+	const auto request = "jira_request: " + method + " " + path;
+	const std::string harm = " can delete or replace records, or is not known to be harmless. ";
+	if (!refusing.not_built.empty()) {
+		return method == "DELETE" || !destructive
+		           ? refusing.not_built
+		           : request + harm + "Writing to Jira is not built yet, so this version cannot send it";
+	}
+	// the ATTACH that is offered is one that sends it: no advice that ends in the next error
+	const auto with_delete = "It needs a catalog with ALLOW_DELETE: " + refusing.attach_delete;
+	if (destructive) {
+		return method == "DELETE" ? "'" + refusing.catalog +
+		                                "' does not allow deletes. To delete issues, attach the site once more: " +
+		                                refusing.attach_delete
+		                          : request + harm + with_delete;
+	}
+	if (!mistake.empty()) {
+		return request + ": " + mistake + ". " + with_delete;
+	}
+	return "'" + refusing.catalog +
+	       "' is attached read-only. To change issues, attach the site once more for writing: " + refusing.attach_write;
+}
+
+bool MayHaveChanged(int status, bool json, bool html, bool login_refused) {
+	if (status >= 400 && status < 500 && !html) {
+		if (login_refused || status == 401 || status == 429) {
+			return false;
+		}
+		if (json &&
+		    (status == 400 || status == 403 || status == 404 || status == 409 || status == 413 || status == 422)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+namespace {
+
+const char *const LOOK = "The change may have been made: look before you run it again";
+
+} // namespace
+
+std::string MaybeMade(const std::string &error) {
+	return error + (!error.empty() && error.back() == '.' ? " " : ". ") + LOOK;
+}
+
+std::string LostText(const std::string &method, const std::string &path, const std::string &cause) {
+	return MaybeMade("Jira did not answer " + method + " " + path + ": " + cause);
+}
+
+std::string NotSentText(const std::string &method, const std::string &path, const std::string &cause) {
+	return "jira_request: " + method + " " + path + " was not sent, so nothing changed: " + cause;
+}
+
+std::string ChangedIssue(const std::string &method, const std::string &path, const std::string &answer) {
+	const auto parts = Segments(path);
+	// "", "rest", "api" or "agile", the version, "issue", the issue, ...
+	if (parts.size() < 6 || !parts[0].empty() || parts[1] != "rest" || parts[4] != "issue") {
+		return "";
+	}
+	const bool api = parts[2] == "api" && (parts[3] == "2" || parts[3] == "3" || parts[3] == "latest");
+	if (!api && !(parts[2] == "agile" && parts[3] == "1.0")) {
+		return "";
+	}
+	auto issue = parts[5];
+	uint64_t id;
+	if (!ParseIssueId(issue, id)) {
+		if (!IsIssueKey(issue)) {
+			return "";
+		}
+		for (auto &c : issue) {
+			c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+		}
+	}
+	// only an edit of the issue itself answers with the issue; what stands under it answers with ids of its own
+	if (method != "PUT" || parts.size() != 6) {
+		return issue;
+	}
+	const auto doc = ReadJson(answer);
+	if (!doc) {
+		return issue;
+	}
+	const auto root = JsonRoot(doc);
+	const auto answered = JsonText(root, "id");
+	auto key = JsonText(root, "key");
+	for (auto &c : key) {
+		c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+	}
+	return ParseIssueId(answered, id) && (answered == issue || key == issue) ? answered : issue;
+}
+
 } // namespace jira
 } // namespace duckdb

@@ -1,8 +1,12 @@
 // jira_request(catalog, method, path, body := '...', params := MAP {...}): one call of the site's REST API, for what
 // has no table. PROJECTS does not bind it; what it may send is decided by jira_request_rules.
+//
+// A change is sent at once, outside the transaction, by SiteWriter: never over a pooled connection, and never again
+// if its answer is lost (docs/design/writes.md, P-17).
 #include "jira_register.hpp"
 
 #include "datazoo/http/redactor.hpp"
+#include "datazoo/http_duckdb/query.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -11,8 +15,10 @@
 #include "utf8proc_wrapper.hpp"
 
 #include "jira_json.hpp"
+#include "jira_site_write.hpp"
 
 #include <cstdlib>
+#include <mutex>
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -27,6 +33,13 @@ struct RequestBind : public TableFunctionData {
 	string catalog, method, path, body;
 	//! Encoded, without the '?'.
 	string query;
+
+	//! What the query with the number \c sent_by got: a scan that DuckDB starts again in it, as in a recursive CTE, is
+	//! answered from here and sends nothing.
+	mutable std::mutex lock;
+	mutable idx_t sent_by = DConstants::INVALID_INDEX;
+	mutable unique_ptr<Response> answer;
+	mutable std::exception_ptr failure;
 
 	string Target() const {
 		return query.empty() ? path : path + "?" + query;
@@ -45,20 +58,85 @@ struct RequestState : public GlobalTableFunctionState {
 //! The catalog, if it may send this request; the texts are those of duckdb-layer.md §12.
 Attached CheckAccess(ClientContext &context, const RequestBind &bind) {
 	auto attached = AttachedAs(context, bind.catalog);
-	if (MaySend(Access::READ_ONLY, bind.method, bind.path)) {
-		return attached;
+	Refusing refusing;
+	refusing.catalog = attached.name;
+	refusing.attach_write = SuggestAttach(attached, attached.name + "_write", Access::WRITABLE);
+	refusing.attach_delete = SuggestAttach(attached, attached.name + "_delete", Access::ALLOW_DELETE);
+	// until package 15 of docs/design/writes.md a real site cannot be attached for writing: no ATTACH to copy
+	if (!IsTestSite(context, attached.site->Login().origin)) {
+		refusing.not_built = WritingNotBuilt(attached.name);
 	}
-	// Until package 13 of docs/design/writes.md nothing is changed, whatever the catalog allows; then errors 10 to 12
-	// with their ATTACH to copy.
-	if (attached.options.access != Access::READ_ONLY) {
-		RequestError(bind.method + " " + bind.path + " changes something in Jira, which is not supported yet");
+	const auto text = Refusal(attached.options.access, bind.method, bind.path, bind.body, refusing);
+	if (!text.empty()) {
+		throw BinderException(text);
 	}
-	if (bind.method == "DELETE" || MaySend(Access::WRITABLE, bind.method, bind.path)) {
-		throw BinderException(WritingNotBuilt(attached.name));
+	return attached;
+}
+
+bool IsJson(const string &body) {
+	// as DuckDB's json functions read it: a number of any size is fine
+	return JsonDoc(yyjson_read(body.data(), body.size(), YYJSON_READ_BIGNUM_AS_RAW), yyjson_doc_free) != nullptr;
+}
+
+string CutOff(const RequestBind &bind) {
+	return "Jira answered " + bind.method + " " + bind.path +
+	       " with JSON that cannot be read: it may have been cut off on the way";
+}
+
+//! Sends a change and returns its answer, or throws what became of it. What Jira can have changed is remembered, so
+//! that this login sees it at once although the search lags.
+Response Change(ClientContext &context, const RequestBind &bind, const shared_ptr<Site> &site, const Request &request) {
+	const datazoo::http::QueryCanceller canceller(context);
+	SiteWriter writer(context, site); // throws if nothing can be sent
+	Response answer;
+	auto reply = writer.Write(request, canceller.Get(), false, &answer);
+	const auto remember = [&](const string &body) {
+		const auto issue = ChangedIssue(bind.method, bind.path, body);
+		if (!issue.empty()) {
+			site->Recent().Remember({issue}, std::chrono::steady_clock::now());
+		}
+	};
+	const auto clean = site->Redactor();
+	if (reply.kind == Reply::Kind::NOT_SENT) {
+		if (reply.cancelled) {
+			canceller.Check(); // knows why
+			throw InterruptException();
+		}
+		throw IOException(NotSentText(bind.method, clean(bind.path), reply.cause));
 	}
-	RequestError(bind.method + " " + bind.path +
-	             " can delete or replace records, or is not known to be harmless. Writing to Jira is not built yet, so "
-	             "this version cannot send it");
+	if (reply.kind == Reply::Kind::LOST) {
+		remember("");
+		throw IOException(LostText(bind.method, clean(bind.path), reply.cause));
+	}
+	answer.body = std::move(reply.body);
+	const auto reason = answer.Header("x-seraph-loginreason");
+	const bool login_refused = answer.status == 401 || (!reason.empty() && reason != "OK");
+	const auto start = answer.body.find_first_not_of(" \t\r\n");
+	// by its body: a 204 has none, whatever type it claims
+	const bool html = start != string::npos &&
+	                  (answer.body[start] == '<' || answer.Header("content-type").find("html") != string::npos);
+	const bool success = answer.status >= 200 && answer.status < 300 && !html && !login_refused;
+	if (success) {
+		remember(answer.body);
+		if (!answer.body.empty() && StringUtil::Contains(answer.Header("content-type"), "json") &&
+		    !IsJson(answer.body)) {
+			throw IOException(MaybeMade(CutOff(bind)));
+		}
+		return answer;
+	}
+	const bool open = MayHaveChanged(answer.status, reply.json, html, login_refused);
+	if (open) {
+		remember("");
+	}
+	try {
+		site->CheckAnswer(request, answer, !open);
+	} catch (std::exception &e) {
+		const auto text = ErrorData(e).RawMessage();
+		throw IOException(open ? MaybeMade(text) : text);
+	}
+	// an HTML page with a status of success, which CheckAnswer let pass
+	throw IOException(MaybeMade("Jira " + std::to_string(answer.status) + " on " + bind.method + " " +
+	                            clean(bind.path) + ": the answer is not Jira's"));
 }
 
 unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &types,
@@ -112,8 +190,27 @@ unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionI
 	if (!bind.query.empty()) {
 		request.target += "?" + bind.query;
 	}
+	const auto query = context.transaction.GetActiveQuery();
+	std::lock_guard<std::mutex> guard(bind.lock);
+	if (bind.sent_by != query) {
+		bind.sent_by = query;
+		bind.answer.reset();
+		bind.failure = nullptr;
+		try {
+			// what a reading catalog sends changes nothing; all else is a change
+			bind.answer = make_uniq<Response>(MaySend(Access::READ_ONLY, bind.method, bind.path)
+			                                      ? attached.site->Send(context, request)
+			                                      : Change(context, bind, attached.site, request));
+		} catch (...) {
+			bind.failure = std::current_exception();
+			throw;
+		}
+	}
+	if (bind.failure) {
+		std::rethrow_exception(bind.failure);
+	}
 	auto state = make_uniq<RequestState>();
-	state->response = attached.site->Send(context, request);
+	state->response = *bind.answer;
 	return std::move(state);
 }
 
@@ -134,11 +231,6 @@ string Utf8(const string &text) {
 	return out;
 }
 
-bool IsJson(const string &body) {
-	// as DuckDB's json functions read it: a number of any size is fine
-	return JsonDoc(yyjson_read(body.data(), body.size(), YYJSON_READ_BIGNUM_AS_RAW), yyjson_doc_free) != nullptr;
-}
-
 //! The body as it came, or as a JSON string if it is not JSON and does not claim to be.
 Value JsonBody(const RequestBind &bind, const Response &response) {
 	const auto &body = response.body;
@@ -149,8 +241,7 @@ Value JsonBody(const RequestBind &bind, const Response &response) {
 		return Value(body).DefaultCastAs(LogicalType::JSON());
 	}
 	if (StringUtil::Contains(response.Header("content-type"), "json")) {
-		throw IOException("Jira answered " + bind.method + " " + bind.path +
-		                  " with JSON that cannot be read: it may have been cut off on the way");
+		throw IOException(CutOff(bind));
 	}
 	const auto text = Utf8(body);
 	unique_ptr<yyjson_mut_doc, void (*)(yyjson_mut_doc *)> doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
@@ -189,11 +280,26 @@ InsertionOrderPreservingMap<string> ToString(TableFunctionToStringInput &input) 
 
 } // namespace
 
+//! DuckDB copies a part of a plan by serializing it, as for a CTE that is used twice, and merges two calls that
+//! serialize alike. A call that cannot be serialized is neither: each one written is sent once. DuckDB then keeps such
+//! a CTE materialized.
+template <class FUNCTION>
+void NotCopied(Serializer &, const optional_ptr<FunctionData>, const FUNCTION &) {
+	throw NotImplementedException(string(NAME) + " cannot be copied: it would send the request again");
+}
+
+template <class FUNCTION>
+unique_ptr<FunctionData> NotRead(Deserializer &, FUNCTION &) {
+	throw NotImplementedException(string(NAME) + " cannot be read from a serialized plan");
+}
+
 void RegisterRequest(ExtensionLoader &loader) {
 	TableFunction function(NAME, {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR}, Scan, Bind, Init);
 	duckdb_compat::AddNamedParameter(function, "body", LogicalType::VARCHAR);
 	duckdb_compat::AddNamedParameter(function, "params", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	function.to_string = ToString;
+	function.serialize = NotCopied;
+	function.deserialize = NotRead;
 	duckdb_compat::NameParameters(function, {"catalog", "method", "path"});
 	CreateTableFunctionInfo info(std::move(function));
 	FunctionDescription description;

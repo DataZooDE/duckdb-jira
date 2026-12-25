@@ -44,7 +44,9 @@ public:
 	//! surely was not sent. With `look_again` not even then, and it does not wait for a pause of the site either: that
 	//! is NOT_SENT with retry_after. Once it is out, its answer is waited for, also after a cancel.
 	//! What fails before the request goes out is NOT_SENT, all else LOST.
-	Reply Write(const Request &request, const datazoo::http::Canceller &canceller, bool look_again);
+	//! `answer`: also the status and headers of an answer, for a caller that shows them.
+	Reply Write(const Request &request, const datazoo::http::Canceller &canceller, bool look_again,
+	            Response *answer = nullptr);
 
 private:
 	struct State;

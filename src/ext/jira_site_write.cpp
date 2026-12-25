@@ -39,8 +39,8 @@ struct SiteWriter::State {
 	http::Redactor token;
 
 	enum class Way { READ, WRITE, LOOK_AGAIN };
-	Reply Send(const Request &request, const http::Canceller &canceller, Way way);
-	Reply Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out);
+	Reply Send(const Request &request, const http::Canceller &canceller, Way way, Response *answer = nullptr);
+	Reply Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out, Response *answer);
 	Reply Answered(const Request &request, http::Response &answer);
 	LoginVerdict Verdict(const Request &request, const http::Response &answer, const Reply &reply);
 };
@@ -83,7 +83,8 @@ Reply SiteWriter::State::Answered(const Request &request, http::Response &answer
 	return reply;
 }
 
-Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out) {
+Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out,
+                             Response *answer) {
 	if (request.origin != site->Login().origin) {
 		return Without(Reply::Kind::NOT_SENT, "a request to another address than the site's");
 	}
@@ -125,6 +126,10 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 	auto outcome = exchange.Run();
 	auto &attempt = outcome.attempt;
 	if (attempt.Answered()) {
+		if (answer) {
+			answer->status = attempt.response.status;
+			answer->headers = attempt.response.headers;
+		}
 		return Answered(request, attempt.response);
 	}
 	auto cause = attempt.error;
@@ -142,11 +147,11 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 	return reply;
 }
 
-Reply SiteWriter::State::Send(const Request &request, const http::Canceller &canceller, Way way) {
+Reply SiteWriter::State::Send(const Request &request, const http::Canceller &canceller, Way way, Response *answer) {
 	bool may_be_out = false;
 	string cause;
 	try {
-		return Try(request, canceller, way, may_be_out);
+		return Try(request, canceller, way, may_be_out, answer);
 	} catch (std::exception &e) {
 		cause = parts.redactor->Redact(ErrorData(e).RawMessage());
 	} catch (...) { // NOLINT: the flush has to know what became of the change
@@ -164,8 +169,8 @@ Reply SiteWriter::Read(const Request &request, const http::Canceller &canceller)
 	return state->Send(request, canceller, State::Way::READ);
 }
 
-Reply SiteWriter::Write(const Request &request, const http::Canceller &canceller, bool look_again) {
-	return state->Send(request, canceller, look_again ? State::Way::LOOK_AGAIN : State::Way::WRITE);
+Reply SiteWriter::Write(const Request &request, const http::Canceller &canceller, bool look_again, Response *answer) {
+	return state->Send(request, canceller, look_again ? State::Way::LOOK_AGAIN : State::Way::WRITE, answer);
 }
 
 } // namespace jira

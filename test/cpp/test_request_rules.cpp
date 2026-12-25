@@ -411,3 +411,103 @@ TEST_CASE("any body gets an answer", "[body][property]") {
 		REQUIRE_NOTHROW(BodyMistake("PUT", EDIT, body));
 	}
 }
+
+namespace {
+
+const Refusing MOCK {"c", "ATTACH W", "ATTACH D", ""};
+const Refusing REAL {"c", "ATTACH W", "ATTACH D", "'c' is attached read-only: writing to Jira is not built yet"};
+
+const std::string SENTENCE = "The change may have been made: look before you run it again";
+
+} // namespace
+
+TEST_CASE("what a catalog does not send, and what the error says", "[refusal]") {
+	const auto comment = V + "issue/SUP-7/comment";
+	CHECK(Refusal(Access::READ_ONLY, "GET", EDIT, "", MOCK) == "");
+	CHECK(Refusal(Access::READ_ONLY, "POST", V + "search/jql", "{}", MOCK) == "");
+	CHECK(Refusal(Access::WRITABLE, "POST", comment, "{}", MOCK) == "");
+	CHECK(Refusal(Access::ALLOW_DELETE, "DELETE", EDIT, "", MOCK) == "");
+	// a catalog that may delete sends every body as it is
+	CHECK(Refusal(Access::ALLOW_DELETE, "PUT", EDIT, R"({"fields":{"comment":[]}})", MOCK) == "");
+	CHECK(Refusal(Access::ALLOW_DELETE, "PUT", EDIT, "not json", MOCK) == "");
+
+	CHECK(Refusal(Access::READ_ONLY, "POST", comment, "{}", MOCK) ==
+	      "'c' is attached read-only. To change issues, attach the site once more for writing: ATTACH W");
+	for (auto access : {Access::READ_ONLY, Access::WRITABLE}) {
+		CHECK(Refusal(access, "DELETE", EDIT, "", MOCK) ==
+		      "'c' does not allow deletes. To delete issues, attach the site once more: ATTACH D");
+		CHECK(Refusal(access, "POST", V + "project/DEV/archive", "", MOCK) ==
+		      "jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records, or is not known to be "
+		      "harmless. It needs a catalog with ALLOW_DELETE: ATTACH D");
+		// the body guard: also for a reading catalog, as the write would only refuse it again
+		CHECK(Refusal(access, "PUT", EDIT, R"({"update":{},"update":{}})", MOCK) ==
+		      "jira_request: PUT /rest/api/3/issue/SUP-7: the body names 'update' twice, and Jira may read the other "
+		      "one. It needs a catalog with ALLOW_DELETE: ATTACH D");
+	}
+}
+
+TEST_CASE("a site that cannot be attached for writing gets no ATTACH to copy", "[refusal]") {
+	CHECK(Refusal(Access::READ_ONLY, "GET", EDIT, "", REAL) == "");
+	CHECK(Refusal(Access::READ_ONLY, "PUT", EDIT, "{}", REAL) == REAL.not_built);
+	CHECK(Refusal(Access::READ_ONLY, "DELETE", EDIT, "", REAL) == REAL.not_built);
+	CHECK(Refusal(Access::READ_ONLY, "PUT", V + "issue/archive", "{}", REAL) ==
+	      "jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless. "
+	      "Writing to Jira is not built yet, so this version cannot send it");
+}
+
+TEST_CASE("which answers leave open whether the change was made", "[outcome]") {
+	// Jira refused it: in its own form, the login, or the rate
+	for (int status : {400, 403, 404, 409, 413, 422, 429, 401}) {
+		INFO(status);
+		CHECK_FALSE(MayHaveChanged(status, true, false, false));
+	}
+	CHECK_FALSE(MayHaveChanged(401, false, false, true));
+	CHECK_FALSE(MayHaveChanged(429, false, false, false));
+	CHECK_FALSE(MayHaveChanged(404, true, false, true));
+	CHECK_FALSE(MayHaveChanged(418, false, false, true));
+	// a page of a proxy, also with these
+	for (int status : {400, 401, 403, 404, 429}) {
+		INFO(status);
+		CHECK(MayHaveChanged(status, false, true, false));
+		CHECK(MayHaveChanged(status, false, true, true));
+	}
+	for (int status : {400, 403, 404, 409, 413, 422}) {
+		INFO(status);
+		CHECK(MayHaveChanged(status, false, false, false));
+	}
+	for (int status : {200, 201, 204, 301, 302, 307, 405, 408, 415, 499, 500, 502, 503, 504}) {
+		INFO(status);
+		CHECK(MayHaveChanged(status, true, false, false));
+	}
+	// a success that came for nobody was taken from nobody
+	CHECK(MayHaveChanged(200, true, false, true));
+	CHECK(MayHaveChanged(503, true, false, true));
+}
+
+TEST_CASE("the texts of a change without a clear end", "[outcome]") {
+	CHECK(MaybeMade("Jira 503 on PUT /x") == "Jira 503 on PUT /x. " + SENTENCE);
+	CHECK(MaybeMade("The site is not available now.") == "The site is not available now. " + SENTENCE);
+	CHECK(LostText("PUT", "/x", "gone") == "Jira did not answer PUT /x: gone. " + SENTENCE);
+	CHECK(NotSentText("PUT", "/x", "refused") == "jira_request: PUT /x was not sent, so nothing changed: refused");
+}
+
+TEST_CASE("the issue that a change names", "[outcome]") {
+	CHECK(ChangedIssue("POST", V + "issue/sup-7/comment", R"({"id":"99","key":"X-1"})") == "SUP-7");
+	CHECK(ChangedIssue("DELETE", V + "issue/SUP-7", "") == "SUP-7");
+	CHECK(ChangedIssue("PUT", V + "issue/10001/assignee", "") == "10001");
+	CHECK(ChangedIssue("PUT", "/rest/api/2/issue/SUP-7", "") == "SUP-7");
+	CHECK(ChangedIssue("POST", "/rest/api/latest/issue/SUP-7/votes", "") == "SUP-7");
+	CHECK(ChangedIssue("PUT", "/rest/agile/1.0/issue/SUP-7/estimation", "") == "SUP-7");
+	// an edit that answers with the issue gives its id
+	CHECK(ChangedIssue("PUT", V + "issue/sup-7", R"({"id":"10001","key":"SUP-7"})") == "10001");
+	CHECK(ChangedIssue("PUT", V + "issue/10001", R"({"id":"10001","key":"SUP-7"})") == "10001");
+	CHECK(ChangedIssue("PUT", V + "issue/SUP-7", R"({"id":"10002","key":"SUP-8"})") == "SUP-7");
+	CHECK(ChangedIssue("PUT", V + "issue/SUP-7", R"({"id":"x","key":"SUP-7"})") == "SUP-7");
+	CHECK(ChangedIssue("PUT", V + "issue/SUP-7", "[1]") == "SUP-7");
+	CHECK(ChangedIssue("PUT", V + "issue/SUP-7", "{") == "SUP-7");
+	for (auto path : {"issue", "issue/bulk", "issue/archive", "issueLink", "version/10001", "project/DEV"}) {
+		INFO(path);
+		CHECK(ChangedIssue("PUT", V + path, "") == "");
+	}
+	CHECK(ChangedIssue("PUT", "/rest/someapp/1.0/issue/SUP-7", "") == "");
+}

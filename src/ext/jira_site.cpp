@@ -421,7 +421,7 @@ void Site::CheckAnswer(const Response &answer) const {
 	}
 }
 
-void Site::CheckAnswer(const Request &request, Response &answer) const {
+void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat) const {
 	const auto type = answer.Header("content-type");
 	if (type.empty() || type.find("json") != string::npos) { // a file that jira_request reads stays as it is
 		ReplaceHalfSurrogates(answer.body);
@@ -460,9 +460,9 @@ void Site::CheckAnswer(const Request &request, Response &answer) const {
 		advice = "Check SITE of secret '" + state->credentials.secret_name + "'";
 	} else if (error.kind == ErrorKind::FORBIDDEN) {
 		advice = "The user of secret '" + state->credentials.secret_name + "' may not do this";
-	} else if (error.kind == ErrorKind::RATE_LIMITED) {
+	} else if (error.kind == ErrorKind::RATE_LIMITED && may_repeat) {
 		advice = "The site limits the requests of this user" + asks + ". " + LIMITS;
-	} else if (error.kind == ErrorKind::TRANSIENT) {
+	} else if (error.kind == ErrorKind::TRANSIENT && may_repeat) {
 		advice = "The site is not available now" + asks + ". " + LIMITS;
 	}
 	auto text = FormatError(error, method, path);
