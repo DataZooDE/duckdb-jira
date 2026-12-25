@@ -115,6 +115,21 @@ Other messages:
 | `Jira's links of issue`, `Jira's link ... of issue` | Jira's answer could lose a link: run it again, and report it if it stays |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
 
+Errors of `jira_sync` begin with `jira_sync: `. When it refuses or fails, the copy is as it was
+([keep a copy](mirror.md)):
+
+| Message contains | What to do |
+|---|---|
+| `are gone from Jira` | look in Jira and at your user's rights; if the issues were deleted, run once with the `max_delete` or `accept_empty` of the message |
+| `does not see project`, `which is not in PROJECTS any more` | [projects that vanish](mirror.md#projects-that-vanish): restore the project or right, or `accept_missing_projects` |
+| `another run on`, `has taken over` | wait; after a killed run see [a run that was killed](mirror.md#a-run-that-was-killed) |
+| `exists and is not a mirror` | choose another target, or drop the table yourself |
+| `mirrors`, `, not` | the copy was made with other options: use another target, or `full := true` |
+| `Jira cannot read this JQL` | correct `query`; a field or sprint that it names may be gone |
+
+If `ATTACH` says that a project of `PROJECTS` does not exist, take it out of `PROJECTS`; a copy that had it then asks for
+`accept_missing_projects`.
+
 A sandboxed session sends nothing to Jira. DuckDB does not let you turn this back on in the same session:
 
 ```sql

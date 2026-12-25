@@ -35,7 +35,8 @@ TESTS_BASE_DIRECTORY = test/sql/mock/
 
 .PHONY: test test_duckdb
 test: release check_scripts unit_test test_duckdb mock_test mock_contract
-test_duckdb: release test_release decode_test site_test test_mock test_stories test_readme test_examples smoke_loadable
+test_duckdb: release test_release decode_test site_test test_mock test_stories test_readme test_examples smoke_loadable \
+  test_e2e test_ducklake
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -127,6 +128,17 @@ test_readme: release
 .PHONY: test_examples
 test_examples: release
 	scripts/run_example_tests.sh
+
+# What SQL tests cannot express, through a stock CLI (mock/e2e): a signal and a closed sandbox.
+.PHONY: test_e2e
+test_e2e: release
+	CLI="$$(scripts/stock_duckdb.sh "$$(git -C duckdb describe --tags --exact-match HEAD)")" && \
+	  cd mock && CLI="$$CLI" EXT="$(PROJ_DIR)build/release/extension/jira/jira.duckdb_extension" uv run --locked pytest e2e -q
+
+# jira_sync into a DuckLake, with the loadable extension in a stock CLI.
+.PHONY: test_ducklake
+test_ducklake: release
+	scripts/stock_ducklake.sh
 
 # The shipped artifact in a stock DuckDB CLI of the same version.
 .PHONY: smoke_loadable
