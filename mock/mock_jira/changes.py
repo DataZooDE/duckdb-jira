@@ -10,8 +10,10 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_issues": 120, "project": "DEV"}
 {"add_link": "DEV-1", "to": "DEV-2", "type": "Blocks"}   (DEV-1 blocks; "to" can be a list, and name DEV-1 itself)
 {"delete_link": "DEV-1", "to": "DEV-2"}
+{"add_attachment": "SUP-2", "filename": "photo.jpg"}                        (only update and /__mock/attachments see it)
 {"delete_project": "OLD"}                                                (its issues stay)
 {"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
+{"project_type": "SUP", "type": "service_desk"}
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
 
 The administrator makes them, and the search sees them after the index lag, like any write.
@@ -27,21 +29,23 @@ from flask import request
 from .auth import ADMIN, User
 from .errors import ApiError
 from .fields import BY_ID
-from .render import CATEGORIES, LINK_TYPES, Renderer
+from .render import CATEGORIES, LINK_TYPES, Renderer, link_change
 from .seed import adf
 from .store import now
 from .write_fields import FieldWriter, change_item
 
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
          "add_users", "delete_project",
-         "rename_project", "add_issues", "add_link", "delete_link")
+         "rename_project", "add_issues", "add_link", "delete_link", "add_attachment",
+         "project_type")
 
 
-def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> None:
-    """Stores the values that differ, and one changelog entry for all of them. more: further entries of that changelog."""
+def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
+    """Stores the values that differ, and one changelog entry for all of them. more: further entries of that changelog.
+    Says whether there was anything to store."""
     values = {name: v for name, v in values.items() if v != row[name]}
     if not values and not more:
-        return  # observed: the same value again leaves `updated` as it is
+        return False  # observed: the same value again leaves `updated` as it is
     logged = [n for n in values if n in BY_ID and n not in ("resolutiondate", "statuscategorychangedate")]
     items = [change_item(render, store.field(n), row[n], values[n]) for n in logged if n != "project"] + (more or [])
     at = now()
@@ -53,6 +57,7 @@ def change(store, render: Renderer, user: User, row: dict[str, Any], values: dic
             store.insert("changelog", issue_id=row["id"], author=user.account_id, created=at,
                          items=json.dumps(items, ensure_ascii=False))
         store.touched(row["id"])
+    return True
 
 
 def bump(store, issue_id: int) -> None:
@@ -70,7 +75,10 @@ def delete(store, issue_id: int) -> None:
         store.con.execute("DELETE FROM property WHERE kind = 'issue' AND owner = ?", [issue_id])
         store.con.execute("DELETE FROM issuelink WHERE $1 IN (blocker, blocked)", [issue_id])
         store.con.execute("DELETE FROM issue WHERE id = ?", [issue_id])
-        for table in ("comment", "worklog", "changelog", "moved"):
+        for child in store.rows("SELECT id FROM issue WHERE parent = ?", [issue_id]):  # they stay, without it (J-123)
+            store.con.execute("UPDATE issue SET parent = NULL WHERE id = ?", [child["id"]])
+            store.touched(child["id"])
+        for table in ("comment", "worklog", "changelog", "moved", "attachment"):
             store.con.execute(f"DELETE FROM {table} WHERE issue_id = ?", [issue_id])
         store.touched(issue_id)
 
@@ -153,6 +161,24 @@ def add_link(store, source: int, target: int, kind: str) -> None:
     bump(store, target)
 
 
+def link(store, user: User, source: dict[str, Any], target: dict[str, Any], kind: str) -> None:
+    """A link as Jira makes it: in the history of both ends (J-63), and both move."""
+    if source["id"] == target["id"]:  # J-69
+        raise ApiError(400, "Mock: an issue cannot be linked to itself.")
+    store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
+    for row, other, phrase in ((source, target, "outward"), (target, source, "inward")):
+        store.insert("changelog", issue_id=row["id"], author=user.account_id, created=now(),
+                     items=json.dumps([link_change(kind, phrase, other["key"])], ensure_ascii=False))
+        bump(store, row["id"])
+
+
+def delete_link(store, source: int, target: int, id_: int | None = None) -> None:
+    """All links from source to target, or the one with this id."""
+    store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ? AND id = coalesce(?, id)", [source, target, id_])
+    bump(store, source)  # measured: both ends move (M-27)
+    bump(store, target)
+
+
 def add_projects(store, wanted: int | list[str | dict[str, str]]) -> None:
     for project in [f"P{n:03}" for n in range(1, wanted + 1)] if isinstance(wanted, int) else wanted:
         named = project if isinstance(project, dict) else {"key": project, "name": f"Project {project}"}
@@ -204,12 +230,16 @@ def apply(store, changes: Any) -> None:
             for target in targets if isinstance(targets, list) else [targets]:
                 add_link(store, issue(wanted["add_link"])["id"], issue(target)["id"], wanted.get("type", "Blocks"))
         elif "delete_link" in wanted:
-            store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ?",
-                              [issue(wanted["delete_link"])["id"], issue(wanted.get("to"))["id"]])
+            delete_link(store, issue(wanted["delete_link"])["id"], issue(wanted.get("to"))["id"])
         elif "add_comment" in wanted:
             add_child(store, "comment", issue(wanted["add_comment"])["id"], wanted.get("count", 1))
         elif "add_worklog" in wanted:
             add_child(store, "worklog", issue(wanted["add_worklog"])["id"], wanted.get("count", 1))
+        elif "project_type" in wanted:
+            if not store.rows("UPDATE project SET type = ? WHERE key = ? RETURNING key", [wanted.get("type"), wanted["project_type"]]):
+                raise ApiError(400, f"no project '{wanted['project_type']}'")
+        elif "add_attachment" in wanted:
+            store.insert("attachment", issue_id=issue(wanted["add_attachment"])["id"], filename=wanted.get("filename", "file"))
         elif "add_projects" in wanted:
             add_projects(store, wanted["add_projects"])
         elif "delete_project" in wanted:

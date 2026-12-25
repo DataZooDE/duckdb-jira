@@ -149,3 +149,49 @@ def test_a_board_that_is_refused_for_another_reason(client, mock):
     answers = [client.get(f"/rest/agile/1.0/board/{board}/sprint") for board in (1, 2)]
     assert [(r.status_code, r.json()["errorMessages"][0]) for r in answers] == [
         (400, "Something else"), (400, "The board does not support sprints")]
+
+
+AFTER = [{"status": 503}, {"status": 408}, {"status": 429, "headers": {"RateLimit-Reason": "jira-per-issue-on-write"}},
+         {"status": 200, "html": "<html>Log in</html>"}]
+
+
+@pytest.mark.assumption("J-144")
+@pytest.mark.parametrize("answer", AFTER, ids=["503", "408", "429", "html"])
+def test_an_answer_can_replace_the_one_to_a_change_that_was_made(client, mock, search, answer):
+    mock.post("/faults", json=[{"path": f"{API}/issue", "method": "POST", "after": True, **answer}])
+    r = client.post(f"{API}/issue", json=new("made anyway"))
+    assert r.status_code == answer["status"]
+    assert (r.text == answer["html"]) if "html" in answer else r.json()["errorMessages"] == ["Mock fault"]
+    if answer["status"] == 429:
+        assert (r.headers["RateLimit-Reason"], r.headers["Retry-After"]) == ("jira-per-issue-on-write", "1")
+    assert len(search('summary ~ "made anyway"')) == 1
+
+
+@pytest.mark.assumption("J-145")
+@pytest.mark.parametrize("made", [False, True])
+def test_one_element_of_a_bulk_create_can_fail(client, mock, search, made):
+    mock.post("/faults", json=[{"path": f"{API}/issue/bulk", "elements": [1], "element_status": 503, "after": made}])
+    r = client.post(f"{API}/issue/bulk", json={"issueUpdates": [new("el a"), new("el b"), new("el c")]})
+    assert r.status_code == 201
+    assert [(e["failedElementNumber"], e["status"], e["elementErrors"]) for e in r.json()["errors"]] == [
+        (1, 503, {"errorMessages": ["Mock fault"], "errors": {}})]
+    assert len(r.json()["issues"]) == 2 and len(search('summary ~ "el"')) == (3 if made else 2)
+
+
+@pytest.mark.assumption("J-146")
+def test_created_issues_can_come_in_another_order(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/issue/bulk", "reorder": True}])
+    r = client.post(f"{API}/issue/bulk", json={"issueUpdates": [new("first"), new("second")]})
+    assert [client.get(i["self"]).json()["fields"]["summary"] for i in r.json()["issues"]] == ["second", "first"]
+
+
+@pytest.mark.assumption("J-147")
+def test_an_edit_can_be_accepted_and_change_nothing(client, mock):
+    before = client.get(f"{API}/issue/SUP-2").json()["fields"]
+    mock.post("/faults", json=[{"path": f"{API}/issue/SUP-2", "method": "PUT", "ignore": True}])
+    r = client.put(f"{API}/issue/SUP-2", json={"fields": {"summary": "lost"}}, params={"returnIssue": "true"})
+    assert (r.status_code, r.json()["fields"]) == (200, {"summary": before["summary"]})
+    assert client.get(f"{API}/issue/SUP-2").json()["fields"]["updated"] == before["updated"]
+    assert mock.get("/mails").json() == []
+    assert client.put(f"{API}/issue/SUP-2", json={"fields": {"summary": "kept"}}).status_code == 204
+    assert client.get(f"{API}/issue/SUP-2").json()["fields"]["summary"] == "kept"

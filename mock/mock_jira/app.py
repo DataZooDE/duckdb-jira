@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, control, issues, metadata, search, seed, support
+from . import changes, control, issues, metadata, permissions, search, seed, support, workflow
 from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
 from .store import Store
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue"} | search.MEMBERS
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue",
+              "projectKey", "projectId", "permissions"} | search.MEMBERS
 
 
 @dataclass
@@ -50,6 +51,8 @@ def create_app(data: str = "default") -> Flask:
         except BadBearer:
             g.entry = site.control.record("")
             return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
+        if not g.user.name and site.control.open_projects:
+            g.user = replace(g.user, hidden_projects=g.user.hidden_projects - site.control.open_projects)
         g.entry = site.control.record(g.user.name)
         g.needs_login = needs_login
         if g.fault and "do" in g.fault.spec:
@@ -113,6 +116,8 @@ def create_app(data: str = "default") -> Flask:
     metadata.register(app, site)
     search.register(app, site)
     issues.register(app, site)
+    workflow.register(app, site)
+    permissions.register(app, site)
     return app
 
 

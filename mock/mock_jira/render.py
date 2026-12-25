@@ -81,7 +81,7 @@ class Renderer:
         p = self.lookup("project", id_)
         team = self.lookup("status", id_, "project_id") is not None  # it made a status of its own
         return {"self": f"{self.base}/project/{id_}", "id": str(id_), "key": p["key"], "name": p["name"],
-                "projectTypeKey": "software", "simplified": team, "style": "next-gen" if team else "classic"}
+                "projectTypeKey": p["type"] or "software", "simplified": team, "style": "next-gen" if team else "classic"}
 
     def named(self, table: str, id_: int | None) -> dict[str, Any] | None:
         """status, priority, resolution, issuetype, version, component."""
