@@ -304,7 +304,7 @@ One implementer each. "Delicate": reviewed by a second person, table-driven test
 | 5 | Requests and small rules: `BodyMistake`, labels (P-12), pause for one issue (L-1) | `jira_write_api`, `jira_request_rules`, `jira_error`, `jira_retry` | `test_retry.cpp`: a 429 for one issue does not pause the site | 0 | defined |
 | 6 | Own writes seen at once | `jira_issue_scan`, `jira_query` | `test/duckdb/test_scan.cpp`: a remembered issue is found although the search lags | 7 | defined |
 | 7 | **`SiteWriter`**, 180 s, login of the staging; `RecentIssues` in `LoginState`. **Done** on 2.0.1 | `jira_site`, `jira_site_write`, `jira_recent`, `test_site.cpp`, `test_site_write.cpp` | a request during `CommitTransaction` on both lines, with the secret dropped after staging | 5 | **delicate** |
-| 8 | First the ATTACH gate; then transaction manager, executor, settling, log, INSERT of issues | `jira_commit`, `jira_last_commit`, `jira_write`, `jira_catalog` | `write_basic.test`: ROLLBACK sends nothing; COMMIT sends exactly one request | 1, 3, 7 | **delicate** |
+| 8 | First the ATTACH gate; then transaction manager, executor, settling, log, INSERT of issues. **Done** on 2.0.1 | `jira_commit`, `jira_last_commit`, `jira_write`, `jira_catalog`, `test_commit.cpp` | `write_basic.test`: ROLLBACK sends nothing; COMMIT sends exactly one request | 1, 3, 7 | **delicate** |
 | 9 | UPDATE and DELETE; caps, guards, `RETURNING` spike, names of users, rich text guard | `jira_write`, `jira_commit`, `jira_optimizer`, `jira_names` | `write_basic.test`: an UPDATE sends only the column it names | 8 | defined, but the spike |
 | 10 | **Transitions** from staging to verification, `jira_transition` | `jira_write`, `jira_commit`, `jira_settings` | `write_transitions.test`: a bug that cannot jump (error 14) | 9 | **delicate** |
 | 11 | INSERT into `comments` and `worklogs`, service desk (P-22) | `jira_child_write.cpp` (new), `jira_commit`, `jira_catalog` | `write_children.test`: a lost comment is found by its marker | 10 | defined |
@@ -366,16 +366,18 @@ Everything whose failure would lose, double or misreport data, or write where it
 | `{'id', 'name'}` that disagree | unit `test_verify`; mock `write_values` | 2, 9 |
 | values of every kind, NULL, `RICH_TEXT 'adf'` in an INSERT | unit `test_encode`; stories `quality_engineer`, `team_writes`; mock `write_values` | 2, 9 |
 | formatting is not flattened; `jira_overwrite_formatting` | unit `test_adf`; story `team_writes`; mock `write_guards` | 2, 9 |
-| ROLLBACK, a failed statement and a closed connection send nothing | mock `write_basic` | 8 |
-| no login, no external access, CA file gone: nothing sent, log written | mock `write_outcomes` | 14 |
+| ROLLBACK, a failed statement and a closed connection send nothing | mock `write_basic`; `test/duckdb/test_commit.cpp` | 8 |
+| no login, no external access, CA file gone: nothing sent, log written | `test_commit.cpp`; mock `write_outcomes` | 8, 14 |
 | DELETE needs `ALLOW_DELETE` and `WHERE`, also with `USING`, prepared, without the optimizer | mock `write_guards` | 9 |
-| both caps, over several statements; 256 MB | mock `write_guards`; story `bulk_update`; 256 MB in `test/duckdb` | 9 |
+| both caps, over several statements; 256 MB | mock `write_guards`; story `bulk_update`; 256 MB in `test_commit.cpp` | 8 (rows, MB), 9 |
 | a row twice: UPDATE refused, DELETE once | mock `write_guards`; story `bulk_update` | 9 |
 | an issue with sub-tasks elsewhere is not deleted; own sub-tasks go first | mock `write_guards` | 9 |
 | `RETURNING`, `MERGE`, `ON CONFLICT`, `DEFAULT VALUES`, missing columns | mock `write_guards` | 8, 9 |
-| `jira_strict_writes` | unit `test_flush`; mock `write_outcomes` | 3, 14 |
-| Ctrl-C: between requests, in a pause, while settling | unit `test_flush`; `test/duckdb/test_commit.cpp` | 3, 14 |
-| two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp` | 7, 14 |
+| `jira_strict_writes` | unit `test_flush`; `test_commit.cpp`; mock `write_outcomes` | 3, 8, 14 |
+| Ctrl-C: between requests, in a pause, while settling | unit `test_flush`; `test_commit.cpp` | 3, 8 |
+| looking for a lost change ends after 30 s, also if Jira hangs | unit `test_flush`; `test_commit.cpp` | 8 |
+| a project that is unknown or not among `PROJECTS`: refused before COMMIT | mock `write_guards` | 8 |
+| two transactions at once, two logins in one transaction, a secret replaced or dropped | mock `write_concurrent`; `test_site.cpp`, `test_site_write.cpp`, `test_commit.cpp` | 7, 8, 14 |
 | `jira_request` cannot delete through a body, also with a key twice | unit `test_request_rules`; mock `request_write` | 5, 13 |
 | `jira_request` after a lost answer; its issue is seen at once | mock `request_write` | 13 |
 | own writes are seen at once in all five tables; more than 50 in `jira_query` | `test_scan.cpp`; stories with `index_lag` 60 | 6, 14 |

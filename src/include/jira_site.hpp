@@ -99,6 +99,8 @@ private:
 Origin ParseSite(const string &text);
 //! What a user calls the site: its host, with a port only if it has one.
 string HostOf(const Origin &origin);
+//! On this computer, and jira_allow_insecure_loopback is on.
+bool IsTestSite(ClientContext &context, const Origin &origin);
 //! The secret as it is now.
 Credentials ReadSecret(ClientContext &context, const string &secret_name);
 shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name);

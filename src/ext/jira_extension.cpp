@@ -95,6 +95,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	jira::RegisterTextFunctions(loader);
 	jira::RegisterQuery(loader);
 	jira::RegisterOptimizer(loader);
+	jira::RegisterLastCommit(loader);
 
 	datazoo::RegisterBannerOption(loader);
 	// Last, so a load that fails earlier never advertises itself.

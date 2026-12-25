@@ -358,7 +358,9 @@ bool EncodeField(const FieldColumn &column, const WrittenValue &value, bool is_d
 }
 
 std::string ColumnMistake(const FieldColumn &column, bool insert) {
-	static const char *const set_by_jira[] = {"issuekey",
+	static const char *const set_by_jira[] = {"id",
+	                                          "key",
+	                                          "issuekey",
 	                                          "created",
 	                                          "updated",
 	                                          "resolutiondate",

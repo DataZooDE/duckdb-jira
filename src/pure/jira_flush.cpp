@@ -523,6 +523,7 @@ struct Flush::State {
 	Step Give(Purpose purpose, Step step) {
 		step.wait = wait;
 		wait = 0;
+		step.until = IsSettling(purpose) ? settling.until : -1;
 		asked.purpose = purpose;
 		asked.step = step;
 		out = true;
@@ -1598,6 +1599,11 @@ struct Flush::State {
 			}
 			if (found->second.size() > 1) {
 				settling.doubled.insert(i);
+				for (auto &one : found->second) {
+					if (created_ones) {
+						created.push_back(one.first);
+					}
+				}
 				Say(i, causes[i] + "; " + std::to_string(found->second.size()) +
 				           (created_ones                ? " issues"
 				            : c.op == ChangeOp::COMMENT ? " comments"

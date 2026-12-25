@@ -1,7 +1,6 @@
-# name: test/sql/pending/write_lost_create.test
+# name: test/sql/mock/write_lost_create.test
 # description: the answer to a create is lost, and the search does not know the issues yet: unknown, and the query of the README finds them later
 # group: [jira]
-# Waits for package 8 of docs/design/writes.md, then moves to test/sql/mock.
 
 require jira
 
