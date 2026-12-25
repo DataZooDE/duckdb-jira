@@ -1,0 +1,102 @@
+# name: test/sql/stories/bulk_update.test
+# description: STORY: a planner has new dates for many issues in a local table and brings them into Jira
+# group: [jira_stories]
+# Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and deletes them at the end.
+
+#= from slice 6
+require jira
+
+require json
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_STORY_LABEL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+CREATE MACRO mine(labels) AS '${JIRA_STORY_LABEL}' IN labels AND 'story-bulk-update' IN labels;
+
+query I
+SELECT count(*) FROM jw.issues WHERE mine(labels);
+----
+0
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, 'Service visit ' || i, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-bulk-update'] FROM range(12) r(i);
+
+# the plan, as it comes from another system: here from the keys that Jira gave
+statement ok
+CREATE TABLE plan AS SELECT key, DATE '2027-03-01' + seq::INTEGER AS due FROM jira_last_commit();
+
+# Jira does not see the local table: with the keys in the WHERE clause only these issues are read, not all
+statement ok
+SET VARIABLE keys = (SELECT list(key) FROM plan);
+
+query I
+UPDATE jw.issues SET due_date = p.due FROM plan p WHERE issues.key = p.key AND issues.key IN getvariable('keys');
+----
+12
+
+query III
+SELECT count(*), list(DISTINCT status), list(DISTINCT verification) FROM jira_last_commit();
+----
+12	[applied]	[matched]
+
+query I
+SELECT count(*) FROM jw.issues i JOIN plan p USING (key) WHERE i.due_date = p.due AND i.key IN getvariable('keys');
+----
+12
+
+# the limit counts what is sent, and a new status is sent by itself
+statement ok
+SET jira_max_write_rows = 20;
+
+statement error
+UPDATE jw.issues SET status = {'name': 'In Progress'}, due_date = p.due + 1 FROM plan p WHERE issues.key = p.key AND issues.key IN getvariable('keys');
+----
+This transaction would send 24 changes to Jira (12 rows; a new status is a change of its own); jira_max_write_rows allows 20. Narrow the statement, or SET jira_max_write_rows = 24
+
+statement ok
+RESET jira_max_write_rows;
+
+# one key is in the plan twice: which date is right?
+statement ok
+INSERT INTO plan SELECT key, due + 7 FROM plan ORDER BY due LIMIT 1;
+
+statement error
+UPDATE jw.issues SET due_date = p.due FROM plan p WHERE issues.key = p.key AND issues.key IN getvariable('keys');
+----
+<REGEX>:.*UPDATE would change [A-Z][A-Z0-9_]*-[0-9]+ twice: make the join match one row per issue.*
+
+# nothing of the refused statements was sent
+query I
+SELECT max(due_date) FROM jw.issues WHERE key IN getvariable('keys');
+----
+2027-03-13
+
+statement error
+MERGE INTO jw.issues USING plan p ON (issues.key = p.key) WHEN MATCHED THEN UPDATE SET due_date = p.due;
+----
+MERGE and ON CONFLICT are not supported on Jira. UPDATE the issues that exist (UPDATE ... FROM), then INSERT the others (WHERE NOT EXISTS ...)
+
+query I
+DELETE FROM jw.issues WHERE mine(labels);
+----
+12
+
+#= end

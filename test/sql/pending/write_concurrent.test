@@ -1,0 +1,82 @@
+# name: test/sql/pending/write_concurrent.test
+# description: two connections write to the same site: each sends its own changes, and a status that the other changed is not overwritten
+# group: [jira]
+# Waits for packages 10 and 14 of docs/design/writes.md, then moves to test/sql/mock.
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['SUP']);
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels) VALUES ({'key': 'SUP'}, {'name': 'Task'}, 'Two at once', ['write-concurrent']);
+
+statement ok
+SET VARIABLE task = (SELECT key FROM jira_last_commit());
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE jw.issues SET status = {'name': 'In Progress'} WHERE summary = 'Two at once';
+
+# --- the other connection is faster
+statement ok con2
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE summary = 'Two at once';
+
+query II con2
+SELECT op, status FROM jira_last_commit();
+----
+transition	applied
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*1 of 1 changes was not sent; none was applied\. First: transition of SUP-[0-9]+: since this statement read SUP-[0-9]+, its status changed from 'To Do' to 'Done'\. See jira_last_commit\(\).*
+
+# --- each connection has its own log
+query II con1
+SELECT op, status FROM jira_last_commit();
+----
+transition	rejected
+
+query II con2
+SELECT op, status FROM jira_last_commit();
+----
+transition	applied
+
+query I
+SELECT status.name FROM jw.issues WHERE key = getvariable('task');
+----
+Done
+
+# --- there is no such check for other fields: the last one wins
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE jw.issues SET priority = {'name': 'Low'} WHERE summary = 'Two at once';
+
+statement ok con2
+UPDATE jw.issues SET priority = {'name': 'High'} WHERE summary = 'Two at once';
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT priority.name FROM jw.issues WHERE key = getvariable('task');
+----
+Low

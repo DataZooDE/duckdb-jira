@@ -1,5 +1,6 @@
 #include "jira_request_rules.hpp"
 
+#include <stdexcept>
 #include <vector>
 
 #include "jira_ids.hpp"
@@ -177,6 +178,11 @@ bool MaySend(Access access, const std::string &method, const std::string &path) 
 	}
 	return access == Access::ALLOW_DELETE || Listed(READS, method, path) ||
 	       (access == Access::WRITABLE && Listed(WRITES, method, path));
+}
+
+//! Until package 5 of docs/design/writes.md: nothing calls it yet.
+std::string BodyMistake(const std::string &, const std::string &, const std::string &) {
+	throw std::logic_error("jira: not built yet: package 5");
 }
 
 } // namespace jira

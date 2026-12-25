@@ -236,6 +236,28 @@ void AddParagraph(yyjson_mut_doc *doc, yyjson_mut_val *blocks, const std::string
 	}
 }
 
+//! An array, or nothing.
+bool IsList(yyjson_val *value) {
+	return !value || yyjson_is_arr(value);
+}
+
+//! No marks, and no attributes but the id the editor gives a node.
+bool IsUnformatted(yyjson_val *node, bool may_have_text = false) {
+	auto marks = JsonMember(node, "marks");
+	if (!IsList(marks) || yyjson_arr_size(marks) > 0) {
+		return false;
+	}
+	size_t i, n;
+	yyjson_val *key, *value;
+	yyjson_obj_foreach(JsonMember(node, "attrs"), i, n, key, value) {
+		const auto name = JsonText(key);
+		if (name != "localId" && !(may_have_text && name == "text")) {
+			return false;
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 bool AdfToText(const std::string &json, std::string &text) {
@@ -282,6 +304,36 @@ bool TextToAdf(const std::string &text, std::string &json) {
 		return false;
 	}
 	json.assign(written.get(), size);
+	return true;
+}
+
+bool IsPlainText(const std::string &json) {
+	if (json.empty()) {
+		return true;
+	}
+	auto parsed = ReadJson(json);
+	auto root = JsonRoot(parsed);
+	if (yyjson_is_null(root) || yyjson_is_str(root)) {
+		return true;
+	}
+	if (JsonText(root, "type") != "doc" || !IsList(JsonMember(root, "content"))) {
+		return false;
+	}
+	size_t i, n, j, m;
+	yyjson_val *paragraph, *node;
+	yyjson_arr_foreach(JsonMember(root, "content"), i, n, paragraph) {
+		auto content = JsonMember(paragraph, "content");
+		if (JsonText(paragraph, "type") != "paragraph" || !IsUnformatted(paragraph) || !IsList(content)) {
+			return false;
+		}
+		yyjson_arr_foreach(content, j, m, node) {
+			const auto type = JsonText(node, "type");
+			// the editor writes the line break of a hardBreak into its attrs
+			if ((type != "text" && type != "hardBreak") || !IsUnformatted(node, type == "hardBreak")) {
+				return false;
+			}
+		}
+	}
 	return true;
 }
 
