@@ -1,5 +1,5 @@
 <h1 align="center">DuckDB Jira</h1>
-<p align="center"><strong>Query Jira Cloud with SQL</strong></p>
+<p align="center"><strong>Query and change Jira Cloud with SQL</strong></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSL%201.1-blue.svg" alt="License: BSL 1.1"></a>
@@ -9,8 +9,8 @@
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
 boards, sprints, statuses, comments, worklogs, links and the history of changes are tables. You filter, join and aggregate them with
-DuckDB, and filters are sent to Jira where that cannot lose rows. `jira_sync` keeps a copy of issues and what belongs to
-them in your own database.
+DuckDB, and filters are sent to Jira where that cannot lose rows. You change issues with `INSERT`, `UPDATE` and `DELETE`,
+and `jira_sync` keeps a copy of issues and what belongs to them in your own database.
 
 ## Quick start
 
@@ -66,6 +66,46 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 
 `status.category` is `new`, `indeterminate` (in progress) or `done`, in every language.
 
+## Change issues
+
+An `ATTACH` is read-only until it says `READ_ONLY false`. This one writes to the project `DEV` only:
+
+<!-- runs -->
+```sql
+ATTACH 'acme.atlassian.net' AS w (TYPE jira, PROJECTS ['DEV'], READ_ONLY false);
+BEGIN;
+UPDATE w.issues SET due_date = DATE '2026-03-31' WHERE key = 'DEV-4';
+COMMIT;
+```
+
+`jira_last_commit()` says what became of each change:
+
+```sql
+SELECT key, status, verification, error_message FROM jira_last_commit();
+```
+
+```text
+┌───────┬─────────┬──────────────┬───────────────┐
+│  key  │ status  │ verification │ error_message │
+├───────┼─────────┼──────────────┼───────────────┤
+│ DEV-4 │ applied │ matched      │ NULL          │
+└───────┴─────────┴──────────────┴───────────────┘
+```
+
+Nothing is sent before `COMMIT`, and `ROLLBACK` drops it. What Jira took cannot be rolled back. New issues, deletes,
+comments and the values of each column: [writing](docs/reference.md#writing).
+
+## Claude Code plugin
+
+The repository is also a plugin marketplace for [Claude Code](https://claude.com/claude-code):
+
+```text
+/plugin marketplace add DataZooDE/duckdb-jira
+/plugin install jira@duckdb-jira
+```
+
+It adds four skills: connecting, querying, writing and mirroring. Their SQL and names are tested against the extension.
+
 ## What it does not do yet
 
 - **Jira Cloud only**, not Jira Server or Data Center.
@@ -95,18 +135,21 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 - Comments, worklogs and the links between issues are tables
 
 **Safety**
-- Read-only; the token is redacted in `duckdb_secrets()` and goes only to the site of the secret, over `https`
+- Read-only until an `ATTACH` says `READ_ONLY false`; the token is redacted in `duckdb_secrets()` and is sent only to the
+  site of the secret, over `https`
 - A value that does not fit its column is read as NULL and listed by `jira_conversion_failures()`
 
 **Tested**
 - DuckDB 2.0.1 and 1.5.6
-- Every test runs against a mock Jira, four user stories also on a real Jira Cloud site; what the mock takes for granted
+- Every test runs against a mock Jira; ten of the 13 user stories also ran on a real Jira Cloud site. What the mock takes
+  for granted
   is in [docs/assumptions.md](docs/assumptions.md)
 - The SQL examples of this page and the guides run as tests
 
 ## Contents
 
-[Quick start](#quick-start), [Install](#install), [Connect](#connect), [Examples](#examples), [Guides](#guides),
+[Quick start](#quick-start), [Change issues](#change-issues), [Claude Code plugin](#claude-code-plugin),
+[Install](#install), [Connect](#connect), [Examples](#examples), [Guides](#guides),
 [Limits](#limits), [Build and test](#build-and-test), [Telemetry](#telemetry), [License](#license)
 
 ## Install

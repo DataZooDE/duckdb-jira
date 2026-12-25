@@ -91,6 +91,21 @@ UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-1';
 Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH 'acme.atlassian.net' AS j_write (TYPE jira, SECRET acme, READ_ONLY false, PROJECTS ['DEV', 'SUP'])
 ```
 
+Other errors of writing. Those about a `COMMIT` leave what was applied; `jira_last_commit()` says what became of each
+change.
+
+| Message contains | What to do |
+|---|---|
+| `The outcome of`, `unknown` | look in Jira before you run it again; new issues: [find them by the commit id](reference.md#writing) |
+| `Jira rejected`, `not sent` | read `error_message` in `jira_last_commit()`, correct it, and send only the `rejected` and `skipped` rows again |
+| `The change may have been made` | a `jira_request` without a sure answer: look in Jira before you run it again |
+| `does not allow deletes` | `ATTACH` once more with `ALLOW_DELETE true`, as the message shows |
+| `DELETE without WHERE` | add a `WHERE`; `WHERE true` if you mean every issue |
+| `transitions lead` | choose one: `SET jira_transition = '...'`, run the `UPDATE` again, then `RESET jira_transition` |
+| `has formatting` | attach with `RICH_TEXT 'adf'` to write the document, or `SET jira_overwrite_formatting = true` to lose the formatting |
+| `jira_max_write_rows allows`, `jira_max_delete_rows allows` | narrow the statement, or raise the settings that the message names |
+| `never deletes sub-tasks by itself` | name the sub-tasks in the same `DELETE` |
+
 Keeping a result: create it in your own database.
 
 ```sql

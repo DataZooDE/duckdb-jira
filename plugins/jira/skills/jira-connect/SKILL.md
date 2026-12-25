@@ -79,7 +79,8 @@ SELECT count(*) FROM j.issues WHERE status.category <> 'done';
 | `RICH_TEXT 'adf'` | rich text columns are Atlassian's JSON documents instead of plain text (default `'text'`) |
 
 `PROJECTS` keeps scans small and limits what writes can touch. It does not limit `jira_request`, and it is a guard rail,
-not a permission. An archived project cannot be named in it.
+not a permission. An archived project cannot be named in it. One exception for writes: a `parent` may lie outside of
+`PROJECTS`; its key or id is sent as written, and the parent itself is not checked.
 
 Writing needs an attach that says so. Make a second catalog only when the user wants to change something (jira-write):
 `ATTACH 'acme.atlassian.net' AS jw (TYPE jira, READ_ONLY false, PROJECTS ['DEV']);`

@@ -32,6 +32,9 @@ statement, doubling any single quote.
 `SITE` takes a name (`acme`), a host or an `https://` address, without a path. The secret `acme` of the block above is all
 that is needed. `CREATE OR REPLACE SECRET` replaces one, for example with a new token.
 
+A secret lasts as long as the DuckDB process. `CREATE PERSISTENT SECRET` writes the token **unencrypted** to disk: prefer a
+secret for each session, read with `getenv`.
+
 `jira_ping` checks the login:
 
 ```sql
@@ -62,6 +65,9 @@ SELECT ok, user_name, time_zone FROM jira_ping('acme');
 
 `PROJECTS` keeps scans small. It limits every table except `users`, and `jira_query` and `jira_approximate_count`. It
 does not limit `jira_request`. It is a guard rail, not a permission. An archived project cannot be named in it.
+
+It limits `INSERT`, `UPDATE` and `DELETE` too, and an issue that left these projects before `COMMIT` is not changed. One
+exception: a `parent` may lie outside of `PROJECTS`. Its key or id is sent as written, and the parent itself is not checked.
 
 ## Proxies and certificates
 

@@ -38,6 +38,8 @@ See [your own JQL](filters.md#your-own-jql) for `jira_query` and `jira_approxima
 
 `jira_request` reaches what has no table. It is not limited by `PROJECTS`. A read-only catalog sends `GET` and the `POST`s that only
 read. One for [writing](#writing) also sends changes that cannot delete or replace a record, and one with `ALLOW_DELETE` sends all.
+An answer that is not a success is an error with Jira's words, not a row. `jira_request` has no guard for service desks: a
+comment sent this way can reach a customer.
 A change goes out at once, once for each call: `ROLLBACK` does not take it back, and `jira_last_commit()` does not list it.
 
 ```sql
@@ -111,6 +113,30 @@ What is different from a database:
   `DELETE`. Plain `EXPLAIN` sends nothing.
 - A new issue gets its key at `COMMIT`, so a comment or a sub-task for it needs a second transaction.
 - `RETURNING`, `ON CONFLICT` and `MERGE` are not supported.
+
+### Values
+
+| Column | Written as |
+|---|---|
+| `project`, `parent` | `{'key': 'DEV'}` or `{'id': '10000'}`; an issue cannot be moved to another project |
+| `issue_type`, `priority`, `resolution`, `status` | `{'name': 'High'}` or `{'id': '2'}` |
+| `assignee`, `reporter` | `{'id': '<account id>'}` or `{'name': '...'}`: exactly one active user must have the name |
+| `components`, `fix_versions` | `{'name': ['API', 'Firmware']}` |
+| `sprint` | `{'id': ['2']}`: one id from `j.sprints` |
+| `labels` | `['leak', 'kuehlung']` |
+
+- Only the named columns are sent. `NULL` clears a field. A list is replaced as a whole, and `NULL` empties it.
+- A new issue needs `project`, `issue_type` and `summary`. It starts in the first status of its workflow: an `INSERT` with a
+  `status` is refused; `UPDATE` it after `COMMIT`.
+- `DELETE` needs a `WHERE` (`WHERE true` if you mean every issue).
+- The extension never deletes sub-tasks by itself: name them in the same `DELETE`. The stories of a deleted epic stay,
+  without a parent.
+- Comments are refused in projects that are not software or business projects, such as service desks: a customer could
+  see them.
+- Both ends of a new link must be in `PROJECTS`.
+- Jira does not see your local tables. With `UPDATE ... FROM` one, repeat the keys in the `WHERE`
+  (`AND issues.key IN getvariable('keys')`), or every issue is read.
+- A change takes about half a second; new issues go 50 to a request.
 
 A status is changed by a transition of the issue's workflow. If none leads there in one step, or several do, the `UPDATE` fails and
 lists them; choose one with `SET jira_transition = 'Close'`.

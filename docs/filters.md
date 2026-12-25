@@ -61,6 +61,7 @@ Checked by DuckDB Alone: contains(summary, 'Seal')
 - **A pushed filter can miss an issue that was changed seconds ago**, after bulk changes even minutes ago, because
   Jira's search lags behind its data. `SET jira_pushdown = false` avoids this for changed issues. A new issue can still be
   missing for a moment.
+- What this DuckDB process changed through the extension in the last 10 minutes is found at once.
 
 ## Reading less
 
