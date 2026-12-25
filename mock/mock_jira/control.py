@@ -102,6 +102,11 @@ def register(app: Flask, site) -> None:
         site.control.faults = Faults(request.get_json())
         return jsonify({"ok": True})
 
+    @app.get("/__mock/attachments")
+    def attachments() -> Response:
+        rows = site.store.rows("SELECT a.id, i.key, a.filename FROM attachment a JOIN issue i ON i.id = a.issue_id ORDER BY a.id")
+        return jsonify([{"id": str(r["id"]), "issue": r["key"], "filename": r["filename"]} for r in rows])
+
     @app.route("/__mock/mails", methods=["GET", "DELETE"])
     def mails() -> Response:
         if request.method == "DELETE":

@@ -37,6 +37,7 @@ TABLES = {
     "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
+    "attachment": "id BIGINT, issue_id BIGINT, filename VARCHAR",  # no file: what an update can remove
     "issuelink": "id BIGINT, blocker BIGINT, blocked BIGINT, kind VARCHAR",  # blocker: the outward end; kind NULL: Blocks
     "moved": "id BIGINT, key VARCHAR, issue_id BIGINT",  # the keys that moved issues had
     "property": "id BIGINT, kind VARCHAR, owner BIGINT, key VARCHAR, value VARCHAR",  # of issues, comments and worklogs

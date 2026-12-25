@@ -10,6 +10,7 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_issues": 120, "project": "DEV"}
 {"add_link": "DEV-1", "to": "DEV-2", "type": "Blocks"}   (DEV-1 blocks; "to" can be a list, and name DEV-1 itself)
 {"delete_link": "DEV-1", "to": "DEV-2"}
+{"add_attachment": "SUP-2", "filename": "photo.jpg"}                        (only update and /__mock/attachments see it)
 {"delete_project": "OLD"}                                                (its issues stay)
 {"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
 {"add_projects": 120} or {"add_projects": ["AAA", {"key": "BBB", "name": "DEV"}]}      {"add_users": 120}
@@ -27,14 +28,14 @@ from flask import request
 from .auth import ADMIN, User
 from .errors import ApiError
 from .fields import BY_ID
-from .render import CATEGORIES, LINK_TYPES, Renderer
+from .render import CATEGORIES, LINK_TYPES, Renderer, link_change
 from .seed import adf
 from .store import now
 from .write_fields import FieldWriter, change_item
 
 VERBS = ("delete", "edit", "move", "rename_field", "add_status", "add_board", "add_comment", "add_worklog", "add_projects",
          "add_users", "delete_project",
-         "rename_project", "add_issues", "add_link", "delete_link")
+         "rename_project", "add_issues", "add_link", "delete_link", "add_attachment")
 
 
 def change(store, render: Renderer, user: User, row: dict[str, Any], values: dict[str, Any], more: list | None = None) -> bool:
@@ -75,7 +76,7 @@ def delete(store, issue_id: int) -> None:
         for child in store.rows("SELECT id FROM issue WHERE parent = ?", [issue_id]):  # they stay, without it (J-123)
             store.con.execute("UPDATE issue SET parent = NULL WHERE id = ?", [child["id"]])
             store.touched(child["id"])
-        for table in ("comment", "worklog", "changelog", "moved"):
+        for table in ("comment", "worklog", "changelog", "moved", "attachment"):
             store.con.execute(f"DELETE FROM {table} WHERE issue_id = ?", [issue_id])
         store.touched(issue_id)
 
@@ -158,8 +159,20 @@ def add_link(store, source: int, target: int, kind: str) -> None:
     bump(store, target)
 
 
-def delete_link(store, source: int, target: int) -> None:
-    store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ?", [source, target])
+def link(store, user: User, source: dict[str, Any], target: dict[str, Any], kind: str) -> None:
+    """A link as Jira makes it: in the history of both ends (J-63), and both move."""
+    if source["id"] == target["id"]:  # J-69
+        raise ApiError(400, "Mock: an issue cannot be linked to itself.")
+    store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
+    for row, other, phrase in ((source, target, "outward"), (target, source, "inward")):
+        store.insert("changelog", issue_id=row["id"], author=user.account_id, created=now(),
+                     items=json.dumps([link_change(kind, phrase, other["key"])], ensure_ascii=False))
+        bump(store, row["id"])
+
+
+def delete_link(store, source: int, target: int, id_: int | None = None) -> None:
+    """All links from source to target, or the one with this id."""
+    store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ? AND id = coalesce(?, id)", [source, target, id_])
     bump(store, source)  # measured: both ends move (M-27)
     bump(store, target)
 
@@ -220,6 +233,8 @@ def apply(store, changes: Any) -> None:
             add_child(store, "comment", issue(wanted["add_comment"])["id"], wanted.get("count", 1))
         elif "add_worklog" in wanted:
             add_child(store, "worklog", issue(wanted["add_worklog"])["id"], wanted.get("count", 1))
+        elif "add_attachment" in wanted:
+            store.insert("attachment", issue_id=issue(wanted["add_attachment"])["id"], filename=wanted.get("filename", "file"))
         elif "add_projects" in wanted:
             add_projects(store, wanted["add_projects"])
         elif "delete_project" in wanted:

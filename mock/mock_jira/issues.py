@@ -8,13 +8,13 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, notify, workflow
+from . import changes, notify, updates, workflow
 from .errors import ApiError, BareError
 from .fields import BY_ID
 from .metadata import API, page
 from .payload import body, issue_of, known_fields, known_members
 from .properties import add_properties, properties_of, with_properties
-from .render import LINK_TYPES, link_change, wanted_fields
+from .render import LINK_TYPES, wanted_fields
 from .store import now
 from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
@@ -99,16 +99,20 @@ def register(app: Flask, site) -> None:
     def edit(id_or_key: str) -> Response:
         row = issue_of(store, id_or_key)
         sent = body()
-        if g.strict and set(sent) - {"fields", "properties"}:
-            raise ApiError(400, "mock strict mode: only 'fields' and 'properties' of an edit are known")
+        if g.strict and set(sent) - {"fields", "properties", "update"}:
+            raise ApiError(400, "mock strict mode: only 'fields', 'properties' and 'update' of an edit are known")
         values, errors = FieldWriter(store, g.user).prepare(sent.get("fields", {}), also=("resolution",))  # J-122
         if "summary" in values and not (values["summary"] or "").strip():
             errors["summary"] = "You must specify a summary of the issue."
         if errors:
             raise ApiError(400, **errors)
+        actions = updates.prepare(store, row, sent.get("update"))
         asked = "ignore" if g.fault and g.fault.spec.get("ignore") else notify.asked_silently(site.control)
         if asked != "ignore":
-            if changes.change(store, g.render, g.user, row, values) and asked == "mail":
+            changed = changes.change(store, g.render, g.user, row, values)
+            for act in actions:
+                act()
+            if (changed or actions) and asked == "mail":
                 notify.mail(site.control, "edit", row)
             add_properties(store, "issue", row["id"], sent.get("properties"))
         if request.args.get("returnIssue") != "true":
@@ -140,13 +144,7 @@ def register(app: Flask, site) -> None:
         if kind not in LINK_TYPES:
             raise ApiError(404, f"Mock: no issue link type with name '{kind}' found.")
         source, target = (issue_of(store, str(sent[end].get("id") or sent[end].get("key"))) for end in ("inwardIssue", "outwardIssue"))
-        if source["id"] == target["id"]:  # J-69, not measured; the text is invented
-            raise ApiError(400, "Mock: an issue cannot be linked to itself.")
-        store.insert("issuelink", blocker=source["id"], blocked=target["id"], kind=kind)
-        for row, other, phrase in ((source, target, "outward"), (target, source, "inward")):
-            store.insert("changelog", issue_id=row["id"], author=g.user.account_id, created=now(),
-                         items=json.dumps([link_change(kind, phrase, other["key"])], ensure_ascii=False))
-            changes.bump(store, row["id"])
+        changes.link(store, g.user, source, target, kind)
         notify.mail(site.control, "link", source)
         return Response(status=201)
 

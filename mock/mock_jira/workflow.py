@@ -6,7 +6,7 @@ from typing import Any
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, notify
+from . import changes, notify, updates
 from .errors import ApiError
 from .fields import BY_ID
 from .payload import body, issue_of, known_members
@@ -89,18 +89,22 @@ def register(app: Flask, site) -> None:
     def transition(id_or_key: str) -> Response:
         row = issue_of(store, id_or_key)
         sent = body()
-        known_members(sent, "transition", "fields")
+        known_members(sent, "transition", "fields", "update")
         wanted = str(sent.get("transition", {}).get("id"))
         way = next((w for w in ways(store, row) if w[0] == wanted), None)
         if way is None:
             raise ApiError(400, f"Transition id '{wanted}' is not valid for this issue.")
         target = way[2]
         values = sent_values(store, row, screen(site.control, wanted, way[3]), sent.get("fields") or {})
-        if target == row["status"] and not values:
+        actions = updates.prepare(store, row, sent.get("update"))
+        if target == row["status"] and not values and not actions:
             return Response(status=204)  # measured: the same transition again is accepted, and nothing moves (J-122)
         done, at = is_done(store, target), now()
         values = {"resolution": 10000 if done else None} | values
-        if changes.change(store, g.render, g.user, row, values | {"status": target, "resolutiondate": at if done else None,
-                                                                  "statuscategorychangedate": at}):
+        changed = changes.change(store, g.render, g.user, row, values | {
+            "status": target, "resolutiondate": at if done else None, "statuscategorychangedate": at})
+        for act in actions:
+            act()
+        if changed or actions:
             notify.mail(site.control, "transition", row)  # Jira has no silent way
         return Response(status=204)

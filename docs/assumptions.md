@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-147: what has been checked
+# API assumptions J-1 … J-148: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -118,6 +118,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-145 | `issue/bulk` can report a 5xx for one element while the others are made, and that element may have been made too. | **Not checked** | `test_faults.py` |
 | J-146 | The created issues of `issue/bulk` need not come in the order in which they were sent (J-120 saw them in order; it is not documented). | **Not checked** | `test_faults.py` |
 | J-147 | An edit can be answered as done and have changed nothing. | **Not checked** | `test_faults.py` |
+| J-148 | `update` of an edit and of a transition adds, changes and removes comments and worklogs, adds and removes links, and removes attachments, without a question about deleting. With `outwardIssue` the edited issue is the source of a new link. | **Not checked** (Atlassian's API document); the texts of the refusals are invented | `test_update.py` |
 
 ## Measured times (M-2)
 
