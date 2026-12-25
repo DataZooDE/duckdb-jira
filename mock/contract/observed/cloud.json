@@ -1,17 +1,25 @@
 {
+  "adf.a_text_of_40000_characters_status": 200,
+  "bulk_create.in_the_order_sent": true,
   "bulkfetch.missing_issue_is_an_error": false,
   "changelog.bulk_leaves_out_nulls": true,
   "changelog.bulk_newest_first": true,
   "changelog.bulk_time_digits": 13,
   "delete.gone_at_once_if_reconciled": true,
+  "delete.of_a_subtask_moves_updated_of_the_parent": false,
+  "delete.of_an_epic_moves_updated_of_its_story": false,
+  "env.done_sets_a_resolution": true,
   "env.first_search_after_5_edits_filters_by_the_new_value": 1,
   "env.first_search_after_5_edits_returns_the_new_value": 5,
   "env.issues_in_the_fullest_minute": 102,
+  "env.issues_without_any_transition": 0,
   "env.jql.in_100": 200,
   "env.jql.in_1000": 200,
   "env.jql.in_20000": 200,
   "env.jql.in_5000": 200,
   "env.neighbours_with_ids_and_keys_in_opposite_order": 0,
+  "env.new_issue_listed_without_reconcile": true,
+  "env.project_takes_comments": true,
   "env.relapses_after_created": 0,
   "env.relapses_after_deleted": 0,
   "env.relapses_after_edited": 0,
@@ -21,6 +29,16 @@
   "env.team_managed_project": true,
   "id.bound_must_exist": true,
   "id.quoted_bound": true,
+  "link.answer_has_a_content_type": true,
+  "link.answer_is_empty": true,
+  "link.answer_says_it_is_json": true,
+  "link.deleting_the_source_moves_updated_of_the_other": false,
+  "link.deleting_the_target_moves_updated_of_the_other": false,
+  "link.links_after_the_same_again": 1,
+  "link.the_same_again_moves_updated": [
+    false,
+    false
+  ],
   "links.history_entries_after_the_other_end_is_deleted": 1,
   "links.move_updated_of_source_and_target": [
     true,
@@ -36,5 +54,10 @@
     50
   ],
   "text.phrase_finds_inflected_words": false,
-  "time.day_30_of_february_is_accepted": true
+  "time.day_30_of_february_is_accepted": true,
+  "transitions.bulk_has_fields": false,
+  "transitions.bulk_has_hasScreen": true,
+  "transitions.bulk_has_isAvailable": true,
+  "transitions.bulk_of_101_status": 400,
+  "transitions.the_same_again_moves_updated": true
 }

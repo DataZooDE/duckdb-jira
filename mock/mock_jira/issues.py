@@ -166,9 +166,10 @@ def register(app: Flask, site) -> None:
         if not all(e.get("id") or e.get("key") for e in ends):
             raise ApiError(400, "Mock: a link needs an inwardIssue and an outwardIssue.")
         source, target = (issue_of(store, str(e.get("id") or e.get("key"))) for e in ends)
-        changes.link(store, g.user, source, target, kind)
-        notify.mail(site.control, "link", source)
-        return Response(status=201)
+        if not changes.linked(store, source, target, kind):  # measured: the same again makes none and moves nothing (J-160)
+            changes.link(store, g.user, source, target, kind)
+            notify.mail(site.control, "link", source)
+        return Response(status=201, mimetype="application/json")  # measured: without a body all the same
 
     # ---------------------------------------------------------------- comments and worklogs
     def children(what: str, id_or_key: str) -> Response:
