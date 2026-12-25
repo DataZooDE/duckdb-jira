@@ -45,7 +45,8 @@ def test_an_edit_stores_the_resolution_and_the_transition_again_is_accepted(clie
     before = fields(client, url)
     assert move(client, url, "31").status_code == 204
     after = fields(client, url)
-    assert (after["resolution"]["name"], after["updated"]) == ("Won't Do", before["updated"])
+    assert after["resolution"]["name"] == "Won't Do"
+    assert after["updated"] > before["updated"]  # measured on 2026-12-25
     r = client.put(url, json={"fields": {"resolution": {"name": "Nope"}}})
     assert (r.status_code, r.json()["errors"]) == (400, {"resolution": "The resolution selected is invalid."})
 

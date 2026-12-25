@@ -189,6 +189,11 @@ def link(store, user: User, source: dict[str, Any], target: dict[str, Any], kind
         bump(store, row["id"])
 
 
+def linked(store, source: dict[str, Any], target: dict[str, Any], kind: str) -> bool:
+    return store.one("SELECT id FROM issuelink WHERE blocker = ? AND blocked = ? AND coalesce(kind, 'Blocks') = ?",
+                     [source["id"], target["id"], kind]) is not None
+
+
 def delete_link(store, source: int, target: int, id_: int | None = None) -> None:
     """All links from source to target, or the one with this id."""
     store.con.execute("DELETE FROM issuelink WHERE blocker = ? AND blocked = ? AND id = coalesce(?, id)", [source, target, id_])

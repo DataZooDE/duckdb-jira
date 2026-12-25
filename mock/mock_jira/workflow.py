@@ -98,7 +98,8 @@ def register(app: Flask, site) -> None:
         values = sent_values(store, row, screen(site.control, wanted, way[3]), sent.get("fields") or {})
         actions = updates.prepare(store, row, sent.get("update"))
         if target == row["status"] and not values and not actions:
-            return Response(status=204)  # measured: the same transition again is accepted, and nothing moves (J-122)
+            changes.bump(store, row["id"])  # measured: the same transition again is accepted and moves `updated` (J-122)
+            return Response(status=204)
         done, at = is_done(store, target), now()
         values = {"resolution": 10000 if done else None} | values
         changed = changes.change(store, g.render, g.user, row, values | {
