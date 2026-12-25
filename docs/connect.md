@@ -27,7 +27,7 @@ Do not type the token into the CLI: the CLI saves its history. Set the environme
 DuckDB and read it with `getenv`, a function of the CLI. In Python, pass it as a parameter, so that it
 is not in the text of the statement:
 
-```python
+```text
 con.execute("CREATE SECRET acme (TYPE jira, SITE 'acme', EMAIL 'you@example.com', API_TOKEN ?)", [os.environ["JIRA_TOKEN"]])
 ```
 

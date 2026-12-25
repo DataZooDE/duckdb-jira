@@ -94,10 +94,10 @@ bool SameText(const std::string &a, const std::string &b) {
 	if (a == b) {
 		return true;
 	}
-	auto one = ReadJson(a), other = ReadJson(b);
-	if (JsonRoot(one) && JsonRoot(other) && yyjson_equals(JsonRoot(one), JsonRoot(other))) {
+	if (SameJson(a, b)) {
 		return true;
 	}
+	const auto one = ReadJson(a), other = ReadJson(b);
 	const auto text_of = [](yyjson_val *value, const std::string &json, std::string &text) {
 		return yyjson_is_null(value) || AdfToText(json, text);
 	};
@@ -232,7 +232,8 @@ bool FindLink(yyjson_val *issue, const StagedChange &c, std::string &id) {
 	}
 	const auto direction = c.link_outward ? LinkDirection::OUTWARD : LinkDirection::INWARD;
 	for (auto &link : links) {
-		if (link.direction == direction && link.linked_id == c.linked_id && JsonText(link.type, "name") == c.link_type) {
+		if (link.direction == direction && link.linked_id == c.linked_id &&
+		    JsonText(link.type, "name") == c.link_type) {
 			id = link.id;
 		}
 	}
@@ -316,8 +317,7 @@ struct Settling {
 struct Flush::State {
 	State(std::vector<StagedChange> changes_p, FlushOptions options_p)
 	    : changes(std::move(changes_p)), options(std::move(options_p)), sent(changes.size(), false),
-	      silent(changes.size(), false),
-	      request(changes.size(), 0), before(changes.size()), causes(changes.size()) {
+	      silent(changes.size(), false), request(changes.size(), 0), before(changes.size()), causes(changes.size()) {
 	}
 
 	std::vector<StagedChange> changes;
@@ -1205,7 +1205,8 @@ struct Flush::State {
 			beside[field.id] = field;
 		}
 		for (auto &field : beside) {
-			(field.second.json == "null" ? wish.no_value : wish.sent).insert(field.first);
+			const auto doc = ReadJson(field.second.json);
+			(IsNothing(JsonRoot(doc)) ? wish.no_value : wish.sent).insert(field.first);
 		}
 		const auto choice = ChooseWay(ways, wish);
 		if (!choice.way) {

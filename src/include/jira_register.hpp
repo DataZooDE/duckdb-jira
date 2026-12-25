@@ -32,7 +32,8 @@ struct TableSpec {
 	vector<string> rich_text; //!< columns that are JSON documents with RICH_TEXT 'adf'
 
 	LogicalType TypeOf(idx_t column, RichText wanted) const {
-		const bool document = wanted == RichText::ADF && std::count(rich_text.begin(), rich_text.end(), columns[column]);
+		const bool document =
+		    wanted == RichText::ADF && std::count(rich_text.begin(), rich_text.end(), columns[column]);
 		return document ? LogicalType::JSON() : types[column];
 	}
 };

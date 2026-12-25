@@ -88,6 +88,11 @@ string Literal(const string &text) {
 
 Internal::Internal(ClientContext &caller_p) : caller(caller_p), connection(*caller_p.db) {
 	Value value;
+	if (duckdb_compat::TryGetContextSetting(caller, "lock_configuration", value) && BooleanValue::Get(value)) {
+		throw InvalidInputException(
+		    "jira_sync does not run with lock_configuration = true: a run copies the settings of "
+		    "your session to a connection of its own. Run it before you lock");
+	}
 	for (auto name : COPIED) {
 		// every one, also where it is the default: the database can say something else
 		if (duckdb_compat::TryGetContextSetting(caller, name, value) && !value.IsNull()) {

@@ -332,10 +332,9 @@ void RefuseMistakes(const Pred &pred, const Metadata &metadata) {
 		RefuseMistakes(child, metadata);
 	}
 	for (auto &column : metadata.columns) {
-		const auto mistake =
-		    pred.children.empty() && column.field_id == pred.field_id
-		        ? FindMistake(pred, "issues." + column.name + ".category")
-		        : string();
+		const auto mistake = pred.children.empty() && column.field_id == pred.field_id
+		                         ? FindMistake(pred, "issues." + column.name + ".category")
+		                         : string();
 		if (!mistake.empty()) {
 			throw BinderException(mistake);
 		}

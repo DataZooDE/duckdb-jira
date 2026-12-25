@@ -222,7 +222,7 @@ struct Reading {
 	ClientContext &context; //!< for Decode, which runs only while the query does
 	const shared_ptr<const ListTable> table;
 	const Attached attached;
-	const vector<column_t> columns; //!< of the output
+	const vector<column_t> columns;           //!< of the output
 	const std::map<string, string> looked_up; //!< for the LOOKUP columns
 	std::mutex lock;
 	std::unordered_set<std::string> shown; //!< ids of all lists
@@ -258,7 +258,7 @@ class ListSource : public PageSource {
 public:
 	ListSource(shared_ptr<Reading> scan_p, const ListRange &range)
 	    : scan(std::move(scan_p)), of(range.of), pager(scan->attached.site, range.pages, scan->table->array,
-	                                                  scan->table->id, scan->table->skip_refusal, scan->table->whole) {
+		                                               scan->table->id, scan->table->skip_refusal, scan->table->whole) {
 	}
 
 	Request Next() override {
@@ -368,9 +368,8 @@ bool ValuesOf(const Expression &e, const LogicalGet &get, const ListTable &table
 	}
 	if (type == ExpressionType::CONJUNCTION_OR) {
 		auto &children = shape::Children(e.Cast<BoundConjunctionExpression>(), 0);
-		return std::all_of(children.begin(), children.end(), [&](const unique_ptr<Expression> &child) {
-			return ValuesOf(*child, get, table, values);
-		});
+		return std::all_of(children.begin(), children.end(),
+		                   [&](const unique_ptr<Expression> &child) { return ValuesOf(*child, get, table, values); });
 	}
 	return false;
 }
@@ -414,8 +413,8 @@ void PushFilters(ClientContext &context, LogicalGet &get, FunctionData *bind_dat
 	auto &bind = bind_data->Cast<ListBind>();
 	RefuseMistakes(get, *bind.table, filters); // sent or not: it does not mean what its author thinks
 	Value on;
-	if (bind.table->filter.empty() || (duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) &&
-	                                   !on.IsNull() && !BooleanValue::Get(on))) {
+	if (bind.table->filter.empty() ||
+	    (duckdb_compat::TryGetContextSetting(context, "jira_pushdown", on) && !on.IsNull() && !BooleanValue::Get(on))) {
 		return;
 	}
 	for (auto &filter : filters) {
@@ -465,8 +464,8 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	if (ranges->empty()) {
 		return std::move(state);
 	}
-	const auto scan = shared_ptr<Reading>(new Reading {context, bind.table, attached, input.column_ids,
-	                                                    std::move(looked_up), {}, {}});
+	const auto scan = shared_ptr<Reading>(
+	    new Reading {context, bind.table, attached, input.column_ids, std::move(looked_up), {}, {}});
 	auto options = attached.site->ScanOptions(context);
 	options.ranges = ranges->size();
 	options.open = [scan, ranges](size_t range) {
@@ -533,8 +532,8 @@ TableSpec ListSpec(ListTable table) {
 	return spec;
 }
 
-void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array, const string &id,
-              const std::function<void(yyjson_val *row)> &each,
+void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array,
+              const string &id, const std::function<void(yyjson_val *row)> &each,
               const std::function<void(const Request &request, Response &answer)> &look) {
 	Pager pager(site, pages, array, id, string(), false);
 	std::vector<yyjson_val *> rows;

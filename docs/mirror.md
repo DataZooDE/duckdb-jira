@@ -275,6 +275,12 @@ If fields are renamed in Jira while a run reads them, it fails with
 The copy holds what the login of the secret may see, without any of Jira's rights: whoever can read your database reads
 all of it.
 
+Whoever can write into the target database can change the state in `_jira` too, and so what the next run reads and
+deletes in the copy.
+
+`jira_sync` does not run after `SET lock_configuration = true`: a run copies the settings of your session to a connection of
+its own. Run it before you lock.
+
 ## DuckLake
 
 A DuckLake is a database like any other: `ATTACH 'ducklake:...' AS lake` and `target := 'lake.main.issues'`. Each run adds

@@ -195,8 +195,8 @@ unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionI
 		try {
 			// what a reading catalog sends changes nothing; all else is a change
 			bind.answer = make_shared_ptr<const Response>(MaySend(Access::READ_ONLY, bind.method, bind.path)
-			                                      ? attached.site->Send(context, request)
-			                                      : Change(context, bind, attached.site, request));
+			                                                  ? attached.site->Send(context, request)
+			                                                  : Change(context, bind, attached.site, request));
 		} catch (...) {
 			bind.failure = std::current_exception();
 			throw;

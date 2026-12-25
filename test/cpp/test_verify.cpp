@@ -198,8 +198,7 @@ TEST_CASE("an issue as a whole", "[verify]") {
 TEST_CASE("the detail names both values and stays short", "[verify]") {
 	const auto named = CompareStored({Field(FieldKind::NAMED, R"({"id":"2"})", R"(["High"])")},
 	                                 R"({"fields":{"f":{"id":"2","name":"Low"}}})");
-	CHECK(named.detail ==
-	      R"([{"field":"Label","sent":{"id":"2"},"names":["High"],"stored":{"id":"2","name":"Low"}}])");
+	CHECK(named.detail == R"([{"field":"Label","sent":{"id":"2"},"names":["High"],"stored":{"id":"2","name":"Low"}}])");
 
 	std::string umlauts;
 	for (int i = 0; i < 3000; i++) {

@@ -40,7 +40,7 @@ void ListIssueIds(ClientContext &context, const SyncStart &start, const ProjectS
 
 struct FoundIssue {
 	string project_id, project_key;
-	bool archived; //!< the issue itself; whether its project is, ProjectsNow says
+	bool archived;   //!< the issue itself; whether its project is, ProjectsNow says
 	int64_t updated; //!< NO_TIME if Jira did not say it
 };
 

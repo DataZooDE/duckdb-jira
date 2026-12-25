@@ -39,23 +39,23 @@ struct Shape {
 const std::vector<Shape> &Shapes() {
 	static const std::vector<Shape> shapes {
 	    {"comments",
-	     ChangeOp::COMMENT,
-	     {{"issue_key", "issue_id"}, {"body"}},
-	     {},
-	     "issue_key or issue_id, and body",
-	     "issue_key or issue_id, and body"},
+		 ChangeOp::COMMENT,
+		 {{"issue_key", "issue_id"}, {"body"}},
+		 {},
+		 "issue_key or issue_id, and body",
+		 "issue_key or issue_id, and body"},
 	    {"worklogs",
-	     ChangeOp::WORKLOG,
-	     {{"issue_key", "issue_id"}, {"time_spent_seconds"}},
-	     {"started", "comment"},
-	     "issue_key or issue_id, and time_spent_seconds",
-	     "issue_key or issue_id, time_spent_seconds, started and comment"},
+		 ChangeOp::WORKLOG,
+		 {{"issue_key", "issue_id"}, {"time_spent_seconds"}},
+		 {"started", "comment"},
+		 "issue_key or issue_id, and time_spent_seconds",
+		 "issue_key or issue_id, time_spent_seconds, started and comment"},
 	    {"links",
-	     ChangeOp::LINK,
-	     {{"issue_key", "issue_id"}, {"relation"}, {"linked_issue_key", "linked_issue_id"}},
-	     {},
-	     "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id",
-	     "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id"}};
+		 ChangeOp::LINK,
+		 {{"issue_key", "issue_id"}, {"relation"}, {"linked_issue_key", "linked_issue_id"}},
+		 {},
+		 "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id",
+		 "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id"}};
 	return shapes;
 }
 
@@ -84,8 +84,8 @@ struct ChildState : public GlobalSinkState {
 	ChildState(Catalog &catalog, const WriteTarget &target) : staging(catalog, target) {
 	}
 	Staging staging;
-	std::map<string, Named> issues;       //!< by what was written: "key DEV-1", "id 10001"
-	std::map<string, string> types;       //!< project id to projectTypeKey; empty: not to be found out
+	std::map<string, Named> issues; //!< by what was written: "key DEV-1", "id 10001"
+	std::map<string, string> types; //!< project id to projectTypeKey; empty: not to be found out
 	std::vector<LinkType> link_types;
 	idx_t rows = 0;
 	bool reported = false;
@@ -134,7 +134,8 @@ public:
 			RequireValues(rows[i], number);
 			for (auto &column : rows[i]) {
 				const auto reference = Reference(column.first, column.second.ToString());
-				if (i < room && !reference.first.empty() && !state.issues.count(reference.first + " " + reference.second)) {
+				if (i < room && !reference.first.empty() &&
+				    !state.issues.count(reference.first + " " + reference.second)) {
 					wanted.push_back(reference);
 				}
 			}
@@ -309,13 +310,14 @@ private:
 		if (type == "software" || type == "business") {
 			return;
 		}
-		const auto why =
-		    type == "service_desk"
-		        ? " is in a service desk, where a new comment is shown to the customer"
-		        : " is in a project of the type " + (type.empty() ? string("that Jira does not name") : "'" + type + "'") +
-		              ", where a new comment may be shown to a customer";
+		const auto why = type == "service_desk"
+		                     ? " is in a service desk, where a new comment is shown to the customer"
+		                     : " is in a project of the type " +
+		                           (type.empty() ? string("that Jira does not name") : "'" + type + "'") +
+		                           ", where a new comment may be shown to a customer";
 		throw InvalidInputException(
-		    Prefix() + issue.key + why + ". Nothing was staged. To write an internal one: SELECT * FROM jira_request('" +
+		    Prefix() + issue.key + why +
+		    ". Nothing was staged. To write an internal one: SELECT * FROM jira_request('" +
 		    StringUtil::Replace(target.attached.name, "'", "''") + "', 'POST', '/rest/api/3/issue/" + issue.key +
 		    "/comment', body := '{\"body\": {\"type\": \"doc\", \"version\": 1, \"content\": [{\"type\": "
 		    "\"paragraph\", \"content\": [{\"type\": \"text\", \"text\": \"...\"}]}]}, \"properties\": [{\"key\": "
@@ -374,8 +376,10 @@ private:
 		}
 		string list;
 		for (size_t i = 0; i < matches.size(); i++) {
-			list += (i == 0 ? "" : i + 1 == matches.size() ? " and " : ", ") + matches[i].first +
-			        (matches[i].second ? " (outward)" : " (inward)");
+			list += (i == 0                    ? ""
+			         : i + 1 == matches.size() ? " and "
+			                                   : ", ") +
+			        matches[i].first + (matches[i].second ? " (outward)" : " (inward)");
 		}
 		throw InvalidInputException(Prefix() + "the relation '" + relation + "' is ambiguous: " + list +
 		                            " have it. Make this link with jira_request");
@@ -383,8 +387,8 @@ private:
 
 	// ---- one row
 
-	void AddField(StagedChange &change, const Row &row, const string &column, const string &member,
-	              const string &label, FieldKind kind) const {
+	void AddField(StagedChange &change, const Row &row, const string &column, const string &member, const string &label,
+	              FieldKind kind) const {
 		const auto value = row.find(column);
 		if (value == row.end()) {
 			return;

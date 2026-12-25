@@ -435,8 +435,7 @@ private:
 			case 9:
 				return Answer(rng.Pick<int>({408, 499, 405, 425}), Refusal("Slow"));
 			case 10: {
-				const auto reply =
-				    Answer(rng.Pick<int>({200, 201, 202}), rng.Int(0, 1) ? "{}" : R"({"issues":[{"id")");
+				const auto reply = Answer(rng.Pick<int>({200, 201, 202}), rng.Int(0, 1) ? "{}" : R"({"issues":[{"id")");
 				if (c.op == ChangeOp::LINK && reply.http_status == 201 && reply.json) {
 					ignored[step.changes[0]] = true; // 201 is all that Jira says about a link: it goes on
 					stopped = false;

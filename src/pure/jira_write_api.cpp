@@ -68,8 +68,7 @@ public:
 	}
 	Request Permissions(const std::string &project_id) const override {
 		return Send("GET",
-		            "/mypermissions?projectId=" + ProjectId(project_id) +
-		                "&permissions=ADMINISTER_PROJECTS,ADMINISTER",
+		            "/mypermissions?projectId=" + ProjectId(project_id) + "&permissions=ADMINISTER_PROJECTS,ADMINISTER",
 		            "");
 	}
 	Request Project(const std::string &project_id) const override {
@@ -115,9 +114,8 @@ public:
 	Request MarkedChildren(const std::string &issue_id, bool comments, size_t start_at) const override {
 		// their properties come only when they are asked for (J-49); the largest pages that Jira gives (J-43)
 		return Send("GET",
-		            "/issue/" + Issue(issue_id) + (comments ? "/comment" : "/worklog") +
-		                "?startAt=" + std::to_string(start_at) + "&maxResults=" + (comments ? "100" : "5000") +
-		                "&expand=properties",
+		            "/issue/" + Issue(issue_id) + (comments ? "/comment" : "/worklog") + "?startAt=" +
+		                std::to_string(start_at) + "&maxResults=" + (comments ? "100" : "5000") + "&expand=properties",
 		            "");
 	}
 

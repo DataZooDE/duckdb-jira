@@ -270,21 +270,22 @@ const std::vector<std::string> GUARDED {"comment", "worklog", "issuelinks", "att
 } // namespace
 
 TEST_CASE("harmless edits pass", "[body]") {
-	for (auto body : {
-	         "",
-	         "{}",
-	         R"({"fields":{"summary":"New","labels":["a"],"description":null}})",
-	         R"({"update":{"labels":[{"add":"a"},{"remove":"b"}]}})",
-	         R"({"update":{"labels":[{"set":["a"]}],"components":[{"remove":{"name":"Pump"}}]}})",
-	         R"({"update":{"comment":[{"add":{"body":"x"}},{"add":{"body":"y"}}]}})",
-	         R"({"update":{"worklog":[{"add":{"timeSpent":"1h"}}],"issuelinks":[{"add":{}}],"attachment":[{"add":{}}]}})",
-	         R"({"update":{"comment":[]}})",
-	         R"({"update":null,"fields":null})",
-	         R"({"transition":{"id":"31"},"fields":{"resolution":{"name":"Done"}},"update":{"comment":[{"add":{}}]}})",
-	         // the same key in different objects is no repetition, and a value is no key
-	         R"({"fields":{"a":{"id":"1"},"b":{"id":"2"}},"x":[{"id":1},{"id":2}]})",
-	         R"({"fields":{"summary":"update comment remove"}})",
-	     }) {
+	for (
+	    auto body : {
+	        "",
+	        "{}",
+	        R"({"fields":{"summary":"New","labels":["a"],"description":null}})",
+	        R"({"update":{"labels":[{"add":"a"},{"remove":"b"}]}})",
+	        R"({"update":{"labels":[{"set":["a"]}],"components":[{"remove":{"name":"Pump"}}]}})",
+	        R"({"update":{"comment":[{"add":{"body":"x"}},{"add":{"body":"y"}}]}})",
+	        R"({"update":{"worklog":[{"add":{"timeSpent":"1h"}}],"issuelinks":[{"add":{}}],"attachment":[{"add":{}}]}})",
+	        R"({"update":{"comment":[]}})",
+	        R"({"update":null,"fields":null})",
+	        R"({"transition":{"id":"31"},"fields":{"resolution":{"name":"Done"}},"update":{"comment":[{"add":{}}]}})",
+	        // the same key in different objects is no repetition, and a value is no key
+	        R"({"fields":{"a":{"id":"1"},"b":{"id":"2"}},"x":[{"id":1},{"id":2}]})",
+	        R"({"fields":{"summary":"update comment remove"}})",
+	    }) {
 		INFO(body);
 		CHECK(Body(body) == "");
 	}
@@ -359,9 +360,9 @@ TEST_CASE("a key that stands twice at any level", "[body]") {
 }
 
 TEST_CASE("a body that cannot be read is not sent", "[body]") {
-	for (std::string body : {" ", "{", "}", "{\"update\":{}", "{} {}", "{}x", "{'a':1}", "{a:1}", "{\"a\":1,}", "NaN",
-	                         "{\"a\":Infinity}", "/**/{}", "\xEF\xBB\xBF{}", "{\"\\ud800\":1}", "{\"a\":\"\xFF\"}",
-	                         "update=1"}) {
+	for (std::string body :
+	     {" ", "{", "}", "{\"update\":{}", "{} {}", "{}x", "{'a':1}", "{a:1}", "{\"a\":1,}", "NaN", "{\"a\":Infinity}",
+	      "/**/{}", "\xEF\xBB\xBF{}", "{\"\\ud800\":1}", "{\"a\":\"\xFF\"}", "update=1"}) {
 		INFO(body);
 		CHECK(Body(body) == UNREADABLE);
 	}

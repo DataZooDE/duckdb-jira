@@ -128,6 +128,6 @@ Of writing, in particular:
 - Workflows with screens, required fields or several ways to a status (J-140 to J-142).
 - Company-managed projects.
 - Comments in service desk projects (J-129); the extension refuses them.
-- Lost answers, and a 5xx or 429 to a write (J-144, J-145).
+- Lost answers, and a 5xx to a write, and whether a 429 can follow a write that was made (J-144, J-145).
 
 What else was not seen on a real site is marked **not checked** in [assumptions.md](assumptions.md).

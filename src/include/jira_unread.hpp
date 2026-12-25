@@ -19,8 +19,8 @@ namespace jira {
 struct UnreadReport {
 	//! False: `ids` can lack some, so nothing follows from an id that is not in it. It is true only if the query
 	//! succeeded, and each of its scans (at least one) asked by id, to its end, and handed out every row. Not after an
-	//! error or an interrupt, nor after a LIMIT that stopped the scan; nor for a scan by key, for one that a search alone answers (count(*), a small
-	//! LIMIT), and for a changelog of issues that a search listed.
+	//! error or an interrupt, nor after a LIMIT that stopped the scan; nor for a scan by key, for one that a search
+	//! alone answers (count(*), a small LIMIT), and for a changelog of issues that a search listed.
 	bool complete = false;
 	//! How many issues the scans asked for. Fewer than the query names: a filter was not sent, or an id is none.
 	size_t asked = 0;

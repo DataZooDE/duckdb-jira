@@ -14,8 +14,7 @@ static constexpr int64_t LONGEST = 1000000000;
 //! Jira's limit on writes to one issue (writes.md, L-1): the request waits, everybody else goes on.
 static Judgement Judge(const Attempt &answered) {
 	auto judged = JudgeByStatus(answered);
-	if (answered.response.status == 429 &&
-	    answered.response.Header("ratelimit-reason") == "jira-per-issue-on-write") {
+	if (answered.response.status == 429 && answered.response.Header("ratelimit-reason") == "jira-per-issue-on-write") {
 		judged.throttled = false;
 	}
 	return judged;

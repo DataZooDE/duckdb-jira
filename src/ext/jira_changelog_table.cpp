@@ -1,5 +1,6 @@
 // The table changelog: a row per changed field. changelog/bulkfetch takes a block of issues and pages over their
-// changes; its answer names the issues by id alone, so their key and project come from a fetch of those that have changes.
+// changes; its answer names the issues by id alone, so their key and project come from a fetch of those that have
+// changes.
 #include "jira_register.hpp"
 
 #include "jira_changelog.hpp"
@@ -29,8 +30,8 @@ namespace {
 using http::PageSource;
 using http::PageStep;
 
-constexpr size_t MOST_ISSUES = 1000;    // of one changelog/bulkfetch, and of an issue/bulkfetch of simple fields
-constexpr size_t MOST_FIELD_IDS = 10;   // J-44
+constexpr size_t MOST_ISSUES = 1000;  // of one changelog/bulkfetch, and of an issue/bulkfetch of simple fields
+constexpr size_t MOST_FIELD_IDS = 10; // J-44
 
 // ------------------------------------------------------------------ the table
 
@@ -80,8 +81,8 @@ shared_ptr<const Metadata> ColumnsForFilters() {
 	return std::move(metadata);
 }
 
-//! What a filter says about the issue. Nothing on times: a link writes into the history of both issues and moves `updated`
-//! of both (J-63), but nobody has measured that every entry of a history does (M-28).
+//! What a filter says about the issue. Nothing on times: a link writes into the history of both issues and moves
+//! `updated` of both (J-63), but nobody has measured that every entry of a history does (M-28).
 Pred OfIssue(Pred pred) {
 	if (pred.op == PredOp::AND || pred.op == PredOp::OR) {
 		for (auto &child : pred.children) {
@@ -239,8 +240,8 @@ struct Reading : public Fetching {
 
 	ClientContext &context; //!< for Decode, which runs only while the query does
 	const std::vector<std::string> field_ids;
-	vector<const Column *> columns; //!< null: DuckDB only counts
-	bool names = false;             //!< key or project of the issues are read
+	vector<const Column *> columns;   //!< null: DuckDB only counts
+	bool names = false;               //!< key or project of the issues are read
 	const shared_ptr<Fetching> again; //!< for a second look at issues
 
 	void Decode(const Row &row, DataChunk &output, idx_t at) const {
@@ -265,8 +266,7 @@ struct Reading : public Fetching {
 				const auto value = JsonMember(row.change, column->member);
 				int64_t micros;
 				const bool read = ReadChangeTime(value, micros);
-				vector.SetValue(at,
-				                read ? Value::TIMESTAMPTZ(timestamp_tz_t(micros)) : Value(vector.GetType()));
+				vector.SetValue(at, read ? Value::TIMESTAMPTZ(timestamp_tz_t(micros)) : Value(vector.GetType()));
 				if (!read && value && !yyjson_is_null(value)) {
 					Refused(*column, row, value, vector);
 				}
@@ -289,15 +289,16 @@ private:
 	}
 };
 
-//! The changes of one block of issues: for issues that a filter names, first their id, key and project; then the pages of
-//! changelog/bulkfetch; then a second look at the issues that have changes, with PROJECTS, as one can have moved out since
-//! it was listed, and for the key and project of listed ones (a listing that brings them has 100 issues a page, not 5000);
-//! at last the proof of the login, if an answer lacked it.
+//! The changes of one block of issues: for issues that a filter names, first their id, key and project; then the pages
+//! of changelog/bulkfetch; then a second look at the issues that have changes, with PROJECTS, as one can have moved out
+//! since it was listed, and for the key and project of listed ones (a listing that brings them has 100 issues a page,
+//! not 5000); at last the proof of the login, if an answer lacked it.
 class ChangelogBlock : public PageSource {
 public:
 	//! `are_named`: ids or keys from a filter, else the ids of listed issues.
 	ChangelogBlock(shared_ptr<Reading> scan_p, std::vector<std::string> issues_p, bool are_named)
-	    : scan(std::move(scan_p)), proof(scan->site), look_again(IsLimited(scan->scope) || (scan->names && !are_named)) {
+	    : scan(std::move(scan_p)), proof(scan->site),
+	      look_again(IsLimited(scan->scope) || (scan->names && !are_named)) {
 		if (are_named) {
 			named.reset(new IssueFetch(scan, std::move(issues_p)));
 			return;
@@ -500,7 +501,8 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 		unread->CannotTell(); // changelog/bulkfetch names no issue that it left out (J-79)
 	}
 	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> issues, bool listed) {
-		// issue/bulkfetch first for what no search listed: what changelog/bulkfetch does with no issue is not known (J-79)
+		// issue/bulkfetch first for what no search listed: what changelog/bulkfetch does with no issue is not known
+		// (J-79)
 		return std::unique_ptr<PageSource>(new ChangelogBlock(scan, std::move(issues), !listed));
 	});
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");

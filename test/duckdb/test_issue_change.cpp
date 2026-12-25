@@ -278,6 +278,20 @@ TEST_CASE("a new status is staged only with a way that Jira named", "[commit][ch
 		expected = "UPDATE issues.status: the transitions of " + key + " changed while this statement ran. " + AGAIN;
 		screens_asked = 1;
 	}
+	SECTION("the issue comes without the required field, as Jira leaves out one that is not on its screens") {
+		db.Do(R"(SELECT jira_mock('POST', '/__mock/config', '{"required_in_transition": {"21": ["duedate"]}}'))");
+		db.between.Change([&](const string &path, int, Between::Response &response) {
+			if (path == BULKFETCH) {
+				looks++;
+				rename("\"duedate\":null", "\"left_out\":null")(response);
+			} else if (path == screens) {
+				asked++;
+			}
+		});
+		expected = "Due";
+		screens_asked = 1;
+		reads = 3;
+	}
 	SECTION("the screen came for somebody else") {
 		needs_screen();
 		screen = [](Between::Response &response) {

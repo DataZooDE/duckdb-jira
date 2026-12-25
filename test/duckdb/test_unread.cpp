@@ -199,8 +199,9 @@ TEST_CASE("the way jira_sync reads: into a temporary table, by a variable", "[un
 	const auto sup2 = db.Id("SUP-2");
 	db.Control("faults", "[" + Fault(FETCH, R"("omit": ["SUP-2"])") + "]");
 	db.Rows(db.own, "SET VARIABLE wanted = ['" + sup2 + "', '" + db.Id("SUP-3") + "']");
-	const auto report = db.Report("CREATE TEMP TABLE read_rows AS SELECT id, issue_id FROM j.comments WHERE issue_id IN "
-	                              "getvariable('wanted')");
+	const auto report =
+	    db.Report("CREATE TEMP TABLE read_rows AS SELECT id, issue_id FROM j.comments WHERE issue_id IN "
+		          "getvariable('wanted')");
 	CHECK(report.complete);
 	CHECK(report.asked == 2);
 	CHECK(report.ids == Ids {sup2});
@@ -353,7 +354,9 @@ TEST_CASE("a scan that did not run to its end does not look as if nothing were m
 TEST_CASE("a scan that does not ask by id says so", "[unread]") {
 	Db db;
 	const auto id = db.Id("SUP-2");
-	const auto complete = [&](const string &sql) { return db.Report(sql).complete; };
+	const auto complete = [&](const string &sql) {
+		return db.Report(sql).complete;
+	};
 	CHECK_FALSE(complete("SELECT count(*) FROM j.issues"));
 	CHECK_FALSE(complete("SELECT id, summary FROM j.issues LIMIT 100"));
 	CHECK_FALSE(complete("SELECT id FROM j.issues WHERE key IN ('SUP-2', 'NOSUCH-1')")); // OLD-1 can bring NEW-7
@@ -373,7 +376,9 @@ TEST_CASE("a scan that does not ask by id says so", "[unread]") {
 TEST_CASE("a report belongs to one query of one connection", "[unread]") {
 	Db db;
 	const auto id = db.Id("SUP-2");
-	const auto missing = [&](const string &no_such) { return ById(TABLES[1], {id, no_such}); };
+	const auto missing = [&](const string &no_such) {
+		return ById(TABLES[1], {id, no_such});
+	};
 	const auto empty = [](const UnreadReport &report) {
 		return !report.complete && report.asked == 0 && report.ids.empty();
 	};

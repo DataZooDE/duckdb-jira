@@ -37,10 +37,10 @@ struct StagedChange {
 	size_t seq = 0; //!< from 1, unique in the COMMIT; also the row in the marker of a new issue, comment or worklog
 	size_t statement = 0; //!< creates of one statement share a request
 	ChangeOp op = ChangeOp::UPDATE;
-	std::string table;                //!< issues, comments, worklogs, links
-	std::string issue_id;             //!< of the issue it changes or adds to; of a new issue once it is known
-	std::string key, summary;         //!< for texts and the log
-	std::string child_id;             //!< of the new comment, worklog or link, once it is known
+	std::string table;        //!< issues, comments, worklogs, links
+	std::string issue_id;     //!< of the issue it changes or adds to; of a new issue once it is known
+	std::string key, summary; //!< for texts and the log
+	std::string child_id;     //!< of the new comment, worklog or link, once it is known
 	//! Of a link: the other end, the type's name, and whether issue_id has its outward phrase ("blocks").
 	std::string linked_id, linked_key, link_type;
 	bool link_outward = true;

@@ -394,7 +394,8 @@ TEST_CASE("a run that lost its claim or was cancelled changes nothing", "[sync_r
 
 	lake.Post("faults", R"([{"path": "/rest/api/3/project/search", "delay_ms": 1500}])");
 	CHECK_FALSE(in_the_middle([&] { other.Query("UPDATE lake._jira.sync_state SET run_id = 'theirs'"); }));
-	CHECK(text == "jira_sync: another run has taken over lake.main.whole, as this one gave no sign of life for 3 hours");
+	CHECK(text ==
+	      "jira_sync: another run has taken over lake.main.whole, as this one gave no sign of life for 3 hours");
 	CHECK(rows() == before);
 	CHECK(lake.Do("SELECT running_since IS NOT NULL, run_id FROM lake._jira.sync_state") == "true|theirs");
 

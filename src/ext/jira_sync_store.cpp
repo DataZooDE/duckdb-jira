@@ -41,7 +41,12 @@ const int STORE_ATTEMPTS = 6;                                 //!< once, and 5 t
 
 //! Another transaction got in the way of ours: a DuckDB file says so at the statement, a DuckLake at the COMMIT.
 bool IsConflict(const std::exception &error) {
-	const auto text = StringUtil::Lower(ErrorData(error).RawMessage());
+	const ErrorData data(error);
+	const auto text = StringUtil::Lower(data.RawMessage());
+	if (data.Type() == ExceptionType::CATALOG || data.Type() == ExceptionType::BINDER ||
+	    StringUtil::StartsWith(text, "jira_sync: ")) {
+		return false; // a name in it may contain the word
+	}
 	return text.find("conflict") != string::npos || text.find("duplicate key") != string::npos ||
 	       text.find("has been altered") != string::npos;
 }
@@ -177,7 +182,18 @@ bool ReadKeys(const string &text, std::map<string, string> &keys) {
 	return yyjson_is_obj(object);
 }
 
-bool ReadColumns(const string &text, std::vector<SyncColumn> &columns) {
+//! The state is data that others may write, and a type becomes part of a statement: only what DuckDB reads as a type,
+//! in DuckDB's own words.
+bool ReadType(ClientContext &context, string &type) {
+	try {
+		type = TransformStringToLogicalType(type, context).ToString();
+		return true;
+	} catch (const std::exception &) {
+		return false;
+	}
+}
+
+bool ReadColumns(ClientContext &context, const string &text, std::vector<SyncColumn> &columns) {
 	const auto doc = ReadJson(text);
 	const auto list = JsonRoot(doc);
 	size_t i, n;
@@ -185,7 +201,7 @@ bool ReadColumns(const string &text, std::vector<SyncColumn> &columns) {
 	yyjson_arr_foreach(list, i, n, item) {
 		columns.push_back({JsonText(item, "name"), JsonText(item, "field_id"), JsonText(item, "type"),
 		                   yyjson_is_true(JsonMember(item, "gone"))});
-		if (columns.back().name.empty() || columns.back().type.empty()) {
+		if (columns.back().name.empty() || columns.back().type.empty() || !ReadType(context, columns.back().type)) {
 			return false;
 		}
 	}
@@ -403,7 +419,7 @@ void SyncStore::State::ReadState() {
 	binding.query = TextOf(row[3]);
 	binding.all_fields = BooleanValue::Get(row[4]);
 	binding.adf = TextOf(row[6]) == "adf";
-	bool readable = ReadTable(TextOf(row[2]), binding.table) && ReadColumns(TextOf(row[7]), binding.columns);
+	bool readable = ReadTable(TextOf(row[2]), binding.table) && ReadColumns(sql.Context(), TextOf(row[7]), binding.columns);
 	readable = readable && (row[5].IsNull() || ReadTexts(TextOf(row[5]), binding.project_ids));
 	readable = readable && ReadKeys(TextOf(row[8]), stored.project_keys);
 	if (!readable) {
@@ -490,7 +506,14 @@ StoredMirror SyncStore::Claim(const string &run_id, const std::function<void(con
 	}
 	s.claimed = true;
 	s.lost = false;
-	s.renewal.reset(new Renewal(s.caller, s.sql, s.state_table, s.mine, s.renew_every));
+	try {
+		s.renewal.reset(new Renewal(s.caller, s.sql, s.state_table, s.mine, s.renew_every));
+	} catch (const std::exception &error) { // no thread to be had: nobody else would give the claim back
+		RunRecord record;
+		record.run_id = run_id;
+		Release(record, ErrorData(error).RawMessage());
+		throw;
+	}
 	return s.stored;
 }
 

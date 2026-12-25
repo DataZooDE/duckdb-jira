@@ -276,3 +276,51 @@ query II
 SELECT mode, inserted FROM jira_sync('j', 'issues', target := 'lake.main.some', fields := ['coolant', 'story_points'], full := true);
 ----
 full	81
+
+# --- the state is data: a type in it is never run as SQL. Whoever can write into a shared lake would else run statements
+# in the session of whoever mirrors, with its files and secrets
+
+statement ok
+CREATE OR REPLACE MACRO refreshed() AS TABLE SELECT mode, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+CREATE TABLE before AS SELECT columns FROM lake._jira.sync_state WHERE target = 'main.issues';
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR; CREATE TABLE lake.main.planted (a INTEGER); --"}]' WHERE target = 'main.issues';
+
+statement error
+FROM refreshed();
+----
+Invalid Input Error: jira_sync: the state of lake.main.issues in lake._jira.sync_state cannot be read; it was changed, or written by another version of this extension
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR); CREATE TABLE lake.main.planted (a INTEGER"}]' WHERE target = 'main.issues';
+
+statement error
+FROM refreshed();
+----
+Invalid Input Error: jira_sync: the state of lake.main.issues in lake._jira.sync_state cannot be read; it was changed, or written by another version of this extension
+
+# what follows a type in a column definition is left out
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR, b INTEGER"}]' WHERE target = 'main.issues';
+
+query I
+SELECT mode FROM refreshed();
+----
+refresh
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR DEFAULT (error(''planted''))"}]' WHERE target = 'main.issues';
+
+query I
+SELECT mode FROM refreshed();
+----
+refresh
+
+query II
+SELECT (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'planted'), (SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = 'issues' AND column_name = 'b');
+----
+0	0

@@ -149,8 +149,8 @@ public:
 		virtual_column_map_t columns;
 		columns.insert(make_pair(COLUMN_IDENTIFIER_ROW_ID,
 		                         TableColumn(duckdb_compat::FunctionName("rowid"), LogicalType::VARCHAR)));
-		columns.insert(make_pair(COLUMN_IDENTIFIER_EMPTY,
-		                         TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
+		columns.insert(
+		    make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
 		for (idx_t i = 0; i < metadata->columns.size(); i++) {
 			auto &field = metadata->columns[i].field_id;
 			column_t number;
@@ -210,8 +210,8 @@ public:
 	//! No rowid: its rows cannot be changed.
 	virtual_column_map_t GetVirtualColumns() const override {
 		virtual_column_map_t columns;
-		columns.insert(make_pair(COLUMN_IDENTIFIER_EMPTY,
-		                         TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
+		columns.insert(
+		    make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn(duckdb_compat::FunctionName(""), LogicalType::BOOLEAN)));
 		return columns;
 	}
 	vector<column_t> GetRowIdColumns() const override {
@@ -233,9 +233,8 @@ public:
 		for (auto &spec : FixedTables()) {
 			auto table = TableInfo(spec.name);
 			for (idx_t i = 0; i < spec.columns.size(); i++) {
-				table->columns.AddColumn(
-				    ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]),
-				                     spec.TypeOf(i, attached.options.rich_text)));
+				table->columns.AddColumn(ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]),
+				                                          spec.TypeOf(i, attached.options.rich_text)));
 			}
 			fixed[spec.name] = make_uniq<FixedSiteTable>(catalog, *this, *table, attached, spec);
 		}
@@ -484,8 +483,8 @@ private:
 	void CheckInsert(LogicalInsert &op) {
 		if (!IsChildTable(op.table) && !dynamic_cast<IssuesTable *>(&op.table)) {
 			const auto name = duckdb_compat::Str(op.table.name);
-			throw BinderException("INSERT INTO " + name + " is not supported on an attached Jira site; change " +
-			                      name + " in Jira");
+			throw BinderException("INSERT INTO " + name + " is not supported on an attached Jira site; change " + name +
+			                      " in Jira");
 		}
 		if (op.return_chunk) {
 			throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them "
@@ -521,7 +520,8 @@ private:
 				throw BinderException(only + "To change one, delete it and insert it anew: jira_request('<catalog>', "
 				                             "'DELETE', '/rest/api/3/issueLink/<id>'), in a catalog with ALLOW_DELETE");
 			}
-			const string path = "/rest/api/3/issue/<key>/" + string(name == "comments" ? "comment" : "worklog") + "/<id>";
+			const string path =
+			    "/rest/api/3/issue/<key>/" + string(name == "comments" ? "comment" : "worklog") + "/<id>";
 			throw BinderException(only + "Change one with jira_request: PUT " + path +
 			                      ", or DELETE it there in a catalog with ALLOW_DELETE");
 		}
@@ -533,7 +533,8 @@ private:
 	void CheckWritable() {
 		if (attached.options.access == Access::READ_ONLY) {
 			const auto present = Options();
-			throw BinderException("'" + present.name + "' is attached read-only. To change issues, attach the site once "
+			throw BinderException("'" + present.name +
+			                      "' is attached read-only. To change issues, attach the site once "
 			                      "more for writing: " +
 			                      SuggestAttach(present, present.name + "_write", Access::WRITABLE));
 		}
@@ -584,9 +585,8 @@ void CheckWrites(LogicalOperator &op) {
 
 //! Options of DuckDB itself, which reach the extension too.
 bool IsDuckOption(const string &key) {
-	static const std::set<string> options {"type",          "default_table",  "hidden",
-	                                       "recovery_mode", "block_size",     "row_group_size",
-	                                       "storage_version", "vacuum_rebuild_indexes"};
+	static const std::set<string> options {"type",       "default_table",  "hidden",          "recovery_mode",
+	                                       "block_size", "row_group_size", "storage_version", "vacuum_rebuild_indexes"};
 	return options.count(key) > 0;
 }
 

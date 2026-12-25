@@ -60,8 +60,7 @@ string DocumentOf(yyjson_val *fields, const string &id) {
 //! Whether the scan, which gave `old`, read this document.
 bool IsOld(const string &old, const string &document, RichText form) {
 	if (form == RichText::ADF) {
-		const auto a = ReadJson(old), b = ReadJson(document);
-		return yyjson_equals(JsonRoot(a), JsonRoot(b));
+		return SameJson(old, document);
 	}
 	std::string text;
 	return (AdfToText(document, text) ? text : string()) == old;
@@ -128,11 +127,6 @@ using Movings = std::map<string, Moving>;
 
 bool Has(const std::vector<SentField> &fields, const string &id) {
 	return std::any_of(fields.begin(), fields.end(), [&](const SentField &field) { return field.id == id; });
-}
-
-bool IsNothing(yyjson_val *value) {
-	return yyjson_is_null(value) || (yyjson_is_arr(value) && yyjson_arr_size(value) == 0) ||
-	       (yyjson_is_str(value) && yyjson_get_len(value) == 0);
 }
 
 //! The rows of the child, one for each issue: what the UPDATE sets, its old texts, and last the id.

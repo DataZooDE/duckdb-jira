@@ -94,8 +94,8 @@ const char *NameMember(FieldKind kind) {
 }
 
 std::string Nothing(const FieldColumn &column) {
-	const bool always_there = column.kind == FieldKind::PROJECT || column.kind == FieldKind::ISSUE_TYPE ||
-	                          column.kind == FieldKind::STATUS;
+	const bool always_there =
+	    column.kind == FieldKind::PROJECT || column.kind == FieldKind::ISSUE_TYPE || column.kind == FieldKind::STATUS;
 	return std::string("the struct has neither id nor ") + (HasKey(column.kind) ? "key" : "name") +
 	       " (a subquery that finds nothing gives NULL). Check the lookup" +
 	       (always_there ? "" : ", or set " + column.name + " = NULL to clear the field");
@@ -134,8 +134,7 @@ bool EncodeOne(const FieldColumn &column, const WrittenValue &value, SentField &
 		return false;
 	}
 	auto doc = NewDoc();
-	out.json =
-	    Write(doc.get(), Reference(doc.get(), column.kind, !no_id, no_id ? value.name.text : value.id.text));
+	out.json = Write(doc.get(), Reference(doc.get(), column.kind, !no_id, no_id ? value.name.text : value.id.text));
 	if (!no_id && !no_name) {
 		out.names = NamesJson(Parts {value.name});
 	}

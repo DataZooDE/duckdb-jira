@@ -140,8 +140,7 @@ TEST_CASE("a struct without id and name is a mistake, not null", "[encode]") {
 	CHECK(Mistake(FieldKind::PROJECT, Struct("", "DEV")) == Lookup(NO_KEY));
 	CHECK(Mistake(FieldKind::ISSUE_TYPE, Struct(nullptr, nullptr)) == Lookup(NOTHING));
 	CHECK(Mistake(FieldKind::STATUS, Struct("1", "")) == Lookup(NOTHING));
-	for (auto kind :
-	     {FieldKind::NAMED_LIST, FieldKind::OPTION_LIST, FieldKind::USER_LIST, FieldKind::SPRINT_LIST}) {
+	for (auto kind : {FieldKind::NAMED_LIST, FieldKind::OPTION_LIST, FieldKind::USER_LIST, FieldKind::SPRINT_LIST}) {
 		CHECK(Mistake(kind, Lists(nullptr, nullptr)) == NOTHING);
 	}
 	CHECK(Mistake(FieldKind::NAMED_LIST, Ids(Parts({""}))) == NOTHING);
@@ -277,8 +276,8 @@ TEST_CASE("fields without a kind of their own take JSON, such as a cascading sel
 
 TEST_CASE("columns that cannot be written", "[encode]") {
 	for (auto id : {"id", "key", "issuekey", "created", "updated", "resolutiondate", "creator",
-	                "statuscategorychangedate", "lastViewed", "subtasks", "issuelinks", "attachment", "votes", "watches", "timespent", "progress",
-	                "aggregatetimespent", "workratio"}) {
+	                "statuscategorychangedate", "lastViewed", "subtasks", "issuelinks", "attachment", "votes",
+	                "watches", "timespent", "progress", "aggregatetimespent", "workratio"}) {
 		INFO(id);
 		CHECK(ColumnMistake(Column(FieldKind::JSON, id), true) == "Jira sets this column itself");
 		CHECK(ColumnMistake(Column(FieldKind::JSON, id), false) == "Jira sets this column itself");
@@ -344,9 +343,8 @@ TEST_CASE("the bodies of the writes", "[encode]") {
 	      R"({"body":{"type":"doc"},"properties":[{"key":"duckdb-jira","value":{"commit":"c1","row":4}}]})");
 	comment.fields = {{"timeSpentSeconds", "Time", FieldKind::NUMBER, "3600"},
 	                  {"started", "Started", FieldKind::TIMESTAMP, R"("2026-01-05T09:30:45.123+0000")"}};
-	CHECK(BodyOfWorklog(comment, "c1") ==
-	      R"({"timeSpentSeconds":3600,"started":"2026-01-05T09:30:45.123+0000",)"
-	      R"("properties":[{"key":"duckdb-jira","value":{"commit":"c1","row":4}}]})");
+	CHECK(BodyOfWorklog(comment, "c1") == R"({"timeSpentSeconds":3600,"started":"2026-01-05T09:30:45.123+0000",)"
+	                                      R"("properties":[{"key":"duckdb-jira","value":{"commit":"c1","row":4}}]})");
 }
 
 TEST_CASE("the body of a link: the issue that has the outward phrase is the inwardIssue of Jira", "[encode]") {
@@ -355,9 +353,7 @@ TEST_CASE("the body of a link: the issue that has the outward phrase is the inwa
 	c.issue_id = "10001";
 	c.linked_id = "10002";
 	c.link_type = "Blocks";
-	CHECK(BodyOfLink(c) ==
-	      R"({"type":{"name":"Blocks"},"inwardIssue":{"id":"10001"},"outwardIssue":{"id":"10002"}})");
+	CHECK(BodyOfLink(c) == R"({"type":{"name":"Blocks"},"inwardIssue":{"id":"10001"},"outwardIssue":{"id":"10002"}})");
 	c.link_outward = false;
-	CHECK(BodyOfLink(c) ==
-	      R"({"type":{"name":"Blocks"},"inwardIssue":{"id":"10002"},"outwardIssue":{"id":"10001"}})");
+	CHECK(BodyOfLink(c) == R"({"type":{"name":"Blocks"},"inwardIssue":{"id":"10002"},"outwardIssue":{"id":"10001"}})");
 }

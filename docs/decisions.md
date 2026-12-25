@@ -261,6 +261,10 @@ The search answer can also carry `warnings`, among them that the result was cut 
 
 - **A document without content reads as NULL** (`RICH_TEXT 'text'`): an edit to NULL leaves one behind (J-131), and `SET description = NULL` must then be found by `IS NULL`. With `'adf'` it is shown as it is.
 - **NULL for the priority of a new issue is refused while staging**: Jira answers 400 (J-130). It is not left out silently, as the issue would get a default that nobody wrote.
+- **Every 429 counts as "not done"** and is sent again, also the one for too many writes to one issue. *Rejected* (review, 2026-12-25): taking that one for `unknown`, as Atlassian's
+  documentation does not say that nothing happened. A hundred comments on one issue would then end in a COMMIT that stopped, for a case that nobody has seen; 429 means "not accepted" everywhere else.
+- **Documents nested deeper than 500 levels are not compared** but count as different: yyjson compares by calling itself, and a hostile document would end the process.
+- **`parent` may lie outside of `PROJECTS`**: it is sent as written, and only the new issue's own project is checked. Documented instead of checked, as looking it up costs a request for each.
 
 ## Mock
 
@@ -458,6 +462,14 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **The guard of the real site allows no edit or deletion of a comment or worklog and no removal of a link.** The contract
   tests of J-72 and of that half of J-73 therefore run on the mock alone; on a site they were measured by hand. Allowing
   these requests for records of the run would be a change to the guard that somebody has to agree to.
+
+## The state of a mirror is data (security review, 2026-12-25)
+
+- **A type in `_jira.sync_state` is read by DuckDB's own parser and written in its words** before it becomes part of an `ALTER TABLE`. Whoever may write into a shared lake could
+  else run statements in the session of whoever mirrors. What is no type makes the state unreadable, which is an error.
+- **A conflict is told by its text, but never in our own refusals or in an error about the catalog**: a table can be named `conflicts`.
+- **A claim is given back if the thread for the signs of life cannot start**; else the target would be blocked for 3 hours.
+- **`lock_configuration = true` stops `jira_sync` before the first request.** A run copies the session's settings to a connection of its own, and DuckDB takes that for a change.
 
 ## Contract suite on a real site
 

@@ -21,6 +21,7 @@
 #include <thread>
 
 #ifndef _WIN32
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -359,6 +360,32 @@ TEST_CASE("a refused first run leaves nothing behind", "[store]") {
 		CHECK(db.Do("FROM lake.main.issues") == "mine");
 		CHECK(nothing());
 	}
+	SECTION("a name with the word that a conflict is known by") {
+		db.Do("CREATE TABLE lake.main.conflicts AS SELECT 'mine' AS id");
+		Run run(db, "r1", In("lake", "main", "conflicts"));
+		CHECK_THAT(run.Refusal(), ContainsSubstring("lake.main.conflicts exists and is not a mirror"));
+		Run other(db, "r2", In("lake", "conflict"));
+		CHECK_THAT(other.Refusal(), ContainsSubstring("Schema with name conflict does not exist"));
+		CHECK(nothing());
+	}
+#ifdef __linux__
+	SECTION("no thread to be had") {
+		if (geteuid() != 0) { // whom the limit does not hold
+			Run run(db, "r1");
+			rlimit before {};
+			REQUIRE(getrlimit(RLIMIT_NPROC, &before) == 0);
+			auto none = before;
+			none.rlim_cur = 1;
+			REQUIRE(setrlimit(RLIMIT_NPROC, &none) == 0);
+			const auto refusal = run.Refusal();
+			setrlimit(RLIMIT_NPROC, &before);
+			CHECK_FALSE(refusal.empty());
+			CHECK(nothing());
+			Run next(db, "r2");
+			CHECK(next.Refusal().empty());
+		}
+	}
+#endif
 	SECTION("a view") {
 		db.Do("CREATE VIEW lake.main.issues AS SELECT 'mine' AS id");
 		Run run(db, "r1");

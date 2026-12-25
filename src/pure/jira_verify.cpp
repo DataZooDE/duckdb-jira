@@ -213,8 +213,8 @@ Result Value(const SentField &field, yyjson_val *sent, yyjson_val *names, yyjson
 	if (kind == FieldKind::SPRINT_LIST) {
 		return null || yyjson_is_arr(stored) ? Sprint(sent, yyjson_arr_get(names, 0), stored) : Result::NOT_KNOWN;
 	}
-	const bool list = kind == FieldKind::TEXT_LIST || kind == FieldKind::NAMED_LIST ||
-	                  kind == FieldKind::OPTION_LIST || kind == FieldKind::USER_LIST;
+	const bool list = kind == FieldKind::TEXT_LIST || kind == FieldKind::NAMED_LIST || kind == FieldKind::OPTION_LIST ||
+	                  kind == FieldKind::USER_LIST;
 	if (list) {
 		if (!null && !yyjson_is_arr(stored)) {
 			return Result::NOT_KNOWN;

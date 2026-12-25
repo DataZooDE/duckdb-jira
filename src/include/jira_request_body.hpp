@@ -51,7 +51,8 @@ public:
 	}
 	std::string Write() const {
 		size_t size = 0;
-		std::unique_ptr<char, decltype(&std::free)> text(duckdb_yyjson::yyjson_mut_write(doc.get(), 0, &size), std::free);
+		std::unique_ptr<char, decltype(&std::free)> text(duckdb_yyjson::yyjson_mut_write(doc.get(), 0, &size),
+		                                                 std::free);
 		if (!text) { // never an empty body instead: Jira could take it for a question without conditions
 			throw std::invalid_argument("jira: a text for a request is not valid UTF-8");
 		}

@@ -170,7 +170,7 @@ std::string Removes(const std::string &member, yyjson_val *content, bool at_root
 		// further down, Jira reads no such member
 		return !at_root || yyjson_is_null(content)
 		           ? ""
-		           : member + " is not an object, so it cannot be seen whether it removes something";
+				   : member + " is not an object, so it cannot be seen whether it removes something";
 	}
 	size_t i, n;
 	yyjson_val *key, *value;

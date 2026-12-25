@@ -1127,6 +1127,19 @@ TEST_CASE("a transition", "[flush][transition]") {
 		    .End();
 		CHECK(play.Outcomes() == "applied matched,applied matched");
 	}
+	SECTION("a required list that the same statement empties is no value") {
+		auto after = Change(ChangeOp::UPDATE, "7");
+		after.fields = {Named("components", "x")};
+		after.fields[0].json = GENERATE("null", "[]", "\"\"");
+		Play play({Transit("7", "1", "5"), after});
+		play.Login()
+		    .On("WAYS 1",
+			    Answer(200, Ways({Way("31", "Close", "5", R"("components":{"required":true,"name":"Components"})")})))
+		    .On(read, in("1"));
+		CHECK(play.Rest().find("SEND 1") == std::string::npos);
+		CHECK(play.C(1).status == Status::REJECTED);
+		CHECK(play.C(1).error_message.find("Components") != std::string::npos);
+	}
 }
 
 TEST_CASE("transitions are verified in blocks after the last change", "[flush][transition]") {
