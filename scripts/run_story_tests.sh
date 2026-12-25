@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The stories of the slice in test/sql/SLICE (docs/design/duckdb-layer.md, 14): first in DuckDB's test runner, then with the
+# The stories of the slices in test/sql/SLICE (docs/design/duckdb-layer.md, 14): first in DuckDB's test runner, then with the
 # shipped extension in a stock DuckDB CLI. A skipped story is a failure.
 # Usage: scripts/run_story_tests.sh [build_dir]              against a fresh mock
 #        scripts/run_story_tests.sh --any-site [build_dir]   against the site of JIRA_STORY_*, as mock/contract/proxy.py sets

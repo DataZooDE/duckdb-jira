@@ -570,8 +570,9 @@ release does not wait for it.
 
 Each slice: story red, then unit, mock and live tests, both DuckDB lines, loadable in a stock CLI, sanitizers.
 
-**Stories grow.** A story file holds its final text from the start. Parts that need a later slice stand between the comment lines `#= from slice 3` (or
-`#= only slice 1-2`) and `#= end`. `scripts/story_slice.py` copies the stories without them for the slice named in `test/sql/SLICE`; `make test_stories` runs the copies. Whoever starts a slice raises the number, and the new parts are its
+**Stories grow.** A story file holds its final text from the start. Parts that need a slice stand between a comment line `#= from slice 3`,
+`#= needs slices 6 7` (both) or `#= only slice 1-2` (until slice 3 is there) and `#= end`. `test/sql/SLICE` lists the finished slices, in any set: `1 2 3 4 7` is the
+mirror without the writes. `scripts/story_slice.py` copies the stories without the parts of the others; `make test_stories` runs the copies. Whoever starts a slice adds its number, and the new parts are its
 first red. After slice 7 the marks go.
 
 | # | Slice | Stories | Unit and mock | Live |
