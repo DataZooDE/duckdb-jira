@@ -11,6 +11,16 @@ using std::chrono::seconds;
 //! Thirty years: as nanoseconds it does not overflow, which a Retry-After in the year 9999 would.
 static constexpr int64_t LONGEST = 1000000000;
 
+//! Jira's limit on writes to one issue (writes.md, L-1): the request waits, everybody else goes on.
+static Judgement Judge(const Attempt &answered) {
+	auto judged = JudgeByStatus(answered);
+	if (answered.response.status == 429 &&
+	    answered.response.Header("ratelimit-reason") == "jira-per-issue-on-write") {
+		judged.throttled = false;
+	}
+	return judged;
+}
+
 int64_t SiteTraffic::PauseLeft(TimePoint now) const {
 	std::lock_guard<std::mutex> guard(lock);
 	if (until <= now) {
@@ -37,9 +47,10 @@ Policy RetryPolicy(const RetryLimits &limits, std::shared_ptr<SiteTraffic> traff
 	policy.give_up = [most, &clock](const Attempt &attempt, int) {
 		return attempt.Answered() && AskedPause(attempt.response, clock.UnixSeconds()) > most;
 	};
+	policy.judge = Judge;
 	policy.observe = [traffic, &clock](const Request &, const Attempt &attempt) {
 		const auto pause = AskedPause(attempt.response, clock.UnixSeconds());
-		if (JudgeByStatus(attempt).throttled && pause > 0) { // the library's rule for when the whole site pauses
+		if (Judge(attempt).throttled && pause > 0) { // the rule for when the whole site pauses
 			traffic->Paused(clock.Now() + seconds(pause));
 		}
 	};

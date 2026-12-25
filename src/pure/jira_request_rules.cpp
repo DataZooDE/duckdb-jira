@@ -1,9 +1,12 @@
 #include "jira_request_rules.hpp"
 
-#include <stdexcept>
+#include <set>
 #include <vector>
 
 #include "jira_ids.hpp"
+#include "jira_json.hpp"
+
+using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 namespace jira {
@@ -119,6 +122,103 @@ int HexValue(char c) {
 	return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
+//! Fields whose entries are records of their own: taking one away, or replacing them, deletes it.
+const char *const RECORDS[] = {"comment", "worklog", "issuelinks", "attachment"};
+
+std::string Lower(std::string text) {
+	for (auto &c : text) {
+		c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+	}
+	return text;
+}
+
+bool IsRecord(const std::string &field) {
+	for (auto record : RECORDS) {
+		if (field == record) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! [{"add": ...}, ...] and nothing else.
+bool OnlyAdds(yyjson_val *operations) {
+	if (!yyjson_is_arr(operations)) {
+		return false;
+	}
+	size_t i, n, j, m;
+	yyjson_val *operation, *verb, *value;
+	yyjson_arr_foreach(operations, i, n, operation) {
+		if (!yyjson_is_obj(operation)) {
+			return false;
+		}
+		yyjson_obj_foreach(operation, j, m, verb, value) {
+			if (JsonText(verb) != "add") {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+//! What a member named `update` or `fields` would remove or replace; empty if nothing.
+std::string Removes(const std::string &member, yyjson_val *content, bool at_root) {
+	if (member != "update" && member != "fields") {
+		return "";
+	}
+	if (!yyjson_is_obj(content)) {
+		// further down, Jira reads no such member
+		return !at_root || yyjson_is_null(content)
+		           ? ""
+		           : member + " is not an object, so it cannot be seen whether it removes something";
+	}
+	size_t i, n;
+	yyjson_val *key, *value;
+	yyjson_obj_foreach(content, i, n, key, value) {
+		const auto field = Lower(JsonText(key));
+		if (!IsRecord(field)) {
+			continue;
+		}
+		if (member == "fields") {
+			return "fields." + field + " replaces what is there; add with update." + field;
+		}
+		if (!OnlyAdds(value)) {
+			return "update." + field + " may only add: anything else removes or replaces what is there";
+		}
+	}
+	return "";
+}
+
+//! Reads the whole body; without recursion, as it can be nested to any depth. `issue`: it changes an issue that exists.
+std::string DocumentMistake(yyjson_val *root, bool issue) {
+	std::string removes;
+	std::vector<yyjson_val *> open {root};
+	while (!open.empty()) {
+		const auto value = open.back();
+		open.pop_back();
+		size_t i, n;
+		yyjson_val *key, *content;
+		if (yyjson_is_arr(value)) {
+			yyjson_arr_foreach(value, i, n, content) {
+				open.push_back(content);
+			}
+		} else if (yyjson_is_obj(value)) {
+			std::set<std::string> keys;
+			yyjson_obj_foreach(value, i, n, key, content) {
+				const auto name = JsonText(key); // decoded: an escaped key is the same key
+				if (!keys.insert(name).second) {
+					return "the body names '" + name + "' twice, and Jira may read the other one";
+				}
+				if (issue && removes.empty()) {
+					removes = Removes(Lower(name), content, value == root);
+				}
+				open.push_back(content);
+			}
+		}
+	}
+	return removes;
+}
+
 } // namespace
 
 std::string PathMistake(const std::string &path) {
@@ -180,9 +280,18 @@ bool MaySend(Access access, const std::string &method, const std::string &path) 
 	       (access == Access::WRITABLE && Listed(WRITES, method, path));
 }
 
-//! Until package 5 of docs/design/writes.md: nothing calls it yet.
-std::string BodyMistake(const std::string &, const std::string &, const std::string &) {
-	throw std::logic_error("jira: not built yet: package 5");
+std::string BodyMistake(const std::string &method, const std::string &path, const std::string &body) {
+	// GET and DELETE are decided by their method, and the listed reads change nothing
+	if ((method != "POST" && method != "PUT") || Listed(READS, method, path) || body.empty()) {
+		return "";
+	}
+	const auto doc = ReadJson(body);
+	if (!doc) {
+		return "the body is not valid JSON, so it cannot be seen whether it removes something";
+	}
+	const bool issue = (method == "PUT" && PathFits("issue/{issue}", path)) ||
+	                   (method == "POST" && PathFits("issue/{issue}/transitions", path));
+	return DocumentMistake(JsonRoot(doc), issue);
 }
 
 } // namespace jira
