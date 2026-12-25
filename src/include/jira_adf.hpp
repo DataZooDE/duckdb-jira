@@ -15,5 +15,8 @@ bool AdfToText(const std::string &json, std::string &text);
 //! is interpreted. Control characters that a document cannot hold are dropped; false on invalid UTF-8.
 bool TextToAdf(const std::string &text, std::string &json);
 
+//! Nothing but paragraphs of unmarked text and hard breaks, or no document at all: a text can replace it without loss.
+bool IsPlainText(const std::string &json);
+
 } // namespace jira
 } // namespace duckdb

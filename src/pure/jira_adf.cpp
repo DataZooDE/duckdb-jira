@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <stdexcept>
 #include <vector>
 
 #include "jira_json.hpp"
@@ -283,6 +284,11 @@ bool TextToAdf(const std::string &text, std::string &json) {
 	}
 	json.assign(written.get(), size);
 	return true;
+}
+
+//! Until package 2 of docs/design/writes.md: nothing calls it yet.
+bool IsPlainText(const std::string &) {
+	throw std::logic_error("jira: not built yet: package 2");
 }
 
 } // namespace jira
