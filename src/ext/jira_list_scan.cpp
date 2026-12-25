@@ -534,11 +534,16 @@ TableSpec ListSpec(ListTable table) {
 }
 
 void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array, const string &id,
-              const std::function<void(yyjson_val *row)> &each) {
+              const std::function<void(yyjson_val *row)> &each,
+              const std::function<void(const Request &request, Response &answer)> &look) {
 	Pager pager(site, pages, array, id, string(), false);
 	std::vector<yyjson_val *> rows;
 	for (bool ended = false; !ended;) {
-		auto answer = site->Ask(context, pager.Next());
+		const auto request = pager.Next();
+		auto answer = site->Ask(context, request);
+		if (look) {
+			look(request, answer);
+		}
 		ended = pager.Accept(answer, rows);
 		for (auto row : rows) {
 			each(row);

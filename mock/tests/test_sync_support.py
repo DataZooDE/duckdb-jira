@@ -265,3 +265,12 @@ def test_an_answer_can_come_without_date(client, mock, path):
     first, second = client.get(path), client.get(path)
     assert first.status_code == 200 and "Date" not in first.headers
     assert len(second.headers.get_list("Date")) == 1
+
+
+# ---------------------------------------------------------------- an answer for somebody else
+
+def test_an_answer_can_name_another_user_or_nobody(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/search/jql", "headers": {"X-AACCOUNTID": who}} for who in ("somebody", "")])
+    answers = [client.post(f"{API}/search/jql", json={"jql": "project = SUP"}) for _ in range(3)]
+    assert [a.headers["X-AACCOUNTID"] for a in answers] == ["somebody", "", "712020:a0000001"]
+    assert answers[0].json()["issues"] == answers[1].json()["issues"] == answers[2].json()["issues"] != []
