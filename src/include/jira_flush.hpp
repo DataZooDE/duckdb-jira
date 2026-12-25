@@ -74,12 +74,12 @@ struct Reply {
 	};
 	Kind kind = Kind::LOST;
 	int http_status = 0;
-	std::string body;           //!< half surrogates already replaced; not redacted
+	std::string body;           //!< without half surrogates and the token; to be redacted once decoded
 	bool json = false;          //!< by its content type and its first character: never a page of a proxy
 	std::string cause;          //!< without an answer: why
 	Millis retry_after = -1;    //!< -1: Jira names no time
 	bool for_one_issue = false; //!< RateLimit-Reason jira-per-issue-on-write
-	bool cancelled = false;     //!< with NOT_SENT: by the user
+	bool cancelled = false;     //!< without an answer: by the user; a change is NOT_SENT then
 	LoginVerdict login = LoginVerdict::NOT_KNOWN;
 };
 
