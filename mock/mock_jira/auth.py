@@ -15,10 +15,12 @@ class User:
     hidden_projects: frozenset[str] = frozenset({"DEV", "SUP", "HR", "OLD"})
     sees_restricted: bool = False
     may_delete: bool = False
+    administers: bool = False  # Jira, and with it every project
+    hidden_issues: frozenset[int] = frozenset()  # that a test hid (changes.py)
 
 
 ANONYMOUS = User("")
-ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True, True)
+ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True, True, True)
 AGENT = User("agent@example.com", "712020:a0000002", "America/New_York", frozenset({"HR", "OLD"}))
 
 

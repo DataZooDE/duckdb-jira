@@ -45,7 +45,10 @@ class KeepAliveHandler(WSGIRequestHandler):
             app_iter.close()
 
     def _answer(self, code: str, reason: str, headers, data: bytes, broken: bool) -> None:
-        self.send_response(int(code), reason)
+        # not send_response: the app says what time it is, or says nothing
+        self.log_request(int(code))
+        self.send_response_only(int(code), reason)
+        self.send_header("Server", self.version_string())
         for k, v in headers:
             if k.lower() not in ("connection", "content-length") or (broken and k.lower() == "content-length"):
                 self.send_header(k, v)

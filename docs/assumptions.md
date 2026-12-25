@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-79: what has been checked
+# API assumptions J-1 … J-152: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -100,7 +100,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-58 | A list in `IN` may have 20 000 values (180 kB of JQL), and all of them count. | Measured (team), on `id` | `test_a_long_list_of_values` |
 | J-59 | `/project/search` lists only live projects unless `status` names others; an archived one carries `archived: true`. | Measured: `status=live&status=archived` is accepted, and without `status` the live ones come. **Not checked**: an archived project (the site has none), and a user who is no admin | `test_lists.py` |
 | J-60 | A board shows every sprint that was made on it. | **Not checked**. If it does not, `sprints` with a filter on `board_id` misses a sprint that is there without the filter | `boards.test` |
-| J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused, and the text for it, are **not checked** | `test_story_issues_are_put_into_a_sprint…` |
+| J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused: J-125 | `test_story_issues_are_put_into_a_sprint…` |
 | J-62 | A page token of the bulk changelog goes on behind the last change it brought; it is no position. A new change, or an issue deleted between two pages, moves no other change. `fieldIds` with an unknown id answers 200. | Tested (team), on issues of the run; `fieldIds` probed (team) | `test_a_page_token_of_the_changelog…` |
 | J-63 | A new link is in the history of both ends, as `field` `Link` without a field id, the other key in `to` and a phrase in `toString` ("This work item blocks …"). It moves `updated` of both, and stays in the history when the other end is deleted. | Measured in one team-managed project. Removing a link: J-73 | `test_links_contract.py` |
 | J-64 | `GET /status` holds the statuses of team-managed projects. A status that belongs to one has `scope.type` `PROJECT` and `scope.project.id`; a team-managed project also uses statuses without a scope. Those of a project that the login cannot see are left out. | Measured (team, 2026-12-25): every status of `/project/<key>/statuses` is in `/status`, with the same scope; of the 4 of the project, 3 have none (one of each category) and 1 has its own. Statuses of other projects are listed with theirs. **Not checked**: a hidden project (needs a second user), a company-managed project | `test_the_statuses_of_the_project_are_in_the_list…`, `test_lists.py`, `statuses.test` |
@@ -111,13 +111,23 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-69 | An issue cannot be linked to itself; the same two issues can have two links of different type. | Measured (team, 2026-12-25) | `test_no_link_to_itself…` |
 | J-71 | With issue linking switched off, or not permitted, `issuelinks` is missing in `/field`. | **Not checked**; needs an administrator | `test_links.py`, `links.test` |
 | J-72 | Editing and deleting a comment, and editing and deleting a worklog, move `updated` of the issue (M-26). | Measured (team, 2026-12-25), once each. No contract test yet | – |
-| J-73 | Removing a link moves `updated` of both ends. Deleting the other end does not, and the link is gone (M-27). | Measured (team, 2026-12-25), once. No contract test yet. In the mock `delete_link` still moves nothing | – |
+| J-73 | Removing a link moves `updated` of both ends. Deleting the other end does not, and the link is gone (M-27). | Measured (team, 2026-12-25), once. No contract test yet. | – |
 | J-74 | `Date` of an answer before an edit <= the new `updated` <= `Date` of an answer after it (M-29). | Measured (team, 2026-12-25), 8 of 8; `updated` was 0.37 to 1.32 s after the `Date` before. No contract test yet | – |
 | J-75 | Right after an issue was deleted, `issue/bulkfetch` leaves it out with an empty `issueErrors`, and a search that names it in `reconcileIssues` leaves it out too, without an error (M-30). | Measured (team, 2026-12-25), 4 of 4. No contract test yet | – |
 | J-76 | A search with `reconcileIssues` sees at once that an edited issue does not match any more (M-31). | Measured (team, 2026-12-25): label removed from 10 of 20 issues; exactly the other 10 came, and 11 without `reconcileIssues`. 50 at a time are **not checked** | – |
 | J-77 | `/project/search` without `action` also lists projects that the user may only administer; `action=browse` lists those whose issues he may see. | **Not checked** (Atlassian's API document); needs a second user (M-32) | – |
 | J-78 | No search finds an archived issue, nor those of an archived project; `archiveddate` tells that an issue is archived. | **Not checked** (assumed); needs an administrator (M-33) | – |
 | J-79 | `changelog/bulkfetch` does not say which issues it left out, and an issue's history only grows. | **Not checked**: the answer has no list of errors in Atlassian's API document, and none was seen | – |
+| J-140 | A workflow can differ by issue type, offers only the transitions of the present status, and names them as it likes; several can lead to one status. A transition that is not open now is 400. The mock's rules are invented: a Bug in SUP goes To Do, In Progress, Done (`Close` 31 or `Reject` 41), back to To Do from In Progress and from Done. | **Not checked**; the text of the 400 for an existing transition of another status is assumed | `test_workflow.py` |
+| J-141 | A transition to a status of the category done has a screen with `resolution`, not required; without a value the resolution is `Done`. `GET transitions?expand=transitions.fields` names the screen's fields with `required`, `schema`, `operations`, and `allowedValues`. A field that is not on the screen is 400. | **Not checked** (M-10): the screen depends on the workflow; the texts are those of an edit | `test_workflow.py` |
+| J-142 | A transition can require fields; without one it is 400 with `<name> is required.` under the field id, and nothing changes. In the mock no field is required unless a test says so. | **Not checked** (M-10); the text is invented | `test_workflow.py` |
+| J-143 | `GET /mypermissions` needs `permissions`; it answers each asked key with `havePermission`, with `projectKey` for that project. An unknown key is 400, a project that the user cannot see 404, and without a login everything is false. `ADMINISTER_PROJECTS` or `ADMINISTER` is the right that `notifyUsers=false` needs. | **Not checked** (Atlassian's API document); the error texts and the permission ids are invented | `test_permissions.py` |
+| J-144 | A write can have happened although its answer is a 5xx, a 408, a 429 with `RateLimit-Reason: jira-per-issue-on-write`, or a page of HTML from something in between. | **Not checked**; must not be provoked on a site. Only that the header value exists is from Atlassian's documentation | `test_faults.py` |
+| J-145 | `issue/bulk` can report a 5xx for one element while the others are made, and that element may have been made too. | **Not checked** | `test_faults.py` |
+| J-146 | The created issues of `issue/bulk` need not come in the order in which they were sent (J-120 saw them in order; it is not documented). | **Not checked** | `test_faults.py` |
+| J-147 | An edit can be answered as done and have changed nothing. | **Not checked** | `test_faults.py` |
+| J-148 | `update` of an edit and of a transition adds, changes and removes comments and worklogs, adds and removes links, and removes attachments, without a question about deleting. With `outwardIssue` the edited issue is the source of a new link. | **Not checked** (Atlassian's API document); the texts of the refusals are invented | `test_update.py` |
+| J-149 | In a project that is open to anonymous users, a write with a wrong token or without a login is made all the same: the answer is a 2xx without `X-AACCOUNTID` (with a wrong token also `X-Seraph-LoginReason`), and nobody is its author. | **Not checked**; needs such a project | `test_open_project.py` |
 
 ## Measured times (M-2)
 
@@ -136,6 +146,29 @@ of the JSON that the proxy passed on: uncompressed, without avatar URLs. 7 runs 
 | `bulkfetch` 101 or 250, `*all` | – | 400 | – |
 
 Creating 50 issues in one request: median 22.2 s (20.8 to 23.5, 5 requests); two at a time are no slower each.
+
+## Writes
+
+Measured (team, 2026-12-25) on issues of the run, all deleted; **not** in a company-managed project or as a second user. Contract tests come with
+package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-140 to J-81 are taken elsewhere.
+
+| Id | Assumption | Status |
+|---|---|---|
+| J-120 | `issue/bulk` takes `properties` for each issue, and `bulkfetch` returns them. The created issues come in the order in which they were sent, also with a bad one in the middle. | Measured with 3 and with 50. 50 took 17 s, 3 took 1.2 s. The order is not documented |
+| J-121 | `GET .../transitions?expand=transitions.fields` gives for each transition `id`, `name`, `to`, `hasScreen`, `isAvailable`, `isConditional`, `isGlobal`, `isInitial`, `isLooped` and `fields`. `bulkfetch` with `expand: ["transitions"]` brings the transitions of many issues, without `fields`. | Measured; every transition had `hasScreen` false and no fields. One **with** a screen, and that the fields are the same for all issues of a project and type, are **not checked** |
+| J-122 | A `resolution` sent with a transition that has no screen is a 400 (`Field 'resolution' cannot be set. It is not on the appropriate screen, or unknown.`), and the status stays. The transition alone is 204 and sets `Done`; an edit of `resolution` afterwards is stored. The same transition again, in that status already, is 204. | Measured. Whether a company-managed project allows `resolution` in an edit is **not checked** |
+| J-123 | Deleting an issue with a sub-task is a 400 that names `deleteSubtasks`. Deleting an epic is 204, and its story stays without a parent. DELETE and PUT of an issue that is gone: 404, `Issue does not exist or you do not have permission to see it.` | Measured |
+| J-124 | Every answer to a logged-in write has `X-AACCOUNTID`, also 201, 204 and 404. With a wrong token it is missing, `X-Seraph-LoginReason` is `AUTHENTICATED_FAILED`, and the answer is 404 with the words of J-123, for `issue/bulk` 400 with a list of errors that names the project. | Measured for PUT, comment, worklog, transition, DELETE and `issue/bulk` |
+| J-125 | The Sprint field takes null (200) and one number (200, reads back as a list); a list is a 400, `The Sprint (id) must be a number`. | Measured. Whether null leaves closed sprints is **not checked** |
+| J-126 | `/mypermissions?projectKey=&permissions=ADMINISTER_PROJECTS,ADMINISTER` answers `permissions.<KEY>.havePermission`. | Measured; both true for the test user. Which of them `notifyUsers=false` needs is from the documentation |
+| J-127 | Time per change, one after the other (median): edit with `returnIssue` 0.51 s, comment 0.36 s, transition 0.48 s, DELETE 0.73 s. | Measured, through the proxy |
+| J-128 | `notifyUsers=false` without the right to administer the project: refused, ignored, or the edit not made. | **Not checked**; needs a second user. The mock can answer all three (`silent_without_right`): refused is 403 with an invented text, ignored is the default; a new worklog is treated the same. It records a mail for every create, edit, transition, delete, comment, worklog and link that changed something (`GET /__mock/mails`); who really gets mail depends on the notification scheme |
+| J-129 | In a service desk project a new comment is shown to the customer, unless it has the property `sd.public.comment` with `{"internal": true}`. | **Not checked** (from Atlassian's documentation) |
+| J-130 | A create takes null for `duedate`, `description`, `parent`, `assignee` and `components` (stored as an empty list). Null for `priority` is a 400, `Specify the Priority (name) in the string format`. An issue without a parent has no member `parent`. | Measured | `test_verify.cpp` |
+| J-131 | A document without content is stored as null by a create, and as an empty document by an edit; an edit to null gives an empty document too. An empty string is a 400. | Measured | `test_verify.cpp` |
+| J-150 | Renaming a status or a sprint moves `updated` of no issue. | **Not checked** | `test_sync_support.py` |
+| J-151 | `issue/bulkfetch` brings an archived issue and those of an archived project; `archiveddate` is named in `fields` without being in `/field`, and only an archived issue has a value. Reading by id still shows them. | **Not checked** (assumed); needs an administrator (M-33) | `test_sync_support.py` |
+| J-152 | A custom field that is removed or hidden is not in `/field` and in no issue, also when `fields` names it, and JQL does not know it. It comes back with its values. | **Not checked** | `test_sync_support.py` |
 
 ## Not covered
 

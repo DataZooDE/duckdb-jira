@@ -238,3 +238,176 @@ TEST_CASE("any accepted path stays where it is when it is decoded", "[request][p
 	}
 	CHECK(accepted > 0);
 }
+
+namespace {
+
+const std::string EDIT = V + "issue/SUP-7";
+const std::string TRANSITION = V + "issue/10001/transitions";
+
+//! Empty, or why the body needs ALLOW_DELETE, for an edit and for a transition alike.
+std::string Body(const std::string &body) {
+	const auto edit = BodyMistake("PUT", EDIT, body);
+	CHECK(BodyMistake("POST", TRANSITION, body) == edit);
+	return edit;
+}
+
+const std::string UNREADABLE = "the body is not valid JSON, so it cannot be seen whether it removes something";
+
+std::string Twice(const std::string &key) {
+	return "the body names '" + key + "' twice, and Jira may read the other one";
+}
+
+std::string Update(const std::string &field) {
+	return "update." + field + " may only add: anything else removes or replaces what is there";
+}
+
+std::string Field(const std::string &field) {
+	return "fields." + field + " replaces what is there; add with update." + field;
+}
+
+const std::vector<std::string> GUARDED {"comment", "worklog", "issuelinks", "attachment"};
+
+} // namespace
+
+TEST_CASE("harmless edits pass", "[body]") {
+	for (auto body : {
+	         "",
+	         "{}",
+	         R"({"fields":{"summary":"New","labels":["a"],"description":null}})",
+	         R"({"update":{"labels":[{"add":"a"},{"remove":"b"}]}})",
+	         R"({"update":{"labels":[{"set":["a"]}],"components":[{"remove":{"name":"Pump"}}]}})",
+	         R"({"update":{"comment":[{"add":{"body":"x"}},{"add":{"body":"y"}}]}})",
+	         R"({"update":{"worklog":[{"add":{"timeSpent":"1h"}}],"issuelinks":[{"add":{}}],"attachment":[{"add":{}}]}})",
+	         R"({"update":{"comment":[]}})",
+	         R"({"update":null,"fields":null})",
+	         R"({"transition":{"id":"31"},"fields":{"resolution":{"name":"Done"}},"update":{"comment":[{"add":{}}]}})",
+	         // the same key in different objects is no repetition, and a value is no key
+	         R"({"fields":{"a":{"id":"1"},"b":{"id":"2"}},"x":[{"id":1},{"id":2}]})",
+	         R"({"fields":{"summary":"update comment remove"}})",
+	     }) {
+		INFO(body);
+		CHECK(Body(body) == "");
+	}
+}
+
+TEST_CASE("comments, worklogs, links and attachments may only be added by update", "[body]") {
+	for (auto &field : GUARDED) {
+		for (std::string verb : {"remove", "set", "edit", "copy", "Add", "add ", "delete", ""}) {
+			const auto body = R"({"update":{")" + field + R"(":[{")" + verb + R"(":{"id":"1"}}]}})";
+			INFO(body);
+			CHECK(Body(body) == Update(field));
+		}
+		// behind an add, beside an add, and in a shape that Jira does not document
+		for (std::string ops : {R"([{"add":{}},{"remove":{"id":"1"}}])", R"([{"add":{},"remove":{"id":"1"}}])",
+		                        R"({"remove":{"id":"1"}})", R"({"add":{}})", "null", R"("remove")", "[1]", R"(["add"])",
+		                        "[[]]", "[null]"}) {
+			const auto body = R"({"update":{")" + field + R"(":)" + ops + "}}";
+			INFO(body);
+			CHECK(Body(body) == Update(field));
+		}
+	}
+	// however the field is written, and beside a harmless one
+	CHECK(Body(R"({"update":{"Comment":[{"remove":{}}]}})") == Update("comment"));
+	CHECK(Body(R"({"Update":{"WORKLOG":[{"remove":{}}]}})") == Update("worklog"));
+	CHECK(Body(R"({"update":{"labels":[{"add":"a"}],"issuelinks":[{"remove":{}}]}})") == Update("issuelinks"));
+	// an update of another shape says nothing that could be checked
+	for (auto body : {R"({"update":[]})", R"({"update":1})", R"({"update":"comment"})"}) {
+		INFO(body);
+		CHECK(Body(body) == "update is not an object, so it cannot be seen whether it removes something");
+	}
+}
+
+TEST_CASE("comments, worklogs, links and attachments do not stand in fields", "[body]") {
+	for (auto &field : GUARDED) {
+		for (std::string value : {"[]", "null", R"({"comments":[]})"}) {
+			const auto body = R"({"fields":{"summary":"x",")" + field + R"(":)" + value + "}}";
+			INFO(body);
+			CHECK(Body(body) == Field(field));
+		}
+	}
+	CHECK(Body(R"({"fields":{"IssueLinks":[]}})") == Field("issuelinks"));
+	CHECK(Body(R"({"FIELDS":{"attachment":[]}})") == Field("attachment"));
+	CHECK(Body(R"({"fields":[]})") == "fields is not an object, so it cannot be seen whether it removes something");
+}
+
+TEST_CASE("an update further down is read too", "[body]") {
+	CHECK(Body(R"({"transition":{"id":"1","update":{"comment":[{"remove":{}}]}}})") == Update("comment"));
+	CHECK(Body(R"({"a":[{"b":{"update":{"worklog":[{"set":[]}]}}}]})") == Update("worklog"));
+	CHECK(Body(R"({"update":{"update":{"comment":[{"remove":{}}]}}})") == Update("comment"));
+	CHECK(Body(R"({"x":{"fields":{"comment":[]}}})") == Field("comment"));
+}
+
+TEST_CASE("an escaped key is the key", "[body]") {
+	CHECK(Body(R"({"\u0075pdate":{"comment":[{"remove":{}}]}})") == Update("comment"));
+	CHECK(Body(R"({"update":{"\u0063omment":[{"remove":{}}]}})") == Update("comment"));
+	CHECK(Body(R"({"update":{"comment":[{"\u0072emove":{}}]}})") == Update("comment"));
+	CHECK(Body(R"({"\u0066ields":{"work\u006cog":[]}})") == Field("worklog"));
+	CHECK(Body(R"({"update":{},"upd\u0061te":{}})") == Twice("update"));
+	CHECK(Body(R"({"update":{"comment":[{"add":{},"\u0061dd":{}}]}})") == Twice("add"));
+}
+
+TEST_CASE("a key that stands twice at any level", "[body]") {
+	CHECK(Body(R"({"update":{"comment":[{"add":{}}]},"update":{}})") == Twice("update"));
+	CHECK(Body(R"({"update":{"comment":[{"remove":{}}],"comment":[{"add":{}}]}})") == Twice("comment"));
+	CHECK(Body(R"({"fields":{"summary":"a","summary":"b"}})") == Twice("summary"));
+	CHECK(Body(R"({"a":[1,[{"b":{"c":1,"d":2,"c":3}}]]})") == Twice("c"));
+	CHECK(Body(R"([{"id":1,"id":2}])") == Twice("id"));
+	CHECK(Body(R"({"":1,"":2})") == Twice(""));
+	// a NUL does not end a key
+	CHECK(Body(R"({"a\u0000b":1,"a\u0000c":2})") == "");
+	CHECK(Body(R"({"update\u0000":{"comment":[{"remove":{}}]}})") == "");
+}
+
+TEST_CASE("a body that cannot be read is not sent", "[body]") {
+	for (std::string body : {" ", "{", "}", "{\"update\":{}", "{} {}", "{}x", "{'a':1}", "{a:1}", "{\"a\":1,}", "NaN",
+	                         "{\"a\":Infinity}", "/**/{}", "\xEF\xBB\xBF{}", "{\"\\ud800\":1}", "{\"a\":\"\xFF\"}",
+	                         "update=1"}) {
+		INFO(body);
+		CHECK(Body(body) == UNREADABLE);
+	}
+	CHECK(Body(std::string("{}\0{\"update\":1}", 15)) == UNREADABLE);
+}
+
+TEST_CASE("deep nesting does not overflow, and is read to the end", "[body]") {
+	const size_t depth = 200000;
+	std::string open, close;
+	for (size_t i = 0; i < depth; i++) {
+		open += R"({"a":[)";
+		close += "]}";
+	}
+	CHECK(Body(open + close) == "");
+	CHECK(Body(open + R"({"update":{"comment":[{"remove":{}}]}})" + close) == Update("comment"));
+	CHECK(Body(open + R"({"k":1,"k":2})" + close) == Twice("k"));
+	CHECK(Body(open) == UNREADABLE);
+}
+
+TEST_CASE("which requests have their body read", "[body]") {
+	const std::string removes = R"({"update":{"comment":[{"remove":{}}]}})";
+	for (auto path : {"issue/sup-7", "issue/10001", "issue/SUP-7/transitions"}) {
+		INFO(path);
+		CHECK(BodyMistake(path == std::string("issue/SUP-7/transitions") ? "POST" : "PUT", V + path, removes) != "");
+	}
+	// an issue that does not exist yet has nothing to lose, but a key twice is refused in every write
+	CHECK(BodyMistake("POST", V + "issue", removes) == "");
+	CHECK(BodyMistake("POST", V + "issue/bulk", R"({"issueUpdates":[{"fields":{"comment":[]}}]})") == "");
+	CHECK(BodyMistake("POST", V + "issue", R"({"fields":{},"fields":{}})") == Twice("fields"));
+	CHECK(BodyMistake("PUT", V + "issue/SUP-7/comment/1", R"({"body":1,"body":2})") == Twice("body"));
+	CHECK(BodyMistake("PUT", V + "issue/SUP-7/comment/1", "{") == UNREADABLE);
+	CHECK(BodyMistake("POST", V + "issue/SUP-7/watchers", R"("5b10ac8d82e05b22cc7d4ef5")") == "");
+	CHECK(BodyMistake("POST", V + "issue/SUP-7/votes", "") == "");
+	// reads change nothing, and GET and DELETE are decided by their method
+	CHECK(BodyMistake("POST", V + "search/jql", R"({"jql":"a","jql":"b"})") == "");
+	CHECK(BodyMistake("GET", EDIT, "{") == "");
+	CHECK(BodyMistake("DELETE", EDIT, "{") == "");
+}
+
+TEST_CASE("any body gets an answer", "[body][property]") {
+	Rng rng;
+	INFO("seed " << FuzzSeed());
+	for (int i = 0; i < FuzzRounds(5000); i++) {
+		const auto body = rng.Text({"{", "}", "[", "]", ":", ",", R"("update")", R"("comment")", R"("fields")",
+		                            R"("remove")", R"("add")", "1", "null", "\\", "\"", "\xFF", " "},
+		                           16);
+		REQUIRE_NOTHROW(BodyMistake("PUT", EDIT, body));
+	}
+}
