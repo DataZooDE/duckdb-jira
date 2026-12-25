@@ -406,8 +406,8 @@ After a lost answer the flush stops; what follows is `skipped`. *Rejected:* reco
 
 **Reading your own writes.** The ids changed in the last 10 minutes are kept per site and login, for the whole DuckDB instance: a write goes
 through `jw`, the reading often through `j`. That includes creates, `unknown` changes as soon as their id is known, and issues named in the path of a writing `jira_request`. A scan
-(way C) adds them to its listing, and DuckDB's filter and `PROJECTS` decide; `bulkfetch` leaves out the deleted ones. That works for any number of issues. While ids are
-remembered, way B is not used, and `count(*)` asks `bulkfetch` which of them exist. Where DuckDB cannot check, in
+adds them to what it lists, and DuckDB's filter and `PROJECTS` decide; `bulkfetch` leaves out the deleted ones. That works for any number of issues. Way B and `count(*)` leave
+these ids out of their search and ask `bulkfetch` for them beside it. Where DuckDB cannot check, in
 `jira_query`, the newest 50 go into `reconcileIssues`, the same on every page (J-17, J-19); with more, the README says that a query can be behind.
 *Rejected:* `reconcileIssues` everywhere (50 is one batch) and waiting until the search has caught up (it can step back, J-34).
 

@@ -568,7 +568,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
-	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids) {
+	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids, bool) {
 		return std::unique_ptr<PageSource>(new ChildBlock(scan, std::move(ids)));
 	});
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");
