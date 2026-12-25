@@ -46,6 +46,7 @@ std::string BodyOfEdit(const StagedChange &change);
 std::string BodyOfTransition(const StagedChange &change);
 std::string BodyOfComment(const StagedChange &change, const std::string &commit_id);
 std::string BodyOfWorklog(const StagedChange &change, const std::string &commit_id);
+std::string BodyOfLink(const StagedChange &change);
 
 } // namespace jira
 } // namespace duckdb

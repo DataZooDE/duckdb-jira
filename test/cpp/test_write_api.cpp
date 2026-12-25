@@ -48,6 +48,12 @@ TEST_CASE("the requests that change Jira", "[write_api]") {
 	CHECK(Write(api->Worklog("10001", "{}", true)) == "POST /rest/api/3/issue/10001/worklog?notifyUsers=false {}");
 }
 
+TEST_CASE("links", "[write_api]") {
+	auto api = Api();
+	CHECK(Write(api->Link("{}")) == "POST /rest/api/3/issueLink {}");
+	CHECK(Read(api->LinkTypes()) == "GET /rest/api/3/issueLinkType");
+}
+
 TEST_CASE("the reads that only a COMMIT needs", "[write_api]") {
 	auto api = Api();
 	CHECK(Read(api->Permissions("10000")) ==

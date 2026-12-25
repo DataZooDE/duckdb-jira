@@ -13,8 +13,15 @@
 namespace duckdb {
 
 class ExtensionLoader;
+class TableCatalogEntry;
 
 namespace jira {
+
+//! Bind data of a fixed table whose rows DuckDB may take for those of its table: UPDATE and DELETE then reach the
+//! catalog, which refuses them with its own words.
+struct EntryBind : public TableFunctionData {
+	optional_ptr<TableCatalogEntry> table;
+};
 
 //! A fixed table of the catalog besides issues.
 struct TableSpec {

@@ -89,3 +89,12 @@ def test_the_story_has_an_open_issue_that_waits_for_an_open_one(client, search):
     open_ones = set(search("statusCategory != done"))
     assert any(kind == "Blocks" and end == "inwardIssue" and other in open_ones
                for key in open_ones if key.startswith("SUP-") for kind, end, other in ends(client, key))
+
+
+@pytest.mark.assumption("J-53")
+def test_the_link_types_of_a_site(client):
+    """Each with its name and the two phrases, which a new link is named by."""
+    types = client.get(f"{API}/issueLinkType").json()["issueLinkTypes"]
+    assert [(t["name"], t["outward"], t["inward"]) for t in types][:2] == [
+        ("Blocks", "blocks", "is blocked by"), ("Relates", "relates to", "relates to")]
+    assert all(t["id"] for t in types)

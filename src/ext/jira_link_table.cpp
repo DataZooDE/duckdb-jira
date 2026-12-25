@@ -75,7 +75,7 @@ struct Batch {
 
 // ------------------------------------------------------------------ reading a block of issues
 
-struct LinkBind : public TableFunctionData {
+struct LinkBind : public EntryBind {
 	IssueScanBind issues; //!< which ones are read
 };
 

@@ -6,6 +6,7 @@
 #include "jira_names.hpp"
 #include "jira_register.hpp"
 #include "jira_write.hpp"
+#include "jira_write_children.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -71,13 +72,17 @@ optional_ptr<TableCatalogEntry> ScannedTable(optional_ptr<const FunctionData> bi
 	return bind_data ? bind_data->Cast<IssueScanBind>().table : nullptr;
 }
 
+optional_ptr<TableCatalogEntry> EntryOf(optional_ptr<const FunctionData> bind_data) {
+	return bind_data ? bind_data->Cast<EntryBind>().table : nullptr;
+}
+
 //! The callback takes its input by value on 1.5 and by reference on 2.0.
-template <class FN>
+template <class FN, class BIND>
 struct BindInfoThunk;
-template <class ARG>
-struct BindInfoThunk<BindInfo (*)(ARG)> {
+template <class ARG, class BIND>
+struct BindInfoThunk<BindInfo (*)(ARG), BIND> {
 	static BindInfo Call(ARG input) {
-		return duckdb_compat::MakeTableBindInfo(*duckdb_compat::GetBindData(input)->template Cast<IssueScanBind>().table);
+		return duckdb_compat::MakeTableBindInfo(*duckdb_compat::GetBindData(input)->template Cast<BIND>().table);
 	}
 };
 
@@ -125,7 +130,7 @@ public:
 		scan->table = this;
 		bind_data = std::move(scan);
 		auto function = IssueScan();
-		function.get_bind_info = BindInfoThunk<table_function_get_bind_info_t>::Call;
+		function.get_bind_info = BindInfoThunk<table_function_get_bind_info_t, IssueScanBind>::Call;
 		duckdb_compat::SetTableEntryGetter(function, ScannedTable);
 		return function;
 	}
@@ -182,7 +187,13 @@ public:
 	}
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override {
 		bind_data = spec.bind(context, Present(context, attached));
-		return spec.function();
+		auto function = spec.function();
+		if (const auto entry = dynamic_cast<EntryBind *>(bind_data.get())) {
+			entry->table = this;
+			function.get_bind_info = BindInfoThunk<table_function_get_bind_info_t, EntryBind>::Call;
+			duckdb_compat::SetTableEntryGetter(function, EntryOf);
+		}
+		return function;
 	}
 
 private:
@@ -399,16 +410,23 @@ public:
 		CheckWritable();
 		const auto issues = dynamic_cast<IssuesTable *>(&op.table);
 		if (!issues) {
+			if (IsChildTable(op.table)) {
+				return PlanChildInsert(planner, op, source, {Options(), nullptr});
+			}
 			NotYet("INSERT INTO", op.table);
 		}
 		return PlanIssueInsert(planner, op, source, issues->Target());
 	}
 	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &op,
 	                             PhysicalOperator &) override {
+		CheckWritable();
+		RefuseChildChange(op.table);
 		NotYet("UPDATE", op.table);
 	}
 	PhysicalOperator &PlanDelete(ClientContext &, PhysicalPlanGenerator &, LogicalDelete &op,
 	                             PhysicalOperator &) override {
+		CheckWritable();
+		RefuseChildChange(op.table);
 		NotYet("DELETE FROM", op.table);
 	}
 	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &,

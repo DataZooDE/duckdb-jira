@@ -135,6 +135,11 @@ def register(app: Flask, site) -> None:
             changes.delete(store, id_)
         return Response(status=204)
 
+    @app.get(f"{API}/issueLinkType")
+    def link_types() -> Response:
+        return jsonify({"issueLinkTypes": [{"name": name, "self": f"{request.host_url}rest/api/3/issueLinkType/{t['id']}"} | t
+                                           for name, t in LINK_TYPES.items()]})
+
     @app.post(f"{API}/issueLink")
     def add_link() -> Response:
         """The issue given as `inwardIssue` is the source: it "blocks" the other one (J-53)."""
