@@ -100,7 +100,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-58 | A list in `IN` may have 20 000 values (180 kB of JQL), and all of them count. | Measured (team), on `id` | `test_a_long_list_of_values` |
 | J-59 | `/project/search` lists only live projects unless `status` names others; an archived one carries `archived: true`. | Measured: `status=live&status=archived` is accepted, and without `status` the live ones come. **Not checked**: an archived project (the site has none), and a user who is no admin | `test_lists.py` |
 | J-60 | A board shows every sprint that was made on it. | **Not checked**. If it does not, `sprints` with a filter on `board_id` misses a sprint that is there without the filter | `boards.test` |
-| J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused, and the text for it, are **not checked** | `test_story_issues_are_put_into_a_sprint…` |
+| J-61 | A sprint is set by one number in the Sprint field, though the field reads as a list of sprints; an edit of an issue answers 204. | The number is measured (team-managed project); that a list is refused: J-125 | `test_story_issues_are_put_into_a_sprint…` |
 | J-62 | A page token of the bulk changelog goes on behind the last change it brought; it is no position. A new change, or an issue deleted between two pages, moves no other change. `fieldIds` with an unknown id answers 200. | Tested (team), on issues of the run; `fieldIds` probed (team) | `test_a_page_token_of_the_changelog…` |
 | J-63 | A new link is in the history of both ends, as `field` `Link` without a field id, the other key in `to` and a phrase in `toString` ("This work item blocks …"). It moves `updated` of both, and stays in the history when the other end is deleted. | Measured in one team-managed project. Removing a link is **not checked** | `test_links_contract.py` |
 | J-64 | `GET /status` holds the statuses of team-managed projects. A status that belongs to one has `scope.type` `PROJECT` and `scope.project.id`; a team-managed project also uses statuses without a scope. Those of a project that the login cannot see are left out. | Measured (team, 2026-12-25): every status of `/project/<key>/statuses` is in `/status`, with the same scope; of the 4 of the project, 3 have none (one of each category) and 1 has its own. Statuses of other projects are listed with theirs. **Not checked**: a hidden project (needs a second user), a company-managed project | `test_the_statuses_of_the_project_are_in_the_list…`, `test_lists.py`, `statuses.test` |
@@ -128,6 +128,24 @@ of the JSON that the proxy passed on: uncompressed, without avatar URLs. 7 runs 
 | `bulkfetch` 101 or 250, `*all` | – | 400 | – |
 
 Creating 50 issues in one request: median 22.2 s (20.8 to 23.5, 5 requests); two at a time are no slower each.
+
+## Writes
+
+Measured (team, 2026-12-25) on issues of the run, all deleted; **not** in a company-managed project or as a second user. Contract tests come with
+package 15 of [design/writes.md](design/writes.md); "mock" says that the mock has to follow. The numbers begin at 120, as J-72 to J-81 are taken elsewhere.
+
+| Id | Assumption | Status |
+|---|---|---|
+| J-120 | `issue/bulk` takes `properties` for each issue, and `bulkfetch` returns them. The created issues come in the order in which they were sent, also with a bad one in the middle. | Measured with 3 and with 50. 50 took 17 s, 3 took 1.2 s. The order is not documented |
+| J-121 | `GET .../transitions?expand=transitions.fields` gives for each transition `id`, `name`, `to`, `hasScreen`, `isAvailable`, `isConditional`, `isGlobal`, `isInitial`, `isLooped` and `fields`. `bulkfetch` with `expand: ["transitions"]` brings the transitions of many issues, without `fields`. | Measured; every transition had `hasScreen` false and no fields. One **with** a screen, and that the fields are the same for all issues of a project and type, are **not checked** |
+| J-122 | A `resolution` sent with a transition that has no screen is a 400 (`Field 'resolution' cannot be set. It is not on the appropriate screen, or unknown.`), and the status stays. The transition alone is 204 and sets `Done`; an edit of `resolution` afterwards is stored. The same transition again, in that status already, is 204. | Measured. Whether a company-managed project allows `resolution` in an edit is **not checked** |
+| J-123 | Deleting an issue with a sub-task is a 400 that names `deleteSubtasks`. Deleting an epic is 204, and its story stays without a parent. DELETE and PUT of an issue that is gone: 404, `Issue does not exist or you do not have permission to see it.` | Measured |
+| J-124 | Every answer to a logged-in write has `X-AACCOUNTID`, also 201, 204 and 404. With a wrong token it is missing, `X-Seraph-LoginReason` is `AUTHENTICATED_FAILED`, and the answer is 404 with the words of J-123, for `issue/bulk` 400 with a list of errors that names the project. | Measured for PUT, comment, worklog, transition, DELETE and `issue/bulk` |
+| J-125 | The Sprint field takes null (200) and one number (200, reads back as a list); a list is a 400, `The Sprint (id) must be a number`. | Measured. Whether null leaves closed sprints is **not checked** |
+| J-126 | `/mypermissions?projectKey=&permissions=ADMINISTER_PROJECTS,ADMINISTER` answers `permissions.<KEY>.havePermission`. | Measured; both true for the test user. Which of them `notifyUsers=false` needs is from the documentation |
+| J-127 | Time per change, one after the other (median): edit with `returnIssue` 0.51 s, comment 0.36 s, transition 0.48 s, DELETE 0.73 s. | Measured, through the proxy |
+| J-128 | `notifyUsers=false` without the right to administer the project: refused, ignored, or the edit not made. | **Not checked**; needs a second user |
+| J-129 | In a service desk project a new comment is shown to the customer, unless it has the property `sd.public.comment` with `{"internal": true}`. | **Not checked** (from Atlassian's documentation) |
 
 ## Not covered
 

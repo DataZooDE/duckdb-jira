@@ -193,6 +193,11 @@ INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': '${JIRA_STO
 ----
 RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
 
+statement error
+UPDATE jw.issues SET summary = 'x' WHERE key = getvariable('epic') RETURNING key;
+----
+RETURNING is not supported on Jira. After COMMIT see jira_last_commit()
+
 # archiving through the REST API can be as final as a delete, so this catalog does not send it
 statement error
 SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');

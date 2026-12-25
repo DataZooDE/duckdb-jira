@@ -200,10 +200,15 @@ The search answer can also carry `warnings`, among them that the result was cut 
   order. If that does not give exactly one result per row, the outcome of all rows is unknown.
 - If the connection breaks after a create was sent, it is unknown whether the issues exist. Creates are never repeated.
 - Mails (decided by the user, 2026-12-23): never by default, but no change is refused because of them. Edits and worklogs ask
-  Jira for silence (`notifyUsers=false`); if Jira clearly refuses that for lack of a right, or accepts the edit and does not make it, it is sent without. Creates, comments, transitions and
+  Jira for silence (`notifyUsers=false`) if the user may administer the project; otherwise, or if that is not known, they are sent without it from the start, so that nothing is sent twice. Creates, comments, transitions and
   deletes have no silent way and are sent. There is no limit on their number.
-- Marker (decided by the user, 2026-12-23): every created issue has a hidden property with a random commit id and its row number, no personal data,
+- Marker (decided by the user, 2026-12-23): every created issue has a hidden property with a random commit id and its number in that COMMIT, no personal data,
   so that a create whose answer was lost can be found again.
+- **What is not certain is `unknown`**, and only an answer that names our account is about the row (J-124). The rules, the reviews' findings and what was not taken from
+  them are in [design/writes.md](design/writes.md).
+- **A `resolution` that a transition does not take follows as an edit** (J-122). Refusing it, or dropping it, was rejected.
+- **A comment into a service desk is refused** until its behaviour is measured: it could reach a customer.
+- **`jira_transition`** chooses among several ways to a status. It is never used where one way exists, so that it cannot send an issue somewhere else.
 - POST and PUT can delete, merge and archive too. So `jira_request` sends them without `ALLOW_DELETE` only to paths on a list
   of harmless ones; a list of forbidden words would miss what Jira adds.
 
