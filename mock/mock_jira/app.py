@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from dataclasses import dataclass, field, replace
+from email.utils import format_datetime
 
 from flask import Flask, Response, g, jsonify, request
 
@@ -12,7 +14,7 @@ from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
-from .store import Store
+from .store import Store, now
 
 PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue",
               "projectKey", "projectId", "permissions",
@@ -100,7 +102,9 @@ def create_app(data: str = "default") -> Flask:
             response.headers.setdefault("X-RateLimit-Limit", "25")
             response.headers.setdefault("X-RateLimit-Remaining", "24")
         if g.fault:
-            return g.fault.change(response)
+            response = g.fault.change(response)
+        if not (g.fault and g.fault.spec.get("no_date")):  # the site's clock; server.py adds none
+            response.headers.setdefault("Date", format_datetime(now().replace(tzinfo=dt.timezone.utc), usegmt=True))
         return response
 
     @app.errorhandler(ApiError)

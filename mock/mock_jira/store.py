@@ -68,6 +68,7 @@ class Store:
                 self.con.execute(f"CREATE OR REPLACE TABLE {table} AS FROM seed_{table}")
             self.con.execute("CREATE OR REPLACE TABLE searchable AS FROM issue")
             self.index_lag = 0.0
+            set_clock(0)
             self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
             self.frozen = False  # the index takes nothing in until it is thawed
             self.unlisted: frozenset[int] = frozenset()  # issues that no search lists, unless it reconciles them
@@ -180,7 +181,15 @@ class Store:
                 self.con.execute("INSERT INTO searchable FROM issue WHERE id = ?", [issue_id])
 
 
+CLOCK_OFFSET = dt.timedelta()  # of the site's clock against this machine's; one mock serves one site
+
+
+def set_clock(seconds: float) -> None:
+    global CLOCK_OFFSET
+    CLOCK_OFFSET = dt.timedelta(seconds=seconds)
+
+
 def now() -> dt.datetime:
-    """UTC with milliseconds, as Jira stores it."""
-    t = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    """UTC with milliseconds, as Jira stores it, by the site's clock."""
+    t = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + CLOCK_OFFSET
     return t.replace(microsecond=t.microsecond // 1000 * 1000)

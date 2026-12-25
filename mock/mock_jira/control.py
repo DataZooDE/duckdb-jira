@@ -16,6 +16,7 @@ from .faults import Faults
 from .fields import BY_ID
 from .notify import ANSWERS
 from .render import TRANSLATIONS
+from .store import set_clock
 
 
 @dataclass
@@ -63,6 +64,8 @@ def register(app: Flask, site) -> None:
         for name, value in body.items():
             if name == "index_lag":
                 site.store.index_lag = float(value)
+            elif name == "clock_offset":
+                set_clock(float(value))
             elif name == "locale":
                 if value not in TRANSLATIONS:
                     return error(400, f"the mock speaks {' and '.join(TRANSLATIONS)}, not '{value}'")

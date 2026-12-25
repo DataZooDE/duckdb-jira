@@ -1,6 +1,8 @@
 """What the tests of jira_sync need of the mock: one test per line of docs/design/sync.md, 7."""
 
+import datetime as dt
 import json
+from email.utils import parsedate_to_datetime
 
 import pytest
 
@@ -238,3 +240,28 @@ def test_a_hidden_field_is_nowhere_until_it_is_shown_again(client, mock, search)
     assert COOLANT in field_ids(client) and fields_of(client, key, COOLANT)[COOLANT] == value
     r = mock.post("/change", json={"hide_field": "summary"})
     assert (r.status_code, r.json()["errorMessages"]) == (400, ["no custom field 'summary'"])
+
+
+# ---------------------------------------------------------------- Jira's clock
+
+def clock(response):
+    return parsedate_to_datetime(response.headers["Date"])
+
+
+def test_the_clock_of_the_site_can_differ(client, mock):
+    mock.post("/config", json={"clock_offset": -7200}).raise_for_status()
+    before = clock(client.get(f"{API}/myself"))
+    assert -7300 < (before - dt.datetime.now(dt.timezone.utc)).total_seconds() < -7100
+    change(mock, {"edit": "SUP-2", "fields": {"labels": ["late"]}})
+    written = dt.datetime.strptime(updated(client, "SUP-2"), "%Y-%m-%dT%H:%M:%S.%f%z")
+    assert before <= written <= clock(client.get(f"{API}/myself")) + dt.timedelta(seconds=1)  # Date has no milliseconds (J-74)
+    mock.post("/reset")
+    assert abs((clock(client.get(f"{API}/myself")) - dt.datetime.now(dt.timezone.utc)).total_seconds()) < 100
+
+
+@pytest.mark.parametrize("path", [f"{API}/myself", f"{API}/search/jql?jql=project%3DSUP"])
+def test_an_answer_can_come_without_date(client, mock, path):
+    mock.post("/faults", json=[{"path": path.split("?")[0], "no_date": True}]).raise_for_status()
+    first, second = client.get(path), client.get(path)
+    assert first.status_code == 200 and "Date" not in first.headers
+    assert len(second.headers.get_list("Date")) == 1

@@ -8,6 +8,8 @@ arrive), set (members of the JSON answer to replace; null removes one), delay_ms
 
 status and html answer instead of the request; with "after": true it is carried out first, and they replace its answer.
 
+no_date: the answer has no Date header.
+
 Of a create of many: elements (positions that are reported as failed, with element_status, 500 if not given, and message; with
 "after": true their issues are made all the same) and reorder (the created issues come in the opposite order). Of an edit:
 ignore (it is answered as done and changes nothing).
@@ -29,7 +31,7 @@ from .changes import check
 from .errors import ApiError, error
 
 MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke", "exact", "after", "elements",
-           "element_status", "reorder", "ignore", "omit"}
+           "element_status", "reorder", "ignore", "omit", "no_date"}
 
 
 class Fault:
