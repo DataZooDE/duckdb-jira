@@ -59,15 +59,24 @@ def link(s, kind, source, target):
 
 
 @pytest.mark.assumption("J-66")
-def test_a_bulk_fetch_of_links_takes_more_than_100_issues(writable, observe):
+def test_a_bulk_fetch_of_links_takes_100_issues(writable):
+    """More are refused, as for comments; the other fields with this limit are attachment, votes, watches and worklog."""
     s = writable
     pair = [s.create("linked, asked for often"), s.create("the other end")]
     assert link(s, "Blocks", *pair).status_code == 201
     ids = [issue["id"] for issue in pair]
-    r = s.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": ids * 51, "fields": ["issuelinks"]})  # repeated ids count (J-24)
-    observe("links.bulkfetch_takes_102_ids", r.status_code == 200)
+
+    def fetch(n, *fields):  # repeated ids count (J-24)
+        return s.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": (ids * 51)[:n], "fields": list(fields)})
+
+    r = fetch(100, "issuelinks")
     assert r.status_code == 200, r.status_code
     assert sorted((i["id"], len(i["fields"]["issuelinks"])) for i in r.json()["issues"]) == sorted((i, 1) for i in ids)
+    known = {f["id"] for f in s.get(f"{API}/field").json()}
+    limited = known & {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}
+    assert "issuelinks" in limited
+    assert {f: fetch(101, f).status_code for f in sorted(limited)} == dict.fromkeys(sorted(limited), 400)
+    assert fetch(101, "summary", "subtasks", "parent").status_code == 200
     assert [s.delete(i) for i in ids] == [204, 204]
 
 

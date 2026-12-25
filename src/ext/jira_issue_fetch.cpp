@@ -126,7 +126,9 @@ Request IssueFetch::Next() {
 }
 
 bool IssueFetch::Accept(Response &answer, LoginProof &proof, FetchedPage &page) {
-	if (answer.status == 504 && Halve()) {
+	// 400: a field with a limit that is not known here, as one of an app may have it. Another mistake stays one below.
+	const bool too_many = answer.status == 400 && asked.size() > ISSUES_OF_ANY_FIELD;
+	if ((answer.status == 504 || too_many) && Halve()) {
 		return false;
 	}
 	scan->site->CheckAnswer(request, answer);

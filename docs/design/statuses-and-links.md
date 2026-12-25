@@ -1,6 +1,6 @@
 # Design: the tables `statuses` and `links`
 
-Status: designed 2026-12-24. Slice A (`statuses`) is built and mock-verified, J-64 is measured on a team-managed project (hidden and company-managed ones are open); `links` (slice B) is built and mock-verified, J-65 to J-67, J-69 and J-71 are open. Facts marked J-x are in [assumptions.md](../assumptions.md); J-64 to J-71 are new and
+Status: designed 2026-12-24. Slice A (`statuses`) is built and mock-verified, J-64 is measured on a team-managed project (hidden and company-managed ones are open); `links` (slice B) is built; J-66, J-67 and J-69 are measured, J-65 and J-71 are open. Facts marked J-x are in [assumptions.md](../assumptions.md); J-64 to J-71 are new and
 listed in [§8](#8-assumptions-and-live-checks). *(doc)* is from Atlassian's public documents, read on 2026-12-24, and not measured.
 No Jira site was contacted for this design. It follows [duckdb-layer.md](duckdb-layer.md) and says only what is new.
 
@@ -143,14 +143,14 @@ page; with a field a page has 100 issues, and pages follow each other by token, 
 |---|---|---|
 | search with `issuelinks` | 100 | 100 |
 | ids, then `bulkfetch` of 100 | 2 or 3 + 100 | 2 or 3, then 4 at a time |
-| ids, then `bulkfetch` of up to 1000 (J-66) | 2 or 3 + 10 or more | the same |
+| ids, then `bulkfetch` of up to 1000 (not possible, J-66) | 2 or 3 + 10 or more | the same |
 
 So `links` uses the scan of `comments`: `ReadBlocks`, `IssueListing`, `IssueFetch`. A single request for a small site is part of slice 8 for all
 tables. *Rejected:* sharing the pages of a scan of `issues` in the same query. DuckDB runs the two scans separately, and a cache would
 show rows of different age.
 
-- **Blocks of 100** until J-66 is measured. The document's "multiple values" may include `issuelinks`. `RuleFor` allows 1000 for it today, so
-  `SELECT issue_links FROM j.issues` on more than 100 issues has the same question open; a refusal would be a 400, not a lost row.
+- **Blocks of 100:** Jira refuses more for `issuelinks` (J-66, measured 2026-12-25). `SELECT issue_links FROM j.issues` on more than
+  100 issues failed for the same reason and is corrected with this slice.
 - **Fields asked for:** `project` and `issuelinks`, whatever columns are read. Jira cannot send a part of a field.
 - **`statuses`:** one request; if `project_key` is read, also the list of projects, archived ones included (100 a page, and an empty page
   at the end). It is read first. A project created in between has `project_id` and no key.
@@ -290,7 +290,7 @@ already allows `/status`, `/project/<key>/statuses`, `bulkfetch` and links betwe
 | J-70 | `workItemLinkType = "<name>"` finds every issue with such a link, on either end | against the values, with several types | now; only needed to send it |
 | J-71 | With linking switched off, `issuelinks` is missing in `/field` | – | administrator |
 
-J-64 and J-67 decide about rows that are missing without an error: neither table is released without its check. J-66 only makes it faster.
+J-64 and J-67 decide about rows that are missing without an error: both are measured. J-66 failed: 100 issues are the limit.
 The proxy removes links to issues of other projects from every answer, so stories on the real site never see one.
 
 ## 9. Tests

@@ -57,15 +57,16 @@ def test_a_link_to_an_issue_that_the_login_cannot_see(client, agent, mock):
     assert mock.post("/config", json={"hidden_ends": "gone"}).status_code == 400
 
 
-@pytest.mark.assumption("J-66")  # not measured: whether issuelinks "returns multiple values"
-def test_links_can_count_as_multiple_values(client, mock):
-    def status():
-        body = {"issueIdsOrKeys": ["DEV-1"] * 101, "fields": ["project", "issuelinks"]}
+@pytest.mark.assumption("J-66")
+def test_links_are_fetched_for_100_issues_at_a_time(client, mock):
+    def status(count, field):
+        body = {"issueIdsOrKeys": ["DEV-1"] * count, "fields": ["project", field]}
         return client.post(f"{API}/issue/bulkfetch", json=body).status_code
 
-    assert status() == 200
-    configure(mock, links_multi_valued=True)
-    assert status() == 400
+    assert [status(n, "issuelinks") for n in (100, 101)] == [200, 400]
+    assert status(101, "summary") == 200
+    configure(mock, multi_valued=["summary"])  # such as a field of an app that is not known here
+    assert [status(n, "summary") for n in (100, 101)] == [200, 400]
 
 
 @pytest.mark.assumption("J-71")  # not measured

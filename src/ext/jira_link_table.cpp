@@ -85,7 +85,7 @@ struct Reading : public Fetching {
 	        const vector<ColumnIndex> &indexes)
 	    : Fetching(site, bind.issues.attached.options.projects, asked), context(context) {
 		fields = {"project", "issuelinks"}; // the project also for project_key
-		rule = BlockRule {100, 100};        // whether issuelinks allows more is not measured (J-66)
+		rule = BlockRule {ISSUES_OF_ANY_FIELD, ISSUES_OF_ANY_FIELD}; // issuelinks allows no more (J-66)
 		std::unordered_set<idx_t> read;
 		for (auto &index : indexes) {
 			const auto column = index.IsVirtualColumn() ? nullptr : &Columns()[index.GetPrimaryIndex()];

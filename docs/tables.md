@@ -72,8 +72,8 @@ side. A row reads from left to right, as `DEV-4` `blocks` `DEV-6` and `DEV-6` `i
   real site). If Jira names a link without naming the other end, `direction`, `relation`, `linked_issue_id` and
   `linked_issue_key` are NULL.
 - `count(*)` counts most links twice. `count(DISTINCT id)` counts each once.
-- Jira does not say how many links an issue has, so a list that Jira cut short could not be told from a whole one (not
-  yet checked on a real site).
+- Jira does not say how many links an issue has, so a list that Jira cut short could not be told from a whole one. An issue
+  with 60 links was read whole on a real site; more were not tried.
 - Sub-tasks and parents are not links: they are in `issues.parent`. Web links are not in the table.
 - The two ends are read at different times: a link made or removed meanwhile can be there from one end only.
 

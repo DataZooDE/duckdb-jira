@@ -289,12 +289,14 @@ The search answer can also carry `warnings`, among them that the result was cut 
   issue that the row comes from. With one row per link, `source_key = 'HR-1'` would read HR-1, and lose a link that is
   visible from its other end, without an error.
 - **Nothing about the other end is sent**, for the same reason.
-- **Blocks of 100 issues** until J-66 is measured.
+- **Blocks of 100 issues:** Jira refuses more for `issuelinks` (J-66). The same limit was missing for the column
+  `issue_links` of `issues`: with more than 100 issues the query failed. For a field that has the limit without being known
+  here, a refused block is asked for again in halves.
 - **Without the field `issuelinks` on the site it is an error**, also when no issue can match: an empty table would read
   as "nothing is linked". The list of fields is the one that `issues` uses, read again after `jira_metadata_ttl`.
 - **An issue that comes without the field has no rows**; `issues.issue_links` is NULL there.
 - **The other end's summary, status and type are no columns:** with `PROJECTS` they would be content from outside.
-- **Not released before J-67 is checked:** nothing would say that Jira cut a list of links short.
+- **60 links of one issue came whole** (J-67). Nothing would say that Jira cut a longer list short.
 - **A block reader of its own**, not shared with comments: it has no own lists, no second look and no refused list.
 
 ## Comments and worklogs (package 4A)

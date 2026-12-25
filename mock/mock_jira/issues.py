@@ -19,7 +19,7 @@ from .write_fields import FieldError, FieldWriter, check_document, parse_time
 
 NOT_FOUND = "Issue does not exist or you do not have permission to see it."
 MAX_CREATE = 50
-MULTI_VALUED = {"comment", "worklog", "attachment"}
+MULTI_VALUED = {"attachment", "comment", "issuelinks", "votes", "watches", "worklog"}  # measured for all fields of a site (J-66)
 SLOW_EXPANDS = {"changelog", "editmeta", "operations", "renderedFields", "transitions", "versionedRepresentations"}
 
 
@@ -236,9 +236,8 @@ def register(app: Flask, site) -> None:
         known_members(sent, "issueIdsOrKeys", "fields", "expand", "properties", "fieldsByKeys")
         ids, names = [str(i) for i in sent.get("issueIdsOrKeys", [])], sent.get("fields") or []
         known_fields(names)
-        eligible = (0 < len(names) <= 100 and not any(n.startswith(("*", "-")) or n in MULTI_VALUED for n in names)
-                    and not SLOW_EXPANDS & set(sent.get("expand") or [])
-                    and not (site.control.links_multi_valued and "issuelinks" in names))
+        eligible = (0 < len(names) <= 100 and not any(n.startswith(("*", "-")) or n in MULTI_VALUED | site.control.multi_valued for n in names)
+                    and not SLOW_EXPANDS & set(sent.get("expand") or []))
         limit = 1000 if eligible else 100
         if not 0 < len(ids) <= limit:
             raise BareError(400, f"You are requesting to load too many issues. You may only load a maximum of {limit:,} issues by ID "
