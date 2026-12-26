@@ -1,7 +1,9 @@
 // ATTACH '<site>' AS j (TYPE jira, SECRET j, ...): a site as a catalog with one schema, main.
 #include "jira_catalog.hpp"
+#include "jira_gateway.hpp"
 #include "jira_issue_scan.hpp"
 #include "jira_json.hpp"
+#include "jira_login_text.hpp"
 #include "jira_metadata.hpp"
 #include "jira_names.hpp"
 #include "jira_register.hpp"
@@ -756,6 +758,10 @@ unique_ptr<Catalog> Attach(optional_ptr<StorageExtensionInfo>, ClientContext &co
 	}
 	if (request.delete_without_write) {
 		throw BinderException("ATTACH: ALLOW_DELETE needs READ_ONLY false");
+	}
+	const auto &login = attached.site->Login();
+	if (request.access != Access::READ_ONLY && !MayWrite(login.granted_scope)) {
+		throw BinderException(OnlyReads({LoginKindOf(login.provider), login.secret_name, login.granted_scope}));
 	}
 	attached.options.access = request.access;
 	attached.options.rich_text = request.rich_text;

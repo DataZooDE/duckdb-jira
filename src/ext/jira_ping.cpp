@@ -53,7 +53,8 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	auto answer = site->Ask(context, site->Api().Myself());
 	const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
 
-	// a refused login is what this function is asked about; everything else that is wrong is an error with its text
+	// a refused login is what this function is asked about; everything else that is wrong is an error with its text.
+	// So is a login without a token: SiteOf and Ask have thrown the reason, as the site was never asked
 	const bool ok = answer.status != 401 && answer.status != 403;
 	Value id(LogicalType::VARCHAR), name(LogicalType::VARCHAR), zone(LogicalType::VARCHAR);
 	if (ok) {
@@ -86,7 +87,7 @@ void RegisterPing(ExtensionLoader &loader) {
 	description.parameter_names = {"secret"};
 	description.description =
 	    "One request with the login of a TYPE jira secret: who it is and in which time zone; ok is false if the site "
-	    "refuses the login.";
+	    "refuses the login. An error if there is no login to ask with.";
 	description.examples = {"SELECT ok, user_name FROM jira_ping('j')"};
 	description.categories = {"jira"};
 	info.descriptions.push_back(std::move(description));
