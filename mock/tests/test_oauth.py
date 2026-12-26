@@ -252,7 +252,14 @@ def test_a_used_refresh_token_ends_the_login_after_the_leeway(web, mock):
 def test_a_bad_refresh_token(web):
     r = refresh(web, "nonsense")
     assert r.status_code == 403
-    assert r.json() == {"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."}
+    assert r.json() == {"error": "unauthorized_client", "error_description": "refresh_token is invalid"}
+
+
+@pytest.mark.assumption("J-189")
+def test_a_bad_refresh_token_with_a_wrong_client_secret(web):
+    r = web.post("/oauth/token", json={"client_id": "mock-app", "client_secret": "wrong", "grant_type": "refresh_token",
+                                       "refresh_token": "nonsense"})
+    assert r.status_code == 403 and r.json()["error"] == "unauthorized_client"
 
 
 @pytest.mark.assumption("J-175")
@@ -399,6 +406,15 @@ def test_the_scopes_of_boards_and_sprints(web, mock):
     assert r.status_code == 401
     access = login(mock, scope=f"{boards} read:sprint:jira-software")["access_token"]
     assert through(web, access, "GET", f"/rest/agile/1.0/board/{found[0]['id']}/sprint").status_code != 401
+
+
+@pytest.mark.assumption("J-192")
+def test_the_search_for_priorities_is_for_administrators(web, mock):
+    access = login(mock)["access_token"]
+    r = through(web, access, "GET", f"{API}/priority/search")
+    assert r.status_code == 401 and r.json() == SCOPE_TEXT
+    assert through(web, access, "GET", f"{API}/priority").status_code == 200
+    assert through(web, access, "GET", f"{API}/resolution/search").status_code == 200
 
 
 @pytest.mark.assumption("J-180")

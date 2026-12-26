@@ -46,7 +46,8 @@ public:
 		case SiteList::ISSUE_TYPES:
 			return Whole("/issuetype", start_at);
 		case SiteList::PRIORITIES:
-			return Get(API + ("/priority/search" + Page(start_at, 50)));
+			// behind the gateway the search is for administrators; the deprecated list is not (J-192)
+			return HasPages(what) ? Get(API + ("/priority/search" + Page(start_at, 50))) : Whole("/priority", start_at);
 		case SiteList::RESOLUTIONS:
 			return Get(API + ("/resolution/search" + Page(start_at, 50)));
 		case SiteList::PROJECTS:
@@ -57,6 +58,10 @@ public:
 			return Get(AGILE + ("/board" + Page(start_at, 50)));
 		}
 		throw std::logic_error("jira: an unknown list");
+	}
+	bool HasPages(SiteList what) const override {
+		return what != SiteList::STATUSES && what != SiteList::ISSUE_TYPES &&
+		       (what != SiteList::PRIORITIES || base.prefix.empty());
 	}
 	Request Search(const SearchRequest &search) const override {
 		RequestBody body;

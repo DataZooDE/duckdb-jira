@@ -157,7 +157,7 @@ def test_a_token_request_that_is_refused(web, mock, change):
 
 def test_the_answer_to_a_made_up_token_is_atlassians(web):
     r = token(web, grant_type="refresh_token", refresh_token=MADE_UP)
-    assert (r.status_code, r.json()["error"]) == (403, "invalid_grant")
+    assert (r.status_code, r.json()["error"]) == (403, "unauthorized_client")
     assert web.get(f"{GATEWAY}{API}/myself", headers={"Authorization": f"Bearer {MADE_UP}"}).status_code == 401
 
 

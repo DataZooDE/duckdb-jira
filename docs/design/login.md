@@ -599,6 +599,14 @@ By hand, with one consent in the browser, on the test site, through `oauth_probe
 
 `cd mock && uv run python contract/oauth_probe.py` asks for four sign-ins in the browser; `--long` adds what needs an hour. The probe talks to the contract proxy only, and so can the extension. The proxy alone has the app's secret and the tokens, and gives placeholders for them. Besides the test site it asks two servers: `auth.atlassian.com` for tokens, and `api.atlassian.com` for the list of sites and for requests under the test site's cloud id. The API token of the test user never goes there, a user's token never to the site itself, and the rules for the test project hold for both. M-14k, M-14l and M-13 are not in the probe.
 
+**Run on 2026-12-26:** M-14a to M-14j and M-14m are answered, with the results in [assumptions.md](../assumptions.md), J-171 to J-192. As assumed, but for three points:
+
+- `/priority/search` is refused, as it needs the permission of an administrator. Behind the gateway the extension reads the deprecated `/priority`, whose permission every login has (J-192). If Atlassian removes it, a filter on `priority` by name or id needs another way there.
+- A made-up access token gets plain text and no JSON. A read renews for it, a write does not (section 5). Whether an *expired* token gets the same is open; the write path is decided with that answer.
+- Boards and sprints need the granular scopes, all else works with the three classic ones.
+
+Open: an expired token, two refreshes at the same moment, a wrong client secret with a good refresh token, consent for a second site, M-14k, M-14l and M-13.
+
 | # | Question | If not as assumed |
 |---|---|---|
 | M-14a | Is `http://localhost:65000/` accepted as a callback URL and matched exactly? | another default for `REDIRECT_URI`, or pasting only |

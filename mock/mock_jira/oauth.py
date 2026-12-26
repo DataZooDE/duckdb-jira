@@ -47,7 +47,8 @@ ISSUE = rf"{API}/issue/[^/]+"
 SCOPES = (
     ("GET", rf"{API}/(myself|users/search)", USER),
     ("GET", rf"{API}/(serverInfo|field|mypermissions|status|priority|resolution|issuetype|issueLinkType)", READ),
-    ("GET", rf"{API}/(priority|resolution)/search", READ),
+    ("GET", rf"{API}/priority/search", frozenset({"manage:jira-configuration"})),  # J-192
+    ("GET", rf"{API}/resolution/search", READ),
     ("GET", rf"{API}/project/(search|[^/]+(/(versions|version|components|statuses))?)", READ),
     ("GET POST", rf"{API}/search(/jql)?", READ),
     ("POST", rf"{API}/(search/approximate-count|jql/parse|issue/bulkfetch|changelog/bulkfetch)", READ),
@@ -159,6 +160,10 @@ class OAuth:
                 out["refresh_token"] = refresh
             return out
 
+    def knows(self, refresh_token: str) -> bool:
+        with self.lock:
+            return any(refresh_token in login.refresh for login in self.logins)
+
     def refreshed(self, token: str) -> dict[str, Any] | None:
         """The new tokens, or None: unknown, revoked, or used too long ago, which ends the login."""
         with self.lock:
@@ -256,6 +261,11 @@ def refused(settings: Settings) -> Response:
     if settings.missing_token == "html":
         return Response("<html><body><h1>401 Authorization Required</h1></body></html>", 401, mimetype="text/html")
     return Response(json.dumps({"code": 401, "message": "Unauthorized"}), 401, mimetype="application/json")
+
+
+def unknown_refresh() -> Response:
+    """A refresh token that never was one (J-175); one that has ended is an invalid_grant."""
+    return refusal(403, "unauthorized_client", "refresh_token is invalid")
 
 
 def scope_missing() -> Response:
@@ -371,10 +381,14 @@ def register(app: Flask, site) -> None:
             # a refresh token of another app is as bad as any unknown one
             if grant == "refresh_token" and (sent.get("client_id"), sent.get("client_secret")) == (SERVICE_CLIENT, SERVICE_SECRET):
                 return refusal(403, "invalid_grant", "Unknown or invalid refresh token.")
+            if grant == "refresh_token" and not oauth().knows(sent.get("refresh_token", "")):
+                return unknown_refresh()
             return refusal(401, "invalid_client", "Client authentication failed.")
         if grant == "client_credentials":
             return jsonify(oauth().service_token())
         if grant == "refresh_token":
+            if not oauth().knows(sent.get("refresh_token", "")):
+                return unknown_refresh()
             out = oauth().refreshed(sent.get("refresh_token", ""))
             return jsonify(out) if out else refusal(403, "invalid_grant", "Unknown or invalid refresh token.")
         with oauth().lock:
