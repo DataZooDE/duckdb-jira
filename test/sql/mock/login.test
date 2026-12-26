@@ -154,10 +154,11 @@ FROM kept('me');
 ----
 true	true	true	true	true	true
 
+# epoch(now()) would need the extension icu on DuckDB 1.5
 # the access token is good for an hour, and the next statement uses it instead of asking for another
 query I
 SELECT regexp_extract(secret_string, 'expires_at=([0-9]+)', 1)::BIGINT
-  BETWEEN floor(epoch(now()))::BIGINT + 3500 AND floor(epoch(now()))::BIGINT + 3600
+  BETWEEN epoch_ms(now()) // 1000 + 3500 AND epoch_ms(now()) // 1000 + 3600
 FROM kept('me');
 ----
 true

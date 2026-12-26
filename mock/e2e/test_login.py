@@ -46,6 +46,7 @@ class LoginServer(Server):
         super().__init__()
         self.ahead = 0
         self.unwatched()
+        self.callbacks: list[str] = []
         self.secret: set[str] = {APP_SECRET}  # all that nobody may ever see
         self.app, self.httpd.app = self.httpd.app, self._serve
 
@@ -81,6 +82,12 @@ class LoginServer(Server):
     def configure(self, **settings) -> None:
         self.control.post("/__mock/config", json=settings).raise_for_status()
 
+    def register(self, port: int) -> str:
+        """One more callback URL of the app."""
+        self.callbacks.append(f"http://localhost:{port}/")
+        self.configure(oauth={"callback_urls": self.callbacks})
+        return self.callbacks[-1]
+
     def later(self, seconds: int) -> None:
         """The site's clock goes ahead. The computers here do not notice, so they find out by a 401."""
         self.ahead += seconds
@@ -106,10 +113,10 @@ def free_port() -> int:
 class Computer:
     """Processes that share a folder of stored secrets, and nothing else of this machine."""
 
-    def __init__(self, url: str, home: Path, browser: Path = BROWSER) -> None:
+    def __init__(self, server: LoginServer, home: Path, browser: Path = BROWSER) -> None:
         self.home, self.secrets, self.port = home, home / "secrets", free_port()
-        self.secret = (f"CREATE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '{url}',\n"
-                       f"  CLIENT_ID 'mock-app', CLIENT_SECRET '{APP_SECRET}', REDIRECT_URI 'http://localhost:{self.port}/',\n"
+        self.secret = (f"CREATE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '{server.url}',\n"
+                       f"  CLIENT_ID 'mock-app', CLIENT_SECRET '{APP_SECRET}', REDIRECT_URI '{server.register(self.port)}',\n"
                        "  OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');\n")
         self.start_of_all = (f"LOAD '{os.environ['EXT']}';\nSET jira_allow_insecure_loopback = true;\n"
                              f"SET secret_directory = '{self.secrets}';\n"
@@ -151,7 +158,7 @@ class Computer:
 
 @pytest.fixture
 def computer(server, tmp_path):
-    return Computer(server.url, tmp_path)
+    return Computer(server, tmp_path)
 
 
 class Session:
@@ -544,7 +551,7 @@ def listening(port: int) -> bool:
 def test_ctrl_c_while_waiting_for_the_browser_frees_the_port(server, tmp_path):
     silent = tmp_path / "silent"
     silent.symlink_to(BROWSER)  # under this name it does nothing
-    computer = Computer(server.url, tmp_path, silent)
+    computer = Computer(server, tmp_path, silent)
     p = computer.start(computer.secret + "CALL jira_login('me');")
     try:
         wait_for(lambda: listening(computer.port))
@@ -558,7 +565,7 @@ def test_ctrl_c_while_waiting_for_the_browser_frees_the_port(server, tmp_path):
     assert p.returncode != 0
     assert not listening(computer.port)
     # the next one has the port, and nothing is left of the first
-    again = Computer(server.url, tmp_path)
+    again = Computer(server, tmp_path)
     again.port = computer.port
     assert again.ok("SELECT user_name FROM jira_login('me');") == "Mara Lindqvist"
 
