@@ -17,12 +17,15 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/storage/object_cache.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
 #include "duckdb_compat.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 
 #ifndef _WIN32
@@ -63,6 +66,9 @@ string Reason(const oauth2::OAuthError &error) {
 
 struct LoginBind : public TableFunctionData {
 	string secret;
+	bool open_browser = true;
+	bool has_address = false;
+	string address; //!< redirect_url: where the browser of another computer ended
 };
 
 struct LoginState : public GlobalTableFunctionState {
@@ -76,6 +82,18 @@ unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, ve
 	}
 	auto bind = make_uniq<LoginBind>();
 	bind->secret = input.inputs[0].ToString();
+	for (auto &parameter : input.named_parameters) {
+		if (parameter.second.IsNull()) {
+			continue;
+		}
+		const auto name = StringUtil::Lower(duckdb_compat::Str(parameter.first));
+		if (name == "open_browser") {
+			bind->open_browser = BooleanValue::Get(parameter.second);
+		} else if (name == "redirect_url") {
+			bind->has_address = true;
+			bind->address = parameter.second.ToString();
+		}
+	}
 	types = vector<LogicalType>(7, LogicalType::VARCHAR);
 	duckdb_compat::AssignBindNames(names,
 	                               {"secret", "site", "user_id", "user_name", "granted_scope", "stored_in", "url"});
@@ -91,6 +109,57 @@ Value Setting(ClientContext &context, const char *name) {
 	duckdb_compat::TryGetContextSetting(context, name, value);
 	return value;
 }
+
+int64_t TimeoutSeconds(ClientContext &context) {
+	return MinValue(Setting(context, "jira_login_timeout").GetValue<int64_t>(), LONGEST_WAIT);
+}
+
+//! What jira_login(secret, open_browser := false) leaves for the call that brings the address.
+struct Waiting {
+	oauth2::PendingLogin pending;
+	StoredLogin::Content before; //!< the secret as it was when the login began
+	std::chrono::steady_clock::time_point since;
+};
+
+//! The logins of this DuckDB instance that wait for an address, one per secret.
+class WaitingLogins : public ObjectCacheEntry {
+public:
+	static string ObjectType() {
+		return "jira_waiting_logins";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx(); // never evicted
+	}
+
+	static shared_ptr<WaitingLogins> Of(ClientContext &context) {
+		return ObjectCache::GetObjectCache(context).GetOrCreate<WaitingLogins>(ObjectType());
+	}
+
+	//! A login that was waiting for this secret is forgotten.
+	void Put(const string &secret, Waiting waiting) {
+		std::lock_guard<std::mutex> guard(lock);
+		by_secret[StringUtil::Lower(secret)] = std::move(waiting);
+	}
+
+	//! Once, whatever becomes of it. False: none.
+	bool Take(const string &secret, Waiting &waiting) {
+		std::lock_guard<std::mutex> guard(lock);
+		const auto found = by_secret.find(StringUtil::Lower(secret));
+		if (found == by_secret.end()) {
+			return false;
+		}
+		waiting = std::move(found->second);
+		by_secret.erase(found);
+		return true;
+	}
+
+private:
+	std::mutex lock;
+	std::map<string, Waiting> by_secret;
+};
 
 //! What the secret asks for, and offline_access.
 string AskedScope(const string &wanted) {
@@ -142,15 +211,20 @@ void OpenBrowser(ClientContext &context, const string &url) {
 	}
 }
 
+//! L10: the redirect says why there is no code.
+[[noreturn]] void RefusedByTheUser(const oauth2::LoginError &e) {
+	Fail("Atlassian refused the login (" + (e.error.Known() ? Reason(e.error) : string("an OAuth error")) + ")");
+}
+
 //! Listens on the callback URL, opens the browser and waits for the redirect of this login.
 string CodeFromBrowser(ClientContext &context, const Credentials &login, const oauth2::PendingLogin &pending,
                        oauth2::LoopbackListener &listener) {
 	OpenBrowser(context, pending.url);
 
-	const auto seconds = Setting(context, "jira_login_timeout").GetValue<int64_t>();
+	const auto seconds = TimeoutSeconds(context);
 	const http::QueryCanceller query(context);
 	auto canceller = query.Get();
-	canceller.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(MinValue(seconds, LONGEST_WAIT));
+	canceller.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
 	try {
 		return listener.Wait(pending, "Atlassian", canceller);
 	} catch (oauth2::LoginError &e) {
@@ -163,7 +237,19 @@ string CodeFromBrowser(ClientContext &context, const Credentials &login, const o
 			     " seconds. Open the address printed above in a browser on this computer, or use jira_login(" +
 			     Literal(login.secret_name) + ", open_browser := false)");
 		}
-		Fail("Atlassian refused the login (" + (e.error.Known() ? Reason(e.error) : string("an OAuth error")) + ")");
+		RefusedByTheUser(e);
+	}
+}
+
+//! The second step without a browser here: the code in the address that the user has copied.
+string CodeFromPasted(const string &address, const oauth2::PendingLogin &pending, const string &secret) {
+	try {
+		return oauth2::CodeFromAddress(pending, "Atlassian", address);
+	} catch (std::invalid_argument &) {
+		Fail("this address does not belong to the login that was started. Start again with jira_login(" +
+		     Literal(secret) + ", open_browser := false)");
+	} catch (oauth2::LoginError &e) {
+		RefusedByTheUser(e);
 	}
 }
 
@@ -288,6 +374,14 @@ User UserOf(ClientContext &context, LoginHttp &atlassian, const GrantedSite &sit
 	return user;
 }
 
+//! The one row of the answer.
+void Report(DataChunk &output, const vector<Value> &row) {
+	for (idx_t i = 0; i < row.size(); i++) {
+		output.data[i].SetValue(0, row[i]);
+	}
+	duckdb_compat::SetChildCardinality(output, 1);
+}
+
 void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &state = input.global_state->Cast<LoginState>();
 	if (state.done) {
@@ -295,7 +389,8 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 		return;
 	}
 	state.done = true;
-	const auto &secret = input.bind_data->Cast<LoginBind>().secret;
+	const auto &bind = input.bind_data->Cast<LoginBind>();
+	const auto &secret = bind.secret;
 	const auto external = Setting(context, "enable_external_access");
 	if (!external.IsNull() && !BooleanValue::Get(external)) {
 		throw PermissionException("jira_login: enable_external_access is false in this session: no browser is started "
@@ -331,7 +426,27 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 
 	oauth2::PendingLogin pending;
 	string code;
-	{
+	if (bind.has_address) {
+		Waiting waiting;
+		if (!WaitingLogins::Of(context)->Take(secret, waiting) ||
+		    std::chrono::steady_clock::now() - waiting.since > std::chrono::seconds(TimeoutSeconds(context))) {
+			Fail("no login of secret " + Literal(secret) + " is waiting for an address. Start with jira_login(" +
+			     Literal(secret) + ", open_browser := false)");
+		}
+		// before the new secret's client secret meets the old one's code
+		if (before.options != waiting.before.options || before.login.login_id != waiting.before.login.login_id) {
+			Fail("secret " + Literal(secret) + " was changed during the login. Run it again");
+		}
+		before = waiting.before;
+		pending = waiting.pending;
+		code = CodeFromPasted(bind.address, pending, secret);
+	} else if (!bind.open_browser) {
+		pending = oauth2::StartLogin(provider, client, login.redirect_uri);
+		WaitingLogins::Of(context)->Put(secret, {pending, before, std::chrono::steady_clock::now()});
+		const Value none(LogicalType::VARCHAR);
+		Report(output, {Value(secret), Value(login.origin.Base()), none, none, none, none, Value(pending.url)});
+		return;
+	} else {
 		// the port is ours before anybody is sent to it, and free again after this block, however it ends
 		unique_ptr<oauth2::LoopbackListener> listener;
 		try {
@@ -370,17 +485,8 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	record.tokens.expires_at = http::Clock::System().UnixSeconds() + tokens.expires_in;
 	stored->SignIn(before, record);
 
-	const vector<Value> row {Value(secret),
-	                         Value(login.origin.Base()),
-	                         Value(user.account_id),
-	                         Value(user.name),
-	                         Value(record.granted_scope),
-	                         Value(stored->Storage()),
-	                         Value(LogicalType::VARCHAR)};
-	for (idx_t i = 0; i < row.size(); i++) {
-		output.data[i].SetValue(0, row[i]);
-	}
-	duckdb_compat::SetChildCardinality(output, 1);
+	Report(output, {Value(secret), Value(login.origin.Base()), Value(user.account_id), Value(user.name),
+	                Value(record.granted_scope), Value(stored->Storage()), Value(LogicalType::VARCHAR)});
 }
 
 } // namespace
@@ -388,11 +494,15 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 void RegisterLogin(ExtensionLoader &loader) {
 	TableFunction function(LOGIN, {LogicalType::VARCHAR}, Scan, Bind, Init);
 	duckdb_compat::NameParameters(function, {"secret"});
+	duckdb_compat::AddNamedParameter(function, "open_browser", LogicalType::BOOLEAN);
+	duckdb_compat::AddNamedParameter(function, "redirect_url", LogicalType::VARCHAR);
 	CreateTableFunctionInfo info(function);
 	FunctionDescription description;
 	description.parameter_names = {"secret"};
-	description.description = "Signs in for a secret of PROVIDER oauth_authorization_code in a browser, and keeps the "
-	                          "login in the secret.";
+	description.description =
+	    "jira_login(secret, open_browser := true, redirect_url := NULL): signs in for a secret of PROVIDER "
+	    "oauth_authorization_code in a browser and keeps the login in the secret. Without a browser on this computer, "
+	    "open_browser := false returns the address to open, and redirect_url := <where the browser ended> finishes.";
 	description.examples = {"CALL jira_login('j')"};
 	description.categories = {"jira"};
 	info.descriptions.push_back(std::move(description));

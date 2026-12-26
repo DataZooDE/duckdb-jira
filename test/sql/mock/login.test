@@ -422,6 +422,183 @@ SELECT stored_in FROM jira_login('locked');
 ----
 local_file
 
+# --- without a browser on this computer: open_browser := false, and the address the browser ended on
+
+statement ok
+CREATE SECRET paste (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+# the address to open: all that Atlassian wants, offline_access added once, no PKCE, and the default callback URL
+statement ok
+CREATE SECRET plain (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', OAUTH_SCOPE 'offline_access read:jira-work');
+
+query IIIIIII
+SELECT secret, site, user_id, user_name, granted_scope, stored_in,
+  url LIKE '${JIRA_MOCK_URL}/authorize?%' FROM jira_login('paste', open_browser := false);
+----
+paste	${JIRA_MOCK_URL}	NULL	NULL	NULL	NULL	true
+
+statement ok
+SET VARIABLE url = (SELECT url_decode(url) FROM jira_login('paste', open_browser := false));
+
+query IIIIIII
+SELECT u LIKE '%audience=api.atlassian.com%', u LIKE '%prompt=consent%', u LIKE '%response_type=code%',
+  u LIKE '%client_id=mock-app&%', u LIKE '%scope=read:jira-work read:jira-user offline_access&%',
+  u LIKE '%redirect_uri=${JIRA_MOCK_CALLBACK}&%', u LIKE '%code_challenge%' OR u LIKE '%mock-app-secret%'
+FROM (SELECT getvariable('url') AS u);
+----
+true	true	true	true	true	true	false
+
+query II
+SELECT len(regexp_extract_all(url_decode(url), 'offline_access')), url_decode(url) LIKE '%redirect_uri=http://localhost:65000/&%'
+FROM jira_login('plain', open_browser := false);
+----
+1	true
+
+# (the test's browser: it leaves the address it would end on, and nobody gets it)
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/save';
+
+statement ok
+SET GLOBAL jira_login_timeout = 1;
+
+statement error
+CALL jira_login('paste');
+----
+no answer from the browser
+
+statement ok
+SET GLOBAL jira_login_timeout = 30;
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+statement ok
+SET VARIABLE saved = (SELECT trim(content, chr(10)) FROM read_text('${JIRA_MOCK_WORK}/address'));
+
+# the saved address, with the state of the login that is waiting
+statement ok
+CREATE MACRO pasted(u) AS regexp_replace(getvariable('saved'), 'state=[^&]*',
+  'state=' || regexp_extract(u, 'state=([^&]+)', 1));
+
+# L13: nothing is waiting for an address
+statement error
+CALL jira_login('me', redirect_url := getvariable('saved'));
+----
+<REGEX>:IO Error: jira_login: no login of secret 'me' is waiting for an address\. Start with jira_login\('me', open_browser := false\)\n?
+
+# L14: the address of another login, without a state, with two, or none at all; each ends the waiting one
+foreach address getvariable('saved') regexp_replace(getvariable('saved'),'[?&]state=[^&]*','') pasted(getvariable('url'))||'&state=again' 'http://localhost/' ''
+
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement error
+CALL jira_login('paste', redirect_url := ${address});
+----
+<REGEX>:IO Error: jira_login: this address does not belong to the login that was started\. Start again with jira_login\('paste', open_browser := false\)\n?
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+<REGEX>:IO Error: jira_login: no login of secret 'paste' is waiting for an address\. Start with jira_login\('paste', open_browser := false\)\n?
+
+endloop
+
+# L10, from the pasted address
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement error
+CALL jira_login('paste', redirect_url := '${JIRA_MOCK_CALLBACK}?error=access_denied&error_description=No+thanks.&state='
+  || regexp_extract(getvariable('url'), 'state=([^&]+)', 1));
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(access_denied: No thanks\)\n?
+
+# L13: too late
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/silent';
+
+statement ok
+SET GLOBAL jira_login_timeout = 1;
+
+statement error
+CALL jira_login('me');
+----
+no answer from the browser
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+no login of secret 'paste' is waiting for an address
+
+statement ok
+SET GLOBAL jira_login_timeout = 30;
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+# L16: replaced between the two steps; nothing is sent
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement ok
+CREATE OR REPLACE SECRET paste (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}',
+  OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
+
+statement ok
+SET VARIABLE tokens = (SELECT count(*) FROM asked() WHERE path = '/oauth/token');
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+<REGEX>:IO Error: jira_login: secret 'paste' was changed during the login\. Run it again\n?
+
+query I
+SELECT count(*) - getvariable('tokens') FROM asked() WHERE path = '/oauth/token';
+----
+0
+
+# the login, in two steps
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement ok
+BEGIN;
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+jira_login cannot run inside a transaction: COMMIT or ROLLBACK first
+
+statement ok
+ROLLBACK;
+
+query IIIIIII
+SELECT secret, site, user_id, user_name, granted_scope, stored_in, url
+FROM jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+paste	${JIRA_MOCK_URL}	712020:a0000001	Mara Lindqvist	read:jira-user read:jira-work	memory	NULL
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+no login of secret 'paste' is waiting for an address
+
+# a code works once (L11)
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(invalid_grant: Invalid authorization code\)\. Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret 'paste'\n?
+
 # --- DuckDB's HTTP log has the requests, and no code, token, state or client secret
 
 query I
@@ -444,6 +621,11 @@ SET enable_external_access = false;
 
 statement error
 CALL jira_login('me');
+----
+Permission Error: jira_login: enable_external_access is false in this session: no browser is started and nothing is sent
+
+statement error
+CALL jira_login('paste', open_browser := false);
 ----
 Permission Error: jira_login: enable_external_access is false in this session: no browser is started and nothing is sent
 
