@@ -34,7 +34,7 @@ from .changes import check
 from .errors import ApiError, error
 
 MEMBERS = {"path", "method", "times", "skip", "status", "headers", "message", "html", "drop", "cut", "set", "delay_ms", "issue_errors", "do", "revoke", "exact", "after", "elements",
-           "element_status", "reorder", "ignore", "omit", "no_date"}
+           "element_status", "reorder", "ignore", "omit", "no_date", "json"}
 
 
 class Fault:
@@ -74,6 +74,8 @@ class Fault:
             response.set_data(response.get_data()[:self.spec["cut"]])
         if "status" not in self.spec and "html" not in self.spec:
             response.headers.update(self.spec.get("headers", {}))
+        if "json" in self.spec and response.is_json:  # the whole answer, also one that "set" cannot change: a list
+            response.set_data(json.dumps(self.spec["json"]))
         if "set" in self.spec and response.is_json:
             body = response.get_json() | self.spec["set"]
             response.set_data(json.dumps({k: v for k, v in body.items() if v is not None}))
