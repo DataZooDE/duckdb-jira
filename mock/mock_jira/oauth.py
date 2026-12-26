@@ -132,6 +132,7 @@ class OAuth:
     codes: dict[str, Code] = field(default_factory=dict)
     service: dict[str, dt.datetime] = field(default_factory=dict)  # access tokens of client credentials
     service_revoked: bool = False
+    refresh_tokens: set[str] = field(default_factory=set)  # all that ever were
     lock: threading.RLock = field(default_factory=threading.RLock)
 
     # ---------------------------------------------------------------- grants and tokens
@@ -157,12 +158,13 @@ class OAuth:
             if with_refresh:
                 refresh = "mock-refresh-" + secrets.token_urlsafe(32)
                 login.refresh[refresh] = None
+                self.refresh_tokens.add(refresh)
                 out["refresh_token"] = refresh
             return out
 
     def knows(self, refresh_token: str) -> bool:
         with self.lock:
-            return any(refresh_token in login.refresh for login in self.logins)
+            return refresh_token in self.refresh_tokens
 
     def refreshed(self, token: str) -> dict[str, Any] | None:
         """The new tokens, or None: unknown, revoked, or used too long ago, which ends the login."""

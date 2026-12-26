@@ -161,11 +161,19 @@ TEST_CASE(HOLDER, "[.holder]") {
 	alarm(300);
 	const RenewalLock lock(file, steady_clock::now(), NOBODY_STOPS);
 	// a program that it starts, as jira_login starts a browser: it reads our input until that ends
+	int started[2]; // closed by its exec: until then it has a copy of the lock
+	REQUIRE(pipe(started) == 0);
+	for (const int fd : started) {
+		REQUIRE(fcntl(fd, F_SETFD, FD_CLOEXEC) == 0);
+	}
 	const auto child = fork();
 	if (child == 0) {
 		execlp("cat", "cat", static_cast<char *>(nullptr));
 		_exit(127);
 	}
+	close(started[1]);
+	char nothing;
+	CHECK(read(started[0], &nothing, 1) == 0);
 	const char byte = lock.Now() == State::HELD && child > 0 ? 'y' : 'n';
 	if (write(3, &byte, 1) == 1) {
 		pause();

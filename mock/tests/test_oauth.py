@@ -522,7 +522,8 @@ def test_a_second_consent_and_the_first_login(web, mock, ends):
     configure(mock, second_consent_ends_first=ends)
     first = login(mock)
     second = login(mock)
-    assert refresh(web, first["refresh_token"]).status_code == (403 if ends else 200)
+    r = refresh(web, first["refresh_token"])
+    assert r.status_code == (403 if ends else 200) and r.json().get("error") == ("invalid_grant" if ends else None)
     assert refresh(web, second["refresh_token"]).status_code == 200
 
 
