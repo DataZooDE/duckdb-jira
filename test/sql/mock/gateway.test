@@ -31,27 +31,20 @@ CREATE MACRO asked() AS TABLE
 SELECT r->>'method' AS method, r->>'path' AS path, r->>'gateway' AS gateway, r->>'user' AS who
 FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
 
-# --- what an OAuth provider needs is not there yet, and nothing is sent
+# --- L20: a user has to sign in first, and nothing is sent
 
 statement ok
 CREATE SECRET app (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret');
 
-statement ok
-CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client', CLIENT_SECRET 'mock-service-secret');
-
-foreach secret app job
+statement error
+FROM jira_ping('app');
+----
+IO Error: jira: secret 'app' has no login yet. Sign in: CALL jira_login('app')
 
 statement error
-FROM jira_ping('${secret}');
+ATTACH '' AS j (TYPE jira, SECRET app);
 ----
-Not implemented Error: jira: the login of a site is not built yet (package 5L-b)
-
-statement error
-ATTACH '' AS j (TYPE jira, SECRET ${secret});
-----
-jira: the login of a site is not built yet (package 5L-b)
-
-endloop
+jira: secret 'app' has no login yet. Sign in: CALL jira_login('app')
 
 query I
 SELECT count(*) FROM asked();
@@ -329,6 +322,32 @@ statement error
 FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
 ----
 Jira's answer to GET /rest/api/3/project/search does not name the user of secret 'robot'
+
+# --- client credentials: one token for all statements of a catalog, fetched at the first one
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client', CLIENT_SECRET 'mock-service-secret');
+
+statement ok
+ATTACH '' AS jobs (TYPE jira, SECRET job);
+
+query I
+SELECT count(*) FROM jobs.projects WHERE key = 'DEV';
+----
+1
+
+query I
+SELECT count(*) FROM jobs.projects WHERE key = 'SUP';
+----
+1
+
+query I
+SELECT count(*) FROM asked() WHERE path = '/oauth/token';
+----
+1
 
 # --- without external access nothing is asked, not even for the cloud id
 
