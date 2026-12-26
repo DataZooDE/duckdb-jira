@@ -6,8 +6,10 @@
 
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
@@ -18,6 +20,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -161,20 +164,97 @@ unique_ptr<KeyValueSecret> SecretOf(const LoginRecord &login, const string &clie
 	return secret;
 }
 
+//! Calls something at each moment of a write where a user's statement can come in between: after our transaction has
+//! read DuckDB's copy (its snapshot is taken then), and after the secret's file was read. DuckDB holds no lock at
+//! these.
+struct Moments {
+	std::function<void(int)> at; //!< on the thread that writes; the moments count from 1
+	int count = 0;
+	void Now() {
+		if (at && !inside) {
+			inside = true;
+			at(++count);
+			inside = false;
+		}
+	}
+
+private:
+	bool inside = false; // what the user does reads as well
+};
+
+//! DuckDB clones a secret for whoever reads its copy.
+struct WatchedSecret : public KeyValueSecret {
+	WatchedSecret(const KeyValueSecret &secret, Moments &moments_p) : KeyValueSecret(secret), moments(moments_p) {
+	}
+	unique_ptr<const BaseSecret> Clone() const override {
+		moments.Now();
+		return make_uniq<WatchedSecret>(*this, moments);
+	}
+	Moments &moments;
+};
+
+//! The local files; the moment is when a secret's file is closed after it was read.
+class WatchedFiles : public LocalFileSystem {
+public:
+	explicit WatchedFiles(Moments &moments_p) : moments(moments_p) {
+	}
+	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags, optional_ptr<FileOpener> opener) override {
+		auto file = LocalFileSystem::OpenFile(path, flags, opener);
+		if (!file || flags.OpenForWriting() || !StringUtil::EndsWith(path, FILE_END)) {
+			return file;
+		}
+		return make_uniq<Watched>(*this, std::move(file));
+	}
+	using LocalFileSystem::Read;
+	int64_t Read(FileHandle &handle, void *buffer, int64_t size) override {
+		return LocalFileSystem::Read(Inner(handle), buffer, size);
+	}
+	int64_t GetFileSize(FileHandle &handle) override {
+		return LocalFileSystem::GetFileSize(Inner(handle));
+	}
+	FileType GetFileType(FileHandle &handle) override {
+		return LocalFileSystem::GetFileType(Inner(handle));
+	}
+
+private:
+	struct Watched : public FileHandle {
+		Watched(WatchedFiles &files_p, unique_ptr<FileHandle> inner_p)
+		    : FileHandle(files_p, inner_p->path, inner_p->flags), files(files_p), inner(std::move(inner_p)) {
+		}
+		~Watched() override {
+			inner.reset();
+			files.moments.Now();
+		}
+		void Close() override {
+			inner->Close();
+		}
+		WatchedFiles &files;
+		unique_ptr<FileHandle> inner;
+	};
+	static FileHandle &Inner(FileHandle &handle) {
+		const auto watched = dynamic_cast<Watched *>(&handle);
+		return watched ? *watched->inner : handle;
+	}
+	Moments &moments;
+};
+
 //! One DuckDB, as one process would have it, on this secret_directory.
 struct Process {
 	unique_ptr<DuckDB> db;
 	unique_ptr<Connection> connection;
 	Connection &con;
 
-	static unique_ptr<DuckDB> Open(const Folder &folder) {
+	static unique_ptr<DuckDB> Open(const Folder &folder, Moments *moments) {
 		DBConfig config;
+		if (moments) {
+			config.file_system = make_uniq<VirtualFileSystem>(make_uniq<WatchedFiles>(*moments));
+		}
 		config.SetOptionByName("allocator_background_threads", Value(true));
 		config.SetOptionByName("secret_directory", Value(folder.path.string()));
 		return make_uniq<DuckDB>(nullptr, &config);
 	}
-	explicit Process(const Folder &folder)
-	    : db(Open(folder)), connection(make_uniq<Connection>(*db)), con(*connection) {
+	explicit Process(const Folder &folder, Moments *moments = nullptr)
+	    : db(Open(folder, moments)), connection(make_uniq<Connection>(*db)), con(*connection) {
 		ExtensionLoader loader(*db->instance, "jira");
 		RegisterSettings(loader);
 		RegisterSecrets(loader);
@@ -336,36 +416,52 @@ void KeepScan(ClientContext &, TableFunctionInput &input, DataChunk &out) {
 }
 
 //! What a user's program can do to its own secret while a login is kept.
+//!
+//! The user's statement can fail with a conflict, and has to be repeated. Can it go on like that? 2.0 takes the
+//! snapshot of a DROP SECRET before it waits for the lock that our write holds, so a statement that has to wait always
+//! has a conflict, and without a pause between our writes 1,000 tries in a row failed (seen once, under
+//! ThreadSanitizer). But a write takes about a millisecond, and a login is written about once an hour: the user can
+//! meet one, and the next try works. So there is a pause here, far shorter than the real one.
 void WhileKept(Process &process, const std::function<void(Connection &)> &user) {
 	const auto stored = process.Stored();
 	std::atomic<bool> started {false};
 	std::vector<std::thread> threads;
 	std::atomic<bool> ended {false};
 	threads.emplace_back([&] {
+		int after_the_user = 0; // it must notice what the user did, and stop by itself
 		for (int i = 0;; i++) {
 			const auto kept = stored->Keep("login-1", Tokens("renewed-" + std::to_string(i)), ALL_SENT).kept;
 			started = true;
 			if (kept != Kept::STORED && kept != Kept::FAILED) {
 				break;
 			}
-			if (ended && i > 100000) {
+			after_the_user += ended;
+			if (after_the_user > 1000) {
 				break;
 			}
+			std::this_thread::sleep_for(milliseconds(5));
 		}
 	});
 	while (!started) {
 		std::this_thread::yield();
 	}
 	Connection con(*process.db);
-	for (int tries = 0; tries < 1000; tries++) {
+	bool done = false;
+	std::map<string, int> errors;
+	for (int tries = 0; !done && tries < 1000; tries++) {
 		try { // a conflict with our write is the user's to repeat
 			user(con);
-			break;
-		} catch (std::exception &) {
+			done = true;
+		} catch (std::exception &error) {
+			errors[ErrorData(error).RawMessage()]++;
 		}
 	}
 	ended = true;
 	threads[0].join();
+	for (auto &error : errors) {
+		UNSCOPED_INFO(error.second << " times: " << error.first);
+	}
+	REQUIRE(done);
 }
 
 } // namespace
@@ -591,6 +687,164 @@ TEST_CASE("an older version that covers the user's replacement is taken away aga
 	CHECK(Next(folder, "client_secret") == "users app");
 	CHECK(Next(folder) == "nothing");
 	CHECK(folder.Files() == ONLY_THE_SECRET);
+}
+
+// The user's transaction begins at one moment of our write and commits at another, or only after it: all pairs of
+// moments, one after the other. Whatever we do then, what the user did stays, in memory and in the file. With the
+// replacement that is rolled back our write fails first, and then the DROP comes in while we put the file back.
+TEST_CASE("the user's change stays, whatever the order of its steps and ours", "[stored][order]") {
+	const string ours = GENERATE("Keep", "SignIn", "TakeOver"),
+	             users = GENERATE("drop", "replace", "replace, ROLLBACK, drop");
+	const bool dropped = users != "replace";
+	const bool in_file = GENERATE(false, true);
+	if (ours == "TakeOver" && !in_file) {
+		return; // does nothing
+	}
+	int orders = 0, conflicts = 0;
+	// The first round is undisturbed and counts the moments of one try. There are more only after the user has come in
+	// between, for our next tries: the user can commit there, but begins before.
+	for (int begin = 0, of_one_try = 0; begin <= of_one_try; begin++) {
+		for (int commit = begin, last = begin; commit <= last; commit++) { // the last one: only after our write
+			Folder folder;
+			Moments moments;
+			Process process(folder, &moments);
+			process.Create(in_file, Login("login-1", "first"));
+			Process::Create(process.con, in_file,
+			                make_uniq<WatchedSecret>(*SecretOf(Login("login-1", "first")), moments));
+			if (ours == "TakeOver") { // there is something to take over
+				Folder theirs;
+				Process(theirs).Create(true, Login("login-2", "theirs"));
+				folder.Put(theirs.Bytes());
+			}
+			const auto stored = process.Stored();
+			const auto before = stored->Look();
+			Connection user(*process.db);
+			string error;
+			const auto change = [&](bool drop) {
+				try {
+					if (drop) {
+						const auto result = user.Query("DROP SECRET acme");
+						if (result->HasError()) {
+							result->ThrowError();
+						}
+					} else {
+						Process::Create(user, in_file, SecretOf(LoginRecord(), "users app"));
+					}
+					return true;
+				} catch (std::exception &failed) {
+					error = ErrorData(failed).RawMessage();
+					return false;
+				}
+			};
+			bool done = false;
+			const auto finish = [&] {
+				if (!user.HasActiveTransaction()) {
+					return;
+				}
+				if (users == "replace, ROLLBACK, drop") {
+					user.Rollback();
+					done = change(true);
+				} else if (done) {
+					user.Commit();
+				} else {
+					user.Rollback();
+				}
+			};
+			moments.at = [&](int moment) {
+				if (moment == begin) {
+					user.BeginTransaction();
+					done = change(users == "drop");
+				}
+				if (moment == commit) {
+					finish();
+				}
+			};
+			const auto write = [&](StoredLogin &to) -> string {
+				try {
+					if (ours == "Keep") {
+						return Text(to.Keep("login-1", Tokens("second"), ALL_SENT));
+					}
+					ours == "SignIn" ? to.SignIn(before, Login("login-3", "second")) : to.TakeOver();
+					return "written";
+				} catch (std::exception &failed) {
+					return ErrorData(failed).RawMessage();
+				}
+			};
+			const auto result = write(*stored);
+			moments.at = nullptr;
+			if (begin == 0) {
+				of_one_try = moments.count;
+			} else {
+				last = std::max(last, moments.count + 1);
+			}
+			CAPTURE(ours, users, in_file, begin, commit, moments.count, result, error);
+			// The last moment is our last look, which does not see a commit from then on. The next call has to.
+			if (commit >= moments.count && StringUtil::Contains(result, "conflict")) {
+				finish();
+				write(dropped ? *stored : *process.Stored());
+			}
+			finish();
+			if (!done) { // a conflict with our write, or our write was over before: the user's to repeat
+				INFO("the user repeats");
+				REQUIRE(change(dropped));
+			}
+			orders++;
+			conflicts += StringUtil::Contains(result, "conflict");
+			CHECK(process.Copy("client_secret") == (dropped ? "no secret" : "users app"));
+			CHECK(process.Copy() == (dropped ? "no secret" : "nothing"));
+			if (in_file) {
+				CHECK(folder.Files() == (dropped ? std::set<string> {} : ONLY_THE_SECRET));
+				CHECK(Next(folder, "client_secret") == (dropped ? "no secret" : "users app"));
+			}
+		}
+	}
+	CAPTURE(ours, users, in_file, orders, conflicts);
+	CHECK(orders > 3); // the moments were found
+	// and in some orders both write; not on 1.5, if the user's statement has already changed or removed the file
+#if !DATAZOO_HTTP_DUCKDB_2
+	if (!in_file)
+#endif
+		CHECK(conflicts > 0);
+}
+
+TEST_CASE("after a ROLLBACK of the user, another process's login is still taken over", "[stored][order]") {
+	const string users = GENERATE("drop", "replace");
+	for (int begin = 1; begin <= 4; begin++) {
+		CAPTURE(users, begin);
+		Folder folder, theirs;
+		Moments moments;
+		Process process(folder, &moments);
+		Process::Create(process.con, true, make_uniq<WatchedSecret>(*SecretOf(Login("login-1", "first")), moments));
+		Process(theirs).Create(true, Login("login-2", "theirs"));
+		folder.Put(theirs.Bytes());
+		const auto stored = process.Stored();
+		Connection user(*process.db);
+		moments.at = [&](int moment) {
+			if (moment == begin) {
+				user.BeginTransaction();
+				if (users == "drop") {
+					user.Query("DROP SECRET acme");
+				} else {
+					Process::Create(user, true, SecretOf(LoginRecord(), "users app"));
+				}
+			}
+		};
+		try {
+			stored->TakeOver();
+		} catch (std::exception &) {
+		}
+		moments.at = nullptr;
+		if (user.HasActiveTransaction()) {
+			user.Rollback();
+		}
+		const auto file = Next(folder); // DuckDB leaves here what the user's statement did, or it is theirs
+		stored->TakeOver();
+		CHECK(Next(folder) == file);
+		CHECK(file != "refresh-first");
+		if (file == "refresh-theirs") {
+			CHECK(process.Copy("login_id") == "login-2");
+		}
+	}
 }
 
 TEST_CASE("the user replaces the secret at any moment of a renewal", "[stored][race]") {
@@ -838,6 +1092,18 @@ TEST_CASE("which secrets can hold a login", "[stored]") {
 	           Is("jira: secret 'it''s' exists only in this connection, so a login cannot be kept in it. Make it with "
 	              "CREATE SECRET or CREATE PERSISTENT SECRET"));
 #endif
+	struct Vault : public CatalogSetSecretStorage { // as another extension can bring one
+		explicit Vault(DatabaseInstance &db) : CatalogSetSecretStorage(db, "vault", 1234) {
+			secrets = make_uniq<CatalogSet>(Catalog::GetSystemCatalog(db));
+			persistent = true;
+		}
+	};
+	SecretManager::Get(*process.db->instance).LoadSecretStorage(make_uniq<Vault>(*process.db->instance));
+	process.Do("CREATE PERSISTENT SECRET kept IN vault (TYPE jira, SITE 'acme.example.com', EMAIL 'a@example.com', "
+	           "API_TOKEN 'x')");
+	CHECK_THAT(ErrorOf(process.con, [&](ClientContext &context) { StoredLogin::Of(context, "kept"); }),
+	           Is("jira: secret 'kept' is in the secret storage 'vault', where a login cannot be kept. Make it with "
+	              "CREATE SECRET or CREATE PERSISTENT SECRET"));
 }
 
 TEST_CASE("the database is closed", "[stored]") {
