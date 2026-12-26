@@ -190,6 +190,8 @@ you sign in once.
   sign-ins of one person with one app disturb each other is not checked (J-186); a service account on each computer, or
   one for all, avoids the question.
 - With DuckDB 1.5.6, a process that is killed while it writes can lose the file. Then make the secret again and sign in.
+- Beside the secret there can be an empty file `<secret>.duckdb_secret.lock`. With it, processes that share a login
+  renew it one after the other. Leave it there; it holds nothing.
 - A process that is killed while it writes can also leave a file `<secret>.duckdb_secret.tmp-<uuid>` with tokens in the
   secrets folder. `DROP SECRET` does not remove it: delete it yourself.
 

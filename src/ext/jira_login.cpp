@@ -463,8 +463,13 @@ Credentials ReadSecretAnew(ClientContext &context, const string &secret, StoredL
 //! For a write into the secret: another process that renews could cover it with the old login, or we its new token.
 //! Whoever is stopped or waits too long writes all the same, as a login that worked must not be lost.
 RenewalLock WhileNobodyRenews(ClientContext &context, StoredLogin &stored) {
-	return RenewalLock(stored.File(), std::chrono::steady_clock::now() + RENEWAL_LOCK_WAIT,
-	                   [&] { return http::QueryCanceller(context).Stopped(); });
+	return RenewalLock(stored.File(), std::chrono::steady_clock::now() + RENEWAL_LOCK_WAIT, [&] {
+		try {
+			return http::QueryCanceller(context).Stopped();
+		} catch (...) { // its reason is no reason to lose a login that worked
+			return true;
+		}
+	});
 }
 
 //! The one row of the answer.
