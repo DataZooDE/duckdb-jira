@@ -25,6 +25,9 @@ class User:
 ANONYMOUS = User("")
 ADMIN = User("admin@example.com", "712020:a0000001", "Europe/Berlin", frozenset(), True, True, True)
 AGENT = User("agent@example.com", "712020:a0000002", "America/New_York", frozenset({"HR", "OLD"}))
+# The account of the service account (J-187), for Bearer requests only. It sees and may do what the admin may.
+SERVICE = User("robot@serviceaccount.example.com", "712020:b0000001", "Europe/Berlin", frozenset(), True, True, True)
+SERVICE_NAME = "Nightly Robot"
 
 
 class BadBearer(Exception):
@@ -47,7 +50,7 @@ class Logins:
     def through_gateway(self, header: str | None) -> tuple[User, Access] | None:
         """The user of an access token, or None: the gateway has no anonymous answers."""
         access = self.oauth.access(bearer(header))
-        return access and (next(u for u in (ADMIN, AGENT) if u.name == access.user), access)
+        return access and (next(u for u in (ADMIN, AGENT, SERVICE) if u.name == access.user), access)
 
     def user(self, header: str | None) -> tuple[User, bool]:
         """The user, and whether a login was tried and failed."""

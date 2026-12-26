@@ -36,7 +36,7 @@ TESTS_BASE_DIRECTORY = test/sql/mock/
 .PHONY: test test_duckdb
 test: release check_scripts unit_test test_duckdb mock_test mock_contract
 test_duckdb: release test_release decode_test site_test test_mock test_stories test_readme test_skills test_examples \
-  smoke_loadable test_e2e test_ducklake
+  smoke_loadable test_e2e test_ducklake test_login_terminal
 
 # Catch2: pure logic, no DuckDB build, no network (test/cpp/CMakeLists.txt).
 # At most 6 compile jobs: other builds share the machine.
@@ -140,6 +140,13 @@ test_examples: release
 test_e2e: release
 	CLI="$$(scripts/stock_duckdb.sh "$$(git -C duckdb describe --tags --exact-match HEAD)")" && \
 	  cd mock && CLI="$$CLI" EXT="$(PROJ_DIR)build/release/extension/jira/jira.duckdb_extension" uv run --locked pytest e2e -q
+
+# What jira_login shows at a terminal: the CLI runs in a pseudo-terminal, against the mock.
+.PHONY: test_login_terminal
+test_login_terminal: release
+	CLI="$$(scripts/stock_duckdb.sh "$$(git -C duckdb describe --tags --exact-match HEAD)")" && \
+	  CLI="$$CLI" EXT="$(PROJ_DIR)build/release/extension/jira/jira.duckdb_extension" \
+	  scripts/with_mock.sh python3 scripts/test_login_terminal.py
 
 # jira_sync into a DuckLake, with the loadable extension in a stock CLI.
 .PHONY: test_ducklake

@@ -180,13 +180,7 @@ public:
 	Content Look() override {
 		const auto db = Db();
 		const auto now = Read(*db);
-		Content content;
-		if (now.secret) {
-			content.there = true;
-			content.login = LoginIn(*now.secret);
-			content.options = OptionsOf(*now.secret);
-		}
-		return content;
+		return now.secret ? ContentOf(*now.secret) : Content();
 	}
 
 	KeepResult Keep(const string &login_id, const LoginTokens &tokens,
@@ -627,6 +621,15 @@ private:
 };
 
 } // namespace
+
+StoredLogin::Content StoredLogin::ContentOf(const BaseSecret &secret) {
+	const auto values = KeyValues(secret);
+	Content content;
+	content.there = true;
+	content.login = LoginIn(*values);
+	content.options = OptionsOf(*values);
+	return content;
+}
 
 std::shared_ptr<StoredLogin> StoredLogin::Of(ClientContext &context, const string &secret_name) {
 	const auto entry = SecretManager::Get(context).GetSecretByName(

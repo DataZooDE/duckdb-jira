@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -26,6 +27,11 @@ SERVICE_TOKEN = "mock-service-token"
 SERVICE_CLIENT, SERVICE_SECRET = "mock-service-client", "mock-service-secret"
 CLOUD_IDS = {"one": "11111111-1111-4111-8111-111111111111", "two": "22222222-2222-4222-8222-222222222222"}
 CODE_LIFETIME = 60  # seconds
+
+
+def registered_callbacks() -> frozenset[str]:
+    """The callback URLs of the app (J-171): the extension's default, and the one that scripts/with_mock.sh made."""
+    return frozenset({"http://localhost:65000/", os.environ.get("MOCK_CALLBACK_URL") or "http://localhost:65000/"})
 GATEWAY = re.compile(r"/ex/jira/([^/]+)(/.*)?$")
 CLOUD_ID = "mock.cloud_id"  # in the WSGI environment of a request that came through the gateway
 
@@ -78,6 +84,7 @@ class Settings:
     app_scopes: frozenset[str] = ALL_SCOPES
     form_only: bool = False  # client credentials as a form only (J-183)
     missing_token: str = "json"  # how a refused Bearer is answered: json, text or html (J-179)
+    callback_urls: frozenset[str] = field(default_factory=registered_callbacks)
 
 
 @dataclass
@@ -175,12 +182,12 @@ class OAuth:
                     "scope": " ".join(sorted(CLASSIC))}
 
     def access(self, token: str) -> Access | None:
-        from .auth import ADMIN
+        from .auth import SERVICE
 
         with self.lock:
             every = frozenset(CLOUD_IDS)
             if not self.service_revoked and (token == SERVICE_TOKEN or now() < self.service.get(token, dt.datetime.min)):
-                return Access(ADMIN.name, every, CLASSIC)
+                return Access(SERVICE.name, every, CLASSIC)
             for login in self.logins:
                 if not login.ended and now() < login.access.get(token, dt.datetime.min):
                     grant = self.grants[login.user]
@@ -189,13 +196,13 @@ class OAuth:
 
     def revoke(self, user: str) -> None:
         """The user takes the consent back."""
-        from .auth import ADMIN
+        from .auth import SERVICE
 
         with self.lock:
             self.grants.pop(user, None)
             for login in (l for l in self.logins if l.user == user):
                 login.ended = True
-            if user == ADMIN.name:  # whom the service account acts as
+            if user == SERVICE.name:
                 self.service.clear()
                 self.service_revoked = True
 
@@ -296,11 +303,6 @@ TOKEN_MEMBERS = {"grant_type", "client_id", "client_secret", "code", "redirect_u
 OWN_PATHS = ("/authorize", "/oauth/", "/_edge/")
 
 
-def callback_url(uri: str) -> bool:
-    """The app's callback URL: http://localhost:<port>/ (J-171)."""
-    return re.fullmatch(r"http://localhost:[0-9]{1,5}/", uri) is not None
-
-
 def refusal(status: int, code: str, words: str) -> Response:
     response = jsonify({"error": code, "error_description": words})
     response.status_code = status
@@ -329,7 +331,7 @@ def register(app: Flask, site) -> None:
             if request.args[name] != value:
                 return error(400, f"{name} must be '{value}'")
         uri, state = request.args["redirect_uri"], request.args["state"]
-        if not callback_url(uri):
+        if uri not in oauth().settings.callback_urls:
             return error(400, "redirect_uri is not the callback URL of the app")
         asked = frozenset(request.args["scope"].split())
         with oauth().lock:
@@ -418,8 +420,10 @@ def register(app: Flask, site) -> None:
 
     @app.post("/__mock/oauth/revoke")
     def mock_revoke() -> Response:
+        from .auth import SERVICE
+
         who = request.get_json().get("as")
-        if wrong := unknown_user(who):
+        if who != SERVICE.name and (wrong := unknown_user(who)):
             return error(400, wrong)
         oauth().revoke(who)
         return jsonify({"ok": True})

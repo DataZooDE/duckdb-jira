@@ -16,6 +16,7 @@ SCOPES = "read:jira-work read:jira-user write:jira-work"
 ONE, TWO = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 AGENT_NAME, ADMIN_NAME = AGENT[0], ADMIN[0]
 ADMIN_ID, AGENT_ID = "712020:a0000001", "712020:a0000002"
+SERVICE_ID = "712020:b0000001"
 SEARCH = {"jql": "project = SUP ORDER BY key", "fields": ["summary"]}
 SCOPE_TEXT = {"code": 401, "message": "Unauthorized; scope does not match"}
 
@@ -181,6 +182,7 @@ def test_without_offline_access_there_is_no_refresh_token(web):
 
 
 @pytest.mark.assumption("J-172")
+@pytest.mark.assumption("J-189")
 def test_the_client_proves_itself(web):
     r = exchange(web, code_of(web), client_secret="wrong")
     assert r.status_code == 401 and r.json()["error"] == "invalid_client"
@@ -376,6 +378,7 @@ def test_how_a_refused_token_is_answered_can_be_set(web, mock, form, starts, kin
 
 # ------------------------------------------------------------------ J-180: scopes
 @pytest.mark.assumption("J-180")
+@pytest.mark.assumption("J-188")
 def test_a_missing_scope(web, mock):
     access = login(mock, scope="read:jira-work read:jira-user")["access_token"]
     key = through(web, access, "POST", f"{API}/search/jql", json=SEARCH).json()["issues"][0]["id"]
@@ -386,6 +389,7 @@ def test_a_missing_scope(web, mock):
 
 
 @pytest.mark.assumption("J-180")
+@pytest.mark.assumption("J-188")
 def test_the_scopes_of_boards_and_sprints(web, mock):
     boards = f"{SCOPES} read:board-scope:jira-software read:project:jira"
     access = login(mock, scope=boards)["access_token"]
@@ -411,6 +415,7 @@ def test_a_path_without_a_scope_in_the_table_is_an_error_in_strict_mode(web, moc
     assert r.status_code == 404
 
 
+@pytest.mark.assumption("J-188")
 def test_every_endpoint_of_the_api_has_a_scope(base_url):
     from mock_jira.app import create_app
     from mock_jira.oauth import scopes_for
@@ -448,13 +453,14 @@ def credentials(**more) -> dict[str, str]:
 
 
 @pytest.mark.assumption("J-183")
+@pytest.mark.assumption("J-187")
 @pytest.mark.parametrize("how", ["json", "data"])
 def test_client_credentials(web, how):
     r = web.post("/oauth/token", **{how: credentials()})
     assert r.status_code == 200, r.text
     assert r.json()["expires_in"] == 3600 and "refresh_token" not in r.json()
     access = r.json()["access_token"]
-    assert myself(web, access).json()["accountId"] == ADMIN_ID
+    assert myself(web, access).json()["accountId"] == SERVICE_ID
     assert through(web, access, "GET", "/rest/agile/1.0/board").json() == SCOPE_TEXT
 
 
@@ -475,7 +481,7 @@ def test_each_client_has_its_own_grants(web):
 
 @pytest.mark.assumption("J-184")
 def test_the_service_account_token_is_a_bearer_for_the_gateway_only(web, mock):
-    assert myself(web, "mock-service-token").json()["accountId"] == ADMIN_ID
+    assert myself(web, "mock-service-token").json()["accountId"] == SERVICE_ID
     assert through(web, "mock-service-token", "GET", "/rest/agile/1.0/board").json() == SCOPE_TEXT
     assert web.get(f"{API}/myself", headers=bearer("mock-service-token")).status_code == 403
     access = login(mock)["access_token"]
@@ -530,6 +536,25 @@ def test_the_login_control(web, mock):
     out = login(mock, AGENT_NAME, ["two", "one"])
     assert out["cloud_id"] == TWO and out["account_id"] == AGENT_ID and out["refresh_token"] and out["expires_at"] > 0
     assert myself(web, out["access_token"], TWO).json()["accountId"] == AGENT_ID
+
+
+@pytest.mark.assumption("J-187")
+def test_the_service_account_is_an_account_of_its_own(web, mock):
+    me = myself(web, "mock-service-token").json()
+    assert (me["accountId"], me["accountType"], me["displayName"]) == (SERVICE_ID, "app", "Nightly Robot")
+    assert mock.post("/oauth/revoke", json={"as": ADMIN_NAME}).status_code == 200
+    assert myself(web, "mock-service-token").status_code == 200  # the person's consent is not its login
+    assert mock.post("/oauth/revoke", json={"as": "robot@serviceaccount.example.com"}).status_code == 200
+    assert myself(web, "mock-service-token").status_code == 401
+
+
+@pytest.mark.assumption("J-171")
+def test_only_a_registered_callback_url_is_taken(web, mock):
+    other = "http://localhost:4321/"
+    assert web.get("/authorize", params=asking(redirect_uri=other)).status_code == 400
+    configure(mock, callback_urls=[other])
+    assert web.get("/authorize", params=asking(redirect_uri=other)).status_code == 302
+    assert web.get("/authorize", params=asking()).status_code == 400
 
 
 def test_revoke_takes_the_consent_back(web, mock):

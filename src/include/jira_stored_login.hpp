@@ -41,6 +41,8 @@ public:
 		string options; //!< a hash of what the user wrote, for jira_login: did somebody replace the secret?
 	};
 	virtual Content Look() = 0;
+	//! What Look would give if this were what is stored.
+	static Content ContentOf(const BaseSecret &secret);
 
 	//! Before a refresh token is sent: a file as large as this one can be written beside it. Does not touch the file
 	//! itself. Throws DuckDB's error. A secret in memory: nothing to do.

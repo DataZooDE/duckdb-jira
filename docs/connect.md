@@ -56,7 +56,7 @@ that is needed. `CREATE OR REPLACE SECRET` replaces one, for example with a new 
 A secret lasts as long as the DuckDB process. `CREATE PERSISTENT SECRET` writes the token **unencrypted** to disk: prefer a
 secret for each session, read with `getenv`.
 
-`jira_ping` checks the login:
+`jira_ping` checks the login. If `ok` is false, `ATTACH` with the secret says why:
 
 ```sql
 SELECT ok, user_name, time_zone FROM jira_ping('acme');
@@ -86,12 +86,13 @@ The extension signs you in through an OAuth app of your own (or of your company)
 
 <!-- runs -->
 ```sql
-CREATE OR REPLACE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
+CREATE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
   CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'),
   OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
 ```
 
-`jira_login` opens your browser. Sign in, choose the site of the secret and accept:
+Creating the secret again, with `CREATE OR REPLACE`, removes its login: then sign in again. `jira_login` opens your
+browser. Sign in, choose the site of the secret and accept:
 
 ```sql
 SELECT user_name, granted_scope, stored_in FROM jira_login('me');
@@ -107,9 +108,21 @@ SELECT user_name, granted_scope, stored_in FROM jira_login('me');
 
 The login is kept in the secret. Then attach with it:
 
-<!-- not run: a query with a browser login is not built yet (package 5L-b) -->
+<!-- runs -->
 ```sql
 ATTACH 'acme.atlassian.net' AS mine (TYPE jira, SECRET me);
+```
+
+```sql
+SELECT key FROM mine.issues WHERE key = 'DEV-1';
+```
+
+```text
+┌───────┐
+│  key  │
+├───────┤
+│ DEV-1 │
+└───────┘
 ```
 
 `ATTACH` and queries before the first `jira_login` are an error that names the call.
@@ -120,6 +133,9 @@ ATTACH 'acme.atlassian.net' AS mine (TYPE jira, SECRET me);
 | `CLIENT_ID`, `CLIENT_SECRET` | required | of your app |
 | `REDIRECT_URI` | `http://localhost:65000/` | the callback URL of your app, exactly; `http://` on this computer, with a port |
 | `OAUTH_SCOPE` | `read:jira-work read:jira-user` | what the login asks for; `offline_access` is added by itself |
+
+Boards and sprints need scopes of Jira Software as well, also for a browser login
+([which](reference.md#secrets-and-signing-in)).
 
 The default only reads. To change the scopes, `CREATE OR REPLACE` the secret and call `jira_login` again: DuckDB cannot
 alter a secret, and a replaced secret has no login.
@@ -135,7 +151,8 @@ If DuckDB runs on another computer than your browser, take two steps in the same
 CALL jira_login('me', open_browser := false);
 ```
 
-Open the address of the column `url` in any browser and sign in. The browser then goes to `http://localhost:65000/...`,
+Open the address of the column `url` in any browser and sign in. A terminal also shows it in one piece; the table of the
+CLI cuts a long address, so type `.mode line` first where it was not printed (`.mode duckbox` switches back). The browser then goes to `http://localhost:65000/...`,
 which does not load there. Copy that whole address from the address bar and give it back within `jira_login_timeout`:
 
 <!-- not run: needs the address that your browser ended on -->
@@ -155,8 +172,8 @@ then printed only to a terminal. Not on Windows.
 | What | Lasts |
 |---|---|
 | the access token | 60 minutes; the extension renews it by itself |
-| the login | ends after 90 days without use (Atlassian's documentation) |
-| the login, however much it is used | ends after 365 days (reports in Atlassian's forum) |
+| the login | ends after 90 days without use (J-190, Atlassian's documentation) |
+| the login, however much it is used | ends after 365 days (J-191, reports in Atlassian's forum) |
 
 When it has ended, the error says `CALL jira_login('me')`.
 
@@ -165,25 +182,34 @@ When it has ended, the error says `CALL jira_login('me')`.
 A secret made with `CREATE SECRET` keeps the login until DuckDB ends. A `CREATE PERSISTENT SECRET` keeps it in a file, so
 you sign in once.
 
+- The file is in DuckDB's folder of secrets, `~/.duckdb/stored_secrets`, or the one of the setting `secret_directory`.
 - The file is **not encrypted**; only your user can read it. It holds the client secret and the tokens.
 - The folder of the secret must be writable: every renewal stores new tokens. Without that the extension does not renew,
   and the statement fails when the access token ends. For a computer where that cannot be, use a service account.
-- **Do not copy the file** to another computer. Two computers would use one login and end it for each other. Sign in on
-  each, or use a service account.
+- **Do not copy the file** to another computer. Two computers would use one login and end it for each other. Whether two
+  sign-ins of one person with one app disturb each other is not checked (J-186); a service account on each computer, or
+  one for all, avoids the question.
 - With DuckDB 1.5.6, a process that is killed while it writes can lose the file. Then make the secret again and sign in.
+- A process that is killed while it writes can also leave a file `<secret>.duckdb_secret.tmp-<uuid>` with tokens in the
+  secrets folder. `DROP SECRET` does not remove it: delete it yourself.
 
 Several DuckDB processes on one computer may use the same persistent secret.
 
 ### Take the consent back
 
-In your [Atlassian account](https://id.atlassian.com/manage-profile/apps), under **Connected apps**, remove your app. That
-ends every login of yours with this app, on every computer. `DROP SECRET` only forgets the login on this computer.
+In your [Atlassian account](https://id.atlassian.com/manage-profile/apps), under **Connected apps**, remove your app (the
+place is not checked here). That should end every login of yours with this app, on every computer; this is not measured.
+`DROP SECRET` only forgets the login on this computer.
 
 ## Service accounts
 
 A service account is made in [Atlassian Administration](https://admin.atlassian.com). Give it access to the site and the
 projects. It has no browser login: create either an API token with scopes or an OAuth credential for it, with the scopes
-`read:jira-work` and `read:jira-user`, and `write:jira-work` to change issues.
+`read:jira-work` and `read:jira-user`, and `write:jira-work` to change issues. (Where to click in Atlassian Administration
+is not checked here.) Take `service_account` with the API token, unless a policy of yours asks for OAuth credentials.
+
+A service account is a user of its own. A mirror that your login made is not continued by it, see
+[keep a copy](mirror.md#the-nightly-script).
 
 <!-- runs -->
 ```sql
@@ -198,16 +224,23 @@ SELECT ok, user_name FROM jira_ping('robot');
 ```
 
 ```text
-┌──────┬────────────────┐
-│  ok  │   user_name    │
-├──────┼────────────────┤
-│ true │ Mara Lindqvist │
-└──────┴────────────────┘
+┌──────┬───────────────┐
+│  ok  │   user_name   │
+├──────┼───────────────┤
+│ true │ Nightly Robot │
+└──────┴───────────────┘
 ```
 
-<!-- not run: a login with client credentials is not built yet (package 5L-b) -->
 ```sql
 SELECT ok, user_name FROM jira_ping('job');
+```
+
+```text
+┌──────┬───────────────┐
+│  ok  │   user_name   │
+├──────┼───────────────┤
+│ true │ Nightly Robot │
+└──────┴───────────────┘
 ```
 
 The scopes are those of the token or credential; the secret has no `OAUTH_SCOPE`. The extension asks the site for its
@@ -236,7 +269,11 @@ exception: a `parent` may lie outside of `PROJECTS`. Its key or id is sent as wr
 
 ## Proxies and certificates
 
-The extension connects to the site, or for all logins but `api_token` to Atlassian, itself. It does not use `HTTPS_PROXY` or DuckDB's `http_proxy` setting, so a site that
+For a firewall: the extension talks to your site, and for all logins but `api_token` to `api.atlassian.com`; the
+sign-in and client credentials also to `auth.atlassian.com`. Service accounts ask the site for `/_edge/tenant_info`,
+without a login.
+
+The extension connects to them itself. It does not use `HTTPS_PROXY` or DuckDB's `http_proxy` setting, so a site that
 can only be reached through an explicit proxy is out of reach. A transparent proxy that intercepts TLS works, with its
 certificate authority (below).
 

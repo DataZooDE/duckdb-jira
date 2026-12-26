@@ -7,6 +7,7 @@ import json
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .auth import SERVICE, SERVICE_NAME
 from .fields import BY_ID, FIELDS, Field
 
 CATEGORIES = {"undefined": (1, "No Category"), "new": (2, "To Do"), "indeterminate": (4, "In Progress"), "done": (3, "Done")}
@@ -71,6 +72,9 @@ class Renderer:
 
     def person(self, account_id: str | None) -> dict[str, Any] | None:
         p = self.lookup("person", account_id, "account_id")
+        if p is None and account_id == SERVICE.account_id:  # no row: the lists of users stay as they are
+            p = {"account_type": "app", "display_name": SERVICE_NAME, "active": True, "time_zone": SERVICE.time_zone,
+                 "email": None}
         if p is None:
             return None
         out = {"self": f"{self.base}/user?accountId={account_id}", "accountId": account_id, "accountType": p["account_type"],

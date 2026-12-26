@@ -1,6 +1,7 @@
 // The login of a Site: whose it is, where its requests go, and the header they get (docs/design/login.md, 3 to 5).
 #include "jira_site_login.hpp"
 
+#include "jira_internal.hpp"
 #include "jira_login_text.hpp"
 #include "jira_site_write.hpp"
 #include "jira_stored_login.hpp"
@@ -497,8 +498,8 @@ private:
 			why = Words(error);
 		}
 		if (there.login_id.empty()) {
-			throw IOException("jira: secret '" + name +
-			                  "' was changed after this statement had read it. Run the statement again");
+			throw IOException("jira: secret " + Literal(name) +
+			                  " was changed after this statement had read it. Run the statement again");
 		}
 		throw IOException(SignedInAgain(name, why));
 	}

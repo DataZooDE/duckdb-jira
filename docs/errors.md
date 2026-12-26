@@ -47,16 +47,16 @@ Invalid Input Error: jira_login: secret 'acme' uses PROVIDER api_token; only PRO
 
 <!-- runs -->
 ```sql
-CREATE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
+CREATE SECRET browser (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
   CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'));
 ```
 
 ```sql
-CALL jira_login('me', redirect_url := 'http://localhost:65000/?code=x&state=y');
+CALL jira_login('browser', redirect_url := 'http://localhost:65000/?code=x&state=y');
 ```
 
 ```text
-IO Error: jira_login: no login of secret 'me' is waiting for an address. Start with jira_login('me', open_browser := false)
+IO Error: jira_login: no login of secret 'browser' is waiting for an address. Start with jira_login('browser', open_browser := false)
 ```
 
 ### Making the secret
@@ -75,24 +75,27 @@ IO Error: jira_login: no login of secret 'me' is waiting for an address. Start w
 |---|---|
 | `jira_login needs the name of a secret` | name one |
 | `jira: no secret named 'me' of TYPE jira` | make the secret first |
+| `Invalid Configuration Error: Ambiguity detected for secret name 'me', secret occurs in multiple storage backends.` | a temporary and a persistent secret have this name: `DROP TEMPORARY SECRET me` or `DROP PERSISTENT SECRET me` |
 | `jira_login: secret 'acme' uses PROVIDER api_token; only PROVIDER oauth_authorization_code signs in with a browser` | the other logins need no `jira_login` |
 | `jira_login cannot run inside a transaction: COMMIT or ROLLBACK first` | end the transaction |
 | `jira_login: enable_external_access is false in this session: no browser is started and nothing is sent` | use a session that is not sandboxed |
 | `jira_login: cannot listen on http://localhost:65000/: the port is in use. End the program that uses it, or give your app another callback URL and set it as REDIRECT_URI` | as it says |
 | `jira_login: REDIRECT_URI of secret 'me' is no http:// address on this computer with a port` | `CREATE OR REPLACE` the secret |
-| `jira_login: no answer from the browser at http://localhost:65000/ within 300 seconds. Open the address printed above in a browser on this computer, or use jira_login('me', open_browser := false)` | as it says, or raise `jira_login_timeout` |
-| `jira_login: no answer from the browser at http://localhost:65000/ within 300 seconds. Use jira_login('me', open_browser := false), which shows the address to open` | the same; your own browser command got the address, and it was not printed |
-| `jira_login: Atlassian refused the login (access_denied: <words>)` | you or Atlassian said no: run it again; with `invalid_scope`, add the scope to your app |
+| `jira_login: no answer from the browser at http://localhost:65000/ within 300 seconds. Open the address printed above in a browser on this computer, or use jira_login('me', open_browser := false). If Atlassian showed an error page, compare the callback URL and the client id of your app with REDIRECT_URI and CLIENT_ID` | as it says, or raise `jira_login_timeout` |
+| `jira_login: no answer from the browser at http://localhost:65000/ within 300 seconds. Use jira_login('me', open_browser := false), which shows the address to open. If Atlassian showed an error page, compare the callback URL and the client id of your app with REDIRECT_URI and CLIENT_ID` | the same; your own browser command got the address, and it was not printed |
+| `jira_login: Atlassian refused the login (access_denied: <words>). Run it again and accept` | as it says |
+| `jira_login: Atlassian refused the login (invalid_scope: <words>). Add the scopes of OAUTH_SCOPE to your app under Permissions` | as it says |
+| `jira_login: Atlassian refused the login (<code>: <words>)` | another reason of Atlassian, on its way back from the browser |
 | `jira_login: Atlassian refused the login (<code>: <words>). Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret 'me'` | as it says |
 | `jira_login: the answer to the login was lost. Run it again` | run it again |
 | `jira_login: Atlassian gave no usable answer to the login (HTTP 429); try again later` | try again later; the reason in brackets can differ |
 | `jira_login: Atlassian gave no refresh token, so the login would end within the hour. Nothing was stored` | run it again; report it if it stays |
 | `jira_login: cannot read which sites the login is for: <words>. Nothing was stored; run it again` | run it again |
 | `jira_login: this login is not for acme.atlassian.net, but for <hosts>. Run it again and choose acme.atlassian.net on Atlassian's page` | choose the site of the secret; `but for no Jira site` if none was chosen |
-| `jira_login: Atlassian named a cloud id that is none. Nothing was stored` | report it |
+| `jira_login: Atlassian's list of sites has a broken entry for this site. Nothing was stored` | report it |
 | `jira_login: the login cannot read its own user, so it was not stored: <words>` | give your app and `OAUTH_SCOPE` the scope `read:jira-user`, if the text says that a scope is missing |
 | `jira_login: no login of secret 'me' is waiting for an address. Start with jira_login('me', open_browser := false)` | start again in this DuckDB process and paste within `jira_login_timeout` |
-| `jira_login: this address does not belong to the login that was started. Start again with jira_login('me', open_browser := false)` | paste the address of this login |
+| `jira_login: this address does not belong to the login that was started. Start again with jira_login('me', open_browser := false)` | start again and paste the new address: the old one is used up |
 | `jira_login: secret 'me' was changed during the login. Run it again` | somebody replaced the secret or signed in meanwhile |
 | `jira_login: secret 'me' cannot be written: <words>. Correct it first: a login that is not stored would be lost` | make the folder of the secret writable. If `<words>` says that its file is gone, another process dropped the secret: make it again |
 | `jira_login: the login worked, but secret 'me' could not be stored: <words>. Nothing was kept; correct it and run jira_login again` | as it says |
@@ -115,18 +118,19 @@ On Windows, `jira_login_browser_command` is not supported.
 | `jira: Atlassian gave no access token for secret 'me' (<reason>). The login is still good; try again later` | try again later |
 | `jira: Atlassian gave no access token for secret 'me' (<reason>). Try again within 10 minutes: the renewal may have worked, and then the old login ends` | run it again within 10 minutes |
 | `jira: Atlassian refused the app of secret 'me' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret |
+| `jira: Atlassian refused the credential of secret 'job' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret, or make a new credential |
 | `jira: the access token of secret 'me' has ended, and a new one could not be stored: <words>. Nothing was renewed, so the login is still good. Correct it and run the statement again` | make the folder of the secret writable |
 | `The login of secret 'me' lacks a scope for this. It has: read:jira-work read:jira-user. Add the scope to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('me')` | follows Jira's `401 ... scope does not match`; as it says |
-| `The login of secret 'robot' lacks a scope for this. Add it to the token or credential in Atlassian Administration` | the same, for a service account |
-| `ATTACH: the login of secret 'me' may only read (read:jira-work read:jira-user). To change issues, add write:jira-work to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('me')` | as it says; for client credentials the advice names Atlassian Administration |
-| `jira: cannot find the cloud id of acme.atlassian.net: <reason>. Check SITE of secret 'robot'` | correct `SITE` |
+| `The login of secret 'robot' lacks a scope for this. Add it to the token or credential in Atlassian Administration` | make a new token or credential with the scope, and `CREATE OR REPLACE` the secret with it |
+| `ATTACH: the login of secret 'me' may only read (read:jira-work read:jira-user). To change issues, add write:jira-work to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('me')` | as it says |
+| `jira: cannot find the Atlassian site behind acme.atlassian.net: <reason>. Check SITE of secret 'robot'` | correct `SITE` |
 | `The site rejected the login of secret 'me'. Sign in again: CALL jira_login('me')` | follows Jira's `401`; as it says |
 | `The site rejected the login of secret 'robot'. Check its API_TOKEN; a token can be expired or revoked` | new token, `CREATE OR REPLACE SECRET` |
 | `The site rejected the login of secret 'job'. Check its CLIENT_ID and CLIENT_SECRET; a credential can be expired or revoked` | new credential, `CREATE OR REPLACE SECRET` |
 
-If a login ends during a `COMMIT`, nothing is `unknown` for that reason. The error begins with `Nothing was sent to Jira:`
-or `The COMMIT stopped:`, gives one of the reasons above, and counts what was applied and what was not sent;
-`jira_last_commit()` has each change.
+If a login ends during a `COMMIT`, DuckDB puts `Failed to commit: ` in front of the error. The error then begins with
+`Nothing was sent to Jira:`, `The COMMIT stopped:`, `Jira no longer accepts the login` or, where an answer was lost,
+`The outcome of ... is unknown`. It counts what was applied and what was not sent; `jira_last_commit()` has each change.
 
 ## Other errors
 

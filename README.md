@@ -199,7 +199,7 @@ certificates: [docs/connect.md](docs/connect.md).
 
 <!-- runs -->
 ```sql
-CREATE OR REPLACE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
+CREATE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
   CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'));
 ```
 
@@ -215,14 +215,27 @@ SELECT user_name, granted_scope, stored_in FROM jira_login('me');   -- opens the
 └────────────────┴───────────────────────────────┴────────────┘
 ```
 
-<!-- not run: a query with a browser login is not built yet (package 5L-b) -->
+<!-- runs -->
 ```sql
 ATTACH 'acme.atlassian.net' AS mine (TYPE jira, SECRET me);
 ```
 
+```sql
+SELECT key FROM mine.issues WHERE key = 'DEV-1';
+```
+
+```text
+┌───────┐
+│  key  │
+├───────┤
+│ DEV-1 │
+└───────┘
+```
+
 The login is renewed by itself and kept in the secret, **unencrypted** on disk for a `PERSISTENT` one; use a secret
-without `PERSISTENT` where that matters. A copied secret file is a second user of one login: the two end it for each other,
-so sign in on each computer. With DuckDB 1.5.6, a process that is killed while it writes can lose the file of a secret.
+without `PERSISTENT` where that matters. Creating the secret again removes the login. A copied secret file is a second user
+of one login, and the two end it for each other. Whether two sign-ins of one person with one app disturb each other is not
+checked; a service account avoids the question. With DuckDB 1.5.6, a process that is killed while it writes can lose the file of a secret.
 
 ## Examples
 

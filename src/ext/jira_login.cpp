@@ -17,6 +17,7 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
@@ -27,9 +28,11 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <system_error>
 
 #ifndef _WIN32
 #include <cerrno>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -168,40 +171,84 @@ string AskedScope(const string &wanted) {
 	return there ? wanted : wanted + " " + OFFLINE_ACCESS;
 }
 
+#ifndef _WIN32
+[[noreturn]] void CannotRun(const string &command, int error) {
+	Fail("cannot run jira_login_browser_command '" + command +
+	     "': " + std::error_code(error, std::generic_category()).message());
+}
+
+//! Both ends are closed by exec.
+int PipeClosedByExec(int (&ends)[2]) {
+#ifdef __linux__
+	return pipe2(ends, O_CLOEXEC);
+#else
+	if (pipe(ends) != 0) {
+		return -1;
+	}
+	fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+	fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+	return 0;
+#endif
+}
+#endif
+
 //! The program of jira_login_browser_command, with the address as its only argument and never through a shell.
 void Start(const string &command, const string &url) {
 #ifndef _WIN32
 	char *arguments[] = {const_cast<char *>(command.c_str()), const_cast<char *>(url.c_str()), nullptr};
+	// What arrives here is why the program did not start; nothing arrives once it runs.
+	int report[2];
+	if (PipeClosedByExec(report) != 0) {
+		CannotRun(command, errno);
+	}
 	// Twice fork, so that nobody has to wait for the browser. Not posix_spawn: macOS's spawn.h does not compile under
-	// DuckDB's flags. The children only call fork, execv and _exit, which is safe in a process with threads.
+	// DuckDB's flags. The children only call fork, execv, write and _exit, which is safe in a process with threads.
 	const pid_t child = fork();
 	if (child == 0) {
 		const pid_t program = fork();
 		if (program == 0) {
 			execv(arguments[0], arguments);
-			_exit(127);
 		}
-		_exit(program < 0 ? 1 : 0);
+		if (program <= 0) { // the second fork or execv failed
+			const int why = errno;
+			const auto written = write(report[1], &why, sizeof(why));
+			_exit(written < 0 ? 126 : 127);
+		}
+		_exit(0);
 	}
+	const int fork_error = errno;
+	close(report[1]);
+	int why = 0;
+	ssize_t arrived = 0;
+	if (child > 0) {
+		while ((arrived = read(report[0], &why, sizeof(why))) < 0 && errno == EINTR) {
+		}
+	}
+	close(report[0]);
 	if (child < 0) {
-		Fail("cannot run jira_login_browser_command '" + command + "'");
+		CannotRun(command, fork_error);
 	}
 	int status = 0;
 	while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+	}
+	if (arrived == static_cast<ssize_t>(sizeof(why))) {
+		CannotRun(command, why);
 	}
 #else
 	Fail("jira_login_browser_command is not supported on Windows");
 #endif
 }
 
-//! True: the address was printed.
-bool OpenBrowser(ClientContext &context, const string &url) {
+//! True: the address was printed. `secret` as SQL writes it.
+bool OpenBrowser(ClientContext &context, const string &url, const string &secret) {
 	const auto setting = Setting(context, "jira_login_browser_command");
 	const auto command = setting.IsNull() ? string() : setting.ToString();
 	// whoever named a program of their own gets the address too, if somebody can read it
 	const bool print = command.empty() || Printer::IsTerminal(OutputStream::STREAM_STDERR);
 	if (print) {
-		Printer::Print("jira_login: open this address in a browser and sign in, if no browser opens:\n  " + url);
+		Printer::Print("jira_login: if no browser opens, open this address in a browser on this computer and sign in. "
+		               "Is your browser on another computer? Press Ctrl-C, then use jira_login(" +
+		               secret + ", open_browser := false):\n  " + url);
 	}
 	if (!command.empty()) {
 		Start(command, url);
@@ -216,13 +263,19 @@ bool OpenBrowser(ClientContext &context, const string &url) {
 
 //! L10: the redirect says why there is no code.
 [[noreturn]] void RefusedByTheUser(const oauth2::LoginError &e) {
-	Fail("Atlassian refused the login (" + (e.error.Known() ? Reason(e.error) : string("an OAuth error")) + ")");
+	string next;
+	if (e.error.code == "access_denied") {
+		next = ". Run it again and accept";
+	} else if (e.error.code == "invalid_scope") {
+		next = ". Add the scopes of OAUTH_SCOPE to your app under Permissions";
+	}
+	Fail("Atlassian refused the login (" + (e.error.Known() ? Reason(e.error) : string("an OAuth error")) + ")" + next);
 }
 
 //! Listens on the callback URL, opens the browser and waits for the redirect of this login.
 string CodeFromBrowser(ClientContext &context, const Credentials &login, const oauth2::PendingLogin &pending,
                        oauth2::LoopbackListener &listener) {
-	const bool printed = OpenBrowser(context, pending.url);
+	const bool printed = OpenBrowser(context, pending.url, Literal(login.secret_name));
 
 	const auto seconds = TimeoutSeconds(context);
 	const http::QueryCanceller query(context);
@@ -240,7 +293,9 @@ string CodeFromBrowser(ClientContext &context, const Credentials &login, const o
 			Fail("no answer from the browser at " + login.redirect_uri + " within " + std::to_string(seconds) +
 			     " seconds. " +
 			     (printed ? "Open the address printed above in a browser on this computer, or use " + by_hand
-			              : "Use " + by_hand + ", which shows the address to open"));
+			              : "Use " + by_hand + ", which shows the address to open") +
+			     ". If Atlassian showed an error page, compare the callback URL and the client id of your app with "
+			     "REDIRECT_URI and CLIENT_ID");
 		}
 		RefusedByTheUser(e);
 	}
@@ -348,7 +403,7 @@ User UserOf(ClientContext &context, LoginHttp &atlassian, const GrantedSite &sit
 	try {
 		base = GatewayOf(atlassian.Hosts(), site.cloud_id);
 	} catch (std::invalid_argument &) {
-		Fail("Atlassian named a cloud id that is none. Nothing was stored");
+		Fail("Atlassian's list of sites has a broken entry for this site. Nothing was stored");
 	}
 	const auto request = CloudApi(base)->Myself();
 	const string refused = "the login cannot read its own user, so it was not stored: ";
@@ -379,8 +434,9 @@ User UserOf(ClientContext &context, LoginHttp &atlassian, const GrantedSite &sit
 	return user;
 }
 
-//! The secret as a new transaction sees it: this statement goes on seeing the copy it had before TakeOver.
-Credentials ReadSecretAnew(ClientContext &context, const string &secret) {
+//! The secret as a new transaction sees it: this statement goes on seeing the copy it had before TakeOver. `copy`
+//! describes the secret that was read, as Look describes the stored one.
+Credentials ReadSecretAnew(ClientContext &context, const string &secret, StoredLogin::Content &copy) {
 	Connection fresh(*context.db);
 	// ReadSecret asks the session whether a test site is allowed
 	Value allowed;
@@ -388,7 +444,12 @@ Credentials ReadSecretAnew(ClientContext &context, const string &secret) {
 		fresh.Query("SET SESSION jira_allow_insecure_loopback = " + allowed.ToSQLString());
 	}
 	Credentials login;
-	fresh.context->RunFunctionInTransaction([&] { login = ReadSecret(*fresh.context, secret); });
+	fresh.context->RunFunctionInTransaction([&] {
+		login = ReadSecret(*fresh.context, secret);
+		auto transaction = CatalogTransaction::GetSystemCatalogTransaction(*fresh.context);
+		const auto entry = SecretManager::Get(*fresh.context).GetSecretByName(transaction, secret);
+		copy = StoredLogin::ContentOf(*entry->secret);
+	});
 	return login;
 }
 
@@ -433,14 +494,22 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	} catch (std::exception &error) {
 		CannotBeWritten(secret, ErrorData(error).RawMessage());
 	}
-	const auto login = ReadSecretAnew(context, secret);
+	// Look comes first: whatever changes the secret after it makes SignIn refuse.
+	StoredLogin::Content before;
+	try {
+		before = stored->Look();
+	} catch (InterruptException &) {
+		throw;
+	} catch (std::exception &error) {
+		CannotBeWritten(secret, ErrorData(error).RawMessage());
+	}
+	StoredLogin::Content used;
+	const auto login = ReadSecretAnew(context, secret, used);
 	if (LoginKindOf(login.provider) != LoginKind::BROWSER) {
 		throw InvalidInputException("jira_login: secret " + Literal(secret) + " uses PROVIDER " + login.provider +
 		                            "; only PROVIDER oauth_authorization_code signs in with a browser");
 	}
-	StoredLogin::Content before;
 	try {
-		before = stored->Look();
 		stored->CheckWritable();
 	} catch (InterruptException &) {
 		throw;
@@ -449,6 +518,10 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	}
 	if (!before.there) {
 		CannotBeWritten(secret, "its file is gone, another process has dropped it");
+	}
+	// DuckDB's copy, which this login would use, and the file can differ: the secret was replaced between the two reads
+	if (used.options != before.options || used.login.login_id != before.login.login_id) {
+		Fail("secret " + Literal(secret) + " was changed during the login. Run it again");
 	}
 
 	const auto atlassian = LoginHttp::Open(context, login);
@@ -477,6 +550,11 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	} else if (!bind.open_browser) {
 		pending = oauth2::StartLogin(provider, client, login.redirect_uri);
 		WaitingLogins::Of(context)->Put(secret, {pending, before, std::chrono::steady_clock::now()});
+		if (Printer::IsTerminal(OutputStream::STREAM_STDERR)) { // in one piece: the CLI cuts a long value of a table
+			Printer::Print("jira_login: open this address in a browser and sign in, then give the address that the "
+			               "browser ends on to jira_login(" +
+			               Literal(secret) + ", redirect_url := '...'):\n  " + pending.url);
+		}
 		const Value none(LogicalType::VARCHAR);
 		Report(output, {Value(secret), Value(login.origin.Base()), none, none, none, none, Value(pending.url)});
 		return;

@@ -59,7 +59,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "sta
 statement error
 FROM jira_ping('robot');
 ----
-<REGEX>:IO Error: jira: cannot find the cloud id of 127.0.0.1:[0-9]+: HTTP 404 on GET /_edge/tenant_info\. Check SITE of secret 'robot'\n?
+<REGEX>:IO Error: jira: cannot find the Atlassian site behind 127.0.0.1:[0-9]+: HTTP 404 on GET /_edge/tenant_info\. Check SITE of secret 'robot'\n?
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "html": "<html>Log in</html>"}]');
@@ -67,7 +67,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "htm
 statement error
 ATTACH '' AS j (TYPE jira, SECRET robot);
 ----
-<REGEX>:IO Error: jira: cannot find the cloud id of 127.0.0.1:[0-9]+: there is no cloud id in the answer of tenant_info\. Check SITE of secret 'robot'\n?
+<REGEX>:IO Error: jira: cannot find the Atlassian site behind 127.0.0.1:[0-9]+: the answer of tenant_info does not name the site\. Check SITE of secret 'robot'\n?
 
 # it enters a path
 statement ok
@@ -76,7 +76,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "set
 statement error
 FROM jira_ping('robot');
 ----
-there is no cloud id in the answer of tenant_info. Check SITE of secret 'robot'
+the answer of tenant_info does not name the site. Check SITE of secret 'robot'
 
 statement ok
 CREATE SECRET nobody (TYPE jira, PROVIDER service_account, SITE 'http://127.0.0.1:1', API_TOKEN 'mock-service-token');
@@ -87,7 +87,7 @@ SET jira_max_retries = 1;
 statement error
 FROM jira_ping('nobody');
 ----
-<REGEX>:IO Error: jira: cannot find the cloud id of 127.0.0.1:1: no answer to GET /_edge/tenant_info after 2 attempts: cannot connect to 127.0.0.1:1\. Check SITE of secret 'nobody'\n?
+<REGEX>:IO Error: jira: cannot find the Atlassian site behind 127.0.0.1:1: no answer to GET /_edge/tenant_info after 2 attempts: cannot connect to 127.0.0.1:1\. Check SITE of secret 'nobody'\n?
 
 statement ok
 RESET jira_max_retries;
@@ -105,7 +105,7 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 query IIIIII
 SELECT site = '${JIRA_MOCK_URL}', deployment, http_status, ok, user_id, user_name FROM jira_ping('robot');
 ----
-true	Cloud	200	true	712020:a0000001	Mara Lindqvist
+true	Cloud	200	true	712020:b0000001	Nightly Robot
 
 query I
 SELECT ok FROM jira_ping('robot');
@@ -117,8 +117,8 @@ query IIII
 SELECT method, path, gateway, who FROM asked();
 ----
 GET	/_edge/tenant_info	NULL	(empty)
-GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	admin@example.com
-GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	admin@example.com
+GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	robot@serviceaccount.example.com
+GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	robot@serviceaccount.example.com
 
 # another site has another one
 statement ok
@@ -276,6 +276,18 @@ ATTACH '' AS w (TYPE jira, SECRET wrong);
 ----
 <REGEX>:IO Error: Jira 401 on GET /rest/api/3/myself: Unauthorized\. The site rejected the login of secret 'wrong'\. Check its API_TOKEN; a token can be expired or revoked\n?
 
+# a name with a quote is written as SQL writes it, so that it can be copied
+statement ok
+CREATE SECRET "it's" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "status": 200, "html": "<html>Log in</html>"}]');
+
+statement error
+ATTACH '' AS q (TYPE jira, SECRET "it's");
+----
+Check SITE of secret 'it''s'
+
 # --- the log is for finding out what was sent: it has the real address, and no token
 
 statement ok
@@ -296,13 +308,23 @@ SELECT count(*) FILTER (WHERE message LIKE '%${JIRA_MOCK_URL}/ex/jira/11111111-1
 ----
 true	0
 
-# --- a mirror; one that began with an API token goes on with the service account of the same person
+# --- a mirror belongs to one user: the service account is another one than the person, and does not continue theirs
 
 statement ok
 ATTACH ':memory:' AS lake;
 
 query II
-SELECT mode, inserted > 10 FROM jira_sync('p', 'issues', target := 'lake.main.issues', fields := ['summary']);
+SELECT mode, inserted > 10 FROM jira_sync('p', 'issues', target := 'lake.main.theirs', fields := ['summary']);
+----
+full	true
+
+statement error
+FROM jira_sync('j', 'issues', target := 'lake.main.theirs', fields := ['summary']);
+----
+<REGEX>:.*lake\.main\.theirs mirrors .*, not .*; use another target, or full := true to load it anew.*
+
+query II
+SELECT mode, inserted > 10 FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
 ----
 full	true
 
