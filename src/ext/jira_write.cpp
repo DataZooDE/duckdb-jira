@@ -144,7 +144,8 @@ const shared_ptr<Site> &Staging::Login(ClientContext &context) {
 }
 
 idx_t Staging::Room(ClientContext &context) const {
-	const auto held = In(context).staged.size() + changes.size(), most = Limit(context, "jira_max_write_rows");
+	const idx_t held = In(context).staged.size() + changes.size();
+	const idx_t most = Limit(context, "jira_max_write_rows");
 	return held < most ? most - held : 0;
 }
 
