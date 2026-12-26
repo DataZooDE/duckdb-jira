@@ -324,7 +324,8 @@ SELECT count(*) FROM duckdb_secrets() WHERE name IN ('fresh', 'narrow', 'forgot'
 ----
 0
 
-# --- no answer from the browser (L9); the port is free again at once
+# --- no answer from the browser (L9); the port is free again at once. A program was named and no terminal reads the
+# output here, so no address was printed, and the text does not point at one.
 
 statement ok
 SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/silent';
@@ -335,7 +336,7 @@ SET GLOBAL jira_login_timeout = 1;
 statement error
 CALL jira_login('fresh');
 ----
-<REGEX>:IO Error: jira_login: no answer from the browser at http://localhost:[0-9]+/ within 1 seconds\. Open the address printed above in a browser on this computer, or use jira_login\('fresh', open_browser := false\)\n?
+<REGEX>:IO Error: jira_login: no answer from the browser at http://localhost:[0-9]+/ within 1 seconds\. Use jira_login\('fresh', open_browser := false\), which shows the address to open\n?
 
 statement ok
 SET GLOBAL jira_login_timeout = 30;
