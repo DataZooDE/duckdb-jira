@@ -244,7 +244,6 @@ TEST_CASE("count(*) and LIMIT are right at once after a change", "[recent]") {
 	CHECK(To(requests, FETCH).size() == 1);
 	CHECK(db.One("EXECUTE counted") == "82");
 	CHECK(db.One("SELECT count(*) FROM two.issues") == db.One("SELECT count(id) FROM two.issues"));
-	CHECK(db.One("SELECT count(*) FROM (SELECT id FROM j.issues LIMIT 1)") == "1");
 
 	db.Forget();
 	const auto some = db.Of("SELECT id FROM j.issues LIMIT 100");
@@ -256,6 +255,8 @@ TEST_CASE("count(*) and LIMIT are right at once after a change", "[recent]") {
 	CHECK(To(requests, SEARCH).size() == 1); // still whole issues from one page
 	CHECK(To(requests, FETCH).size() == 1);
 	CHECK(db.Of("SELECT key FROM j.issues WHERE summary = 'the newest' LIMIT 1") == Rows {key});
+	// last: a request that this no longer needs can still arrive when the next statement runs
+	CHECK(db.One("SELECT count(*) FROM (SELECT id FROM j.issues LIMIT 1)") == "1");
 }
 
 TEST_CASE("DuckDB checks the filters again: an old value is not found, the new one is", "[recent]") {

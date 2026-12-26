@@ -8,6 +8,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <catch2/reporters/catch_reporter_event_listener.hpp>
+#include <catch2/reporters/catch_reporter_registrars.hpp>
 
 #include <atomic>
 #include <cstdlib>
@@ -53,7 +55,6 @@ struct Mock {
 		RegisterSettings(loader);
 		RegisterSecrets(loader);
 		RegisterPing(loader);
-		names_seconds_ahead = 0;
 		Do("SET GLOBAL jira_allow_insecure_loopback = true");
 		Do("SELECT jira_mock('POST', '/__mock/reset')");
 		const auto url = std::getenv("JIRA_MOCK_URL");
@@ -172,6 +173,15 @@ std::vector<string> AtOnce(Mock &mock, int n, const std::function<string(Connect
 void Wait(int milliseconds) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
+
+//! The clock of the tests is right again before every run of a test, whatever ran before: newer Catch2 shuffles them.
+struct RightClock : Catch::EventListenerBase {
+	using EventListenerBase::EventListenerBase;
+	void testCasePartialStarting(const Catch::TestCaseInfo &, uint64_t) override {
+		names_seconds_ahead = 0;
+	}
+};
+CATCH_REGISTER_LISTENER(RightClock)
 
 } // namespace
 
