@@ -102,6 +102,7 @@ Returns one row: `secret, site, user_id, user_name, granted_scope, stored_in, ur
 | L27 | cloud id not found | `jira: cannot find the Atlassian site behind acme.atlassian.net: <reason>. Check SITE of secret 'acme'` |
 | L28 | token refused right after it was made | `Jira 401 on GET <path>: <words>. The site rejected the login of secret 'acme'. Sign in again: CALL jira_login('acme')`; for `service_account` `Check its API_TOKEN; a token can be expired or revoked` |
 | L29 | a renewal is needed, but its result could not be stored | `jira: the access token of secret 'acme' has ended, and a new one could not be stored: <DuckDB's words>. Nothing was renewed, so the login is still good. Correct it and run the statement again` |
+| L29 | after a renewal that could not be stored: the good tokens are in this process only | `jira: the login of secret 'acme' was renewed but could not be stored: <DuckDB's words>. It is only in this DuckDB process: correct that and run the statement again before you close DuckDB` |
 | L30 | the secret belongs to one connection or transaction (2.0 only) | `jira: secret 'acme' exists only in this connection, so a login cannot be kept in it. Make it with CREATE SECRET or CREATE PERSISTENT SECRET` |
 
 - **L26 is checked only if the scopes are known** and none begins with `write:`. A granular scope (`write:issue:jira`) is let through:
@@ -278,8 +279,8 @@ As built, an exception while a token is fetched is caught after `may_be_out = tr
 - **`Reply::stop`** is new: not empty means "nothing more can be sent, and this is why". It stands beside the kind and is not `DEAD`. With `DEAD` an outage of the token endpoint would be reported as `Jira no longer accepts the login`, and a missing scope as well.
   An answer that is not clear is `unknown` before `stop` is looked at. On a read after the changes, `stop` ends the looking, with its reason.
 - **What COMMIT says then**, after today's `The outcome of ... is unknown`, which stays first. The reason is one of L21 to L25, L27 and L29, without `jira: ` and the last full stop:
-  - at the start: `Nothing was sent to Jira: <reason>. Of 3 changes, 3 were skipped (not sent). See jira_last_commit()`
-  - in the middle: `The COMMIT stopped: <reason>. Of 3 changes, 1 was applied and stays applied (Jira has no rollback) and 2 were skipped (not sent). See jira_last_commit()`
+  - at the start: `Nothing was sent to Jira: <reason>. <what to correct>, then run the transaction again. Of 3 changes, 3 were skipped (not sent). See jira_last_commit()`
+  - in the middle: `The COMMIT stopped: <reason>. <what to correct>, then send only the skipped changes again. Of 3 changes, 1 was applied and stays applied (Jira has no rollback) and 2 were skipped (not sent). See jira_last_commit()`
 
   Today's `COMMIT could not reach Jira` would be wrong for a missing scope. Each reason is tested with its full text in both places.
 - **`Reply::uncounted`** is new: with `look_again` what was read may be 1 s old at most (`LOOK_AGAIN_WAIT`). If fetching the token took longer, or it was fetched after a 401, the change is not sent: `NOT_SENT`, look again, at once.

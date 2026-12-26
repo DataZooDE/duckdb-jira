@@ -213,12 +213,12 @@ CREATE SECRET forgot (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA
 statement error
 SELECT ok FROM jira_ping('forgot');
 ----
-<REGEX>:IO Error: jira: Atlassian refused the app of secret 'forgot' \(invalid_client: Client authentication failed\)\. Check CLIENT_ID and CLIENT_SECRET\n?
+<REGEX>:IO Error: jira: Atlassian refused the credential of secret 'forgot' \(invalid_client: Client authentication failed\)\. Check CLIENT_ID and CLIENT_SECRET\n?
 
 statement error
 ATTACH '' AS f (TYPE jira, SECRET forgot, READ_ONLY false);
 ----
-<REGEX>:IO Error: jira: Atlassian refused the app of secret 'forgot' \(invalid_client: Client authentication failed\)\. Check CLIENT_ID and CLIENT_SECRET\n?
+<REGEX>:IO Error: jira: Atlassian refused the credential of secret 'forgot' \(invalid_client: Client authentication failed\)\. Check CLIENT_ID and CLIENT_SECRET\n?
 
 # L28: a site that refuses the login, also after a renewal, was asked: that is the answer of jira_ping
 statement ok

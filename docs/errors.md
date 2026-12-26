@@ -120,6 +120,7 @@ On Windows, `jira_login_browser_command` is not supported.
 | `jira: Atlassian refused the app of secret 'me' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret |
 | `jira: Atlassian refused the credential of secret 'job' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret, or make a new credential |
 | `jira: the access token of secret 'me' has ended, and a new one could not be stored: <words>. Nothing was renewed, so the login is still good. Correct it and run the statement again` | make the folder of the secret writable |
+| `jira: the login of secret 'me' was renewed but could not be stored: <words>. It is only in this DuckDB process: correct that and run the statement again before you close DuckDB` | make the folder of the secret writable **before** you close DuckDB, or sign in again afterwards |
 | `The login of secret 'me' lacks a scope for this. It has: read:jira-work read:jira-user. Add the scope to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('me')` | follows Jira's `401 ... scope does not match`; as it says |
 | `The login of secret 'robot' lacks a scope for this. Add it to the token or credential in Atlassian Administration` | make a new token or credential with the scope, and `CREATE OR REPLACE` the secret with it |
 | `ATTACH: the login of secret 'me' may only read (read:jira-work read:jira-user). To change issues, add write:jira-work to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('me')` | as it says |
@@ -130,7 +131,8 @@ On Windows, `jira_login_browser_command` is not supported.
 
 If a login ends during a `COMMIT`, DuckDB puts `Failed to commit: ` in front of the error. The error then begins with
 `Nothing was sent to Jira:`, `The COMMIT stopped:`, `Jira no longer accepts the login` or, where an answer was lost,
-`The outcome of ... is unknown`. It counts what was applied and what was not sent; `jira_last_commit()` has each change.
+`The outcome of ... is unknown`. It counts what was applied and what was not sent; `jira_last_commit()` has each change. If
+something was applied, send only the skipped changes again: the whole transaction would create its issues twice.
 
 ## Other errors
 
