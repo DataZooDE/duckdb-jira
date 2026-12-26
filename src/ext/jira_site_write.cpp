@@ -65,6 +65,9 @@ struct SiteWriter::State {
 	const shared_ptr<Logger> logger;
 
 	string replacement; //!< the header that came after a refused one, until an answer accepts it
+	//! The change that LOOK_AGAIN gave back for a new header, until one is accepted. The reads in between accept that
+	//! header, but if this change is refused again, no other one helps.
+	string refused_change;
 
 	enum class Way { READ, WRITE, LOOK_AGAIN };
 	Reply Send(const Request &request, const http::Canceller &canceller, Way way, Response *answer = nullptr);
@@ -217,13 +220,14 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 		}
 		auto &response = attempt.response;
 		const auto kind = KindOf401(response);
+		const auto change = way == Way::READ ? string() : request.method + " " + request.target;
+		const bool may_renew = header != replacement && (change.empty() || change != refused_change);
 		Reply why; // `stop` and what belongs to it
 		if (kind == Unauthorized::SCOPE) {
 			may_be_out = false; // it did not run (RFC 9110, 15.5.2)
 			why.stop = why.cause = WhyRefused(request, response);
 			why.next.when = " after that"; // the reason ends with what is to be done about the scope
-		} else if (header != replacement &&
-		           (way == Way::READ ? ReadWantsNewToken(response) : kind == Unauthorized::TOKEN)) {
+		} else if (may_renew && (way == Way::READ ? ReadWantsNewToken(response) : kind == Unauthorized::TOKEN)) {
 			may_be_out = false;
 			string next;
 			if (!Authorize(header, stopping, next, failed)) {
@@ -234,6 +238,7 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 			} else if (next != header) {
 				replacement = header = std::move(next);
 				if (way == Way::LOOK_AGAIN) {
+					refused_change = change;
 					return ReadAgain("Jira refused the access token, and a new one had to be fetched");
 				}
 				continue;
@@ -251,6 +256,9 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 		}
 		if (reply.http_status != 401 && reply.login != LoginVerdict::DEAD && (reply.json || reply.http_status == 204)) {
 			replacement.clear();
+			if (way != Way::READ) {
+				refused_change.clear();
+			}
 		}
 		return reply;
 	}

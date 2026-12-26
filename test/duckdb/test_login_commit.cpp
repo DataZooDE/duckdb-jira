@@ -381,6 +381,60 @@ TEST_CASE("what was read is read again if a token had to be fetched", "[logincom
 	CHECK(db.One(comments) == "1");
 }
 
+TEST_CASE("a change that is looked at again, and that every token is refused for", "[logincommit][again]") {
+	CommitDb db;
+	std::atomic<int> sent {0}, looks {0};
+	const auto refuse = [&](const string &wanted) {
+		db.Watch([&, wanted](const string &method, const string &path, Between::Fault &fault) {
+			looks += EndsIn(path, FETCH);
+			fault = Answer(401, TOKEN_401);
+			return method == wanted &&
+			       (method == "DELETE" || EndsIn(path, "/transitions") || EndsIn(path, "/comment")) && ++sent;
+		});
+	};
+	string change;
+	SECTION("a delete") {
+		refuse("DELETE");
+		change = "DELETE FROM j.issues WHERE key = 'DEV-7'";
+	}
+	SECTION("a transition") {
+		refuse("POST");
+		change = "UPDATE j.issues SET status = {'name': 'Done'} WHERE key = 'DEV-3'";
+	}
+	SECTION("a comment") {
+		refuse("POST");
+		change = "INSERT INTO j.comments (issue_id, body) SELECT id, 'On its way' FROM t.issues WHERE key = 'SUP-1'";
+	}
+	CHECK_THAT(db.Error(change),
+	           Is("Jira no longer accepts the login of secret 'acme'. Sign in again: CALL jira_login('acme'), then run "
+	              "the transaction again. Of 1 change, 1 was skipped (not sent)" +
+	              SEE));
+	CHECK(sent == 2);
+	CHECK(*db.token_requests == 1);
+	CHECK_THAT(db.Log(), Is("skipped"));
+}
+
+TEST_CASE("the tokens of a long COMMIT end more than once", "[logincommit][again]") {
+	CommitDb db;
+	std::atomic<int> sent {0};
+	db.Do("BEGIN");
+	for (const string key : {"SUP-1", "SUP-2", "SUP-3"}) {
+		db.Do("INSERT INTO j.comments (issue_id, body) SELECT id, 'On its way' FROM t.issues WHERE key = '" + key +
+		      "'");
+	}
+	*db.token_requests = 0;
+	db.Watch([&](const string &method, const string &path, Between::Fault &) {
+		if (method == "POST" && EndsIn(path, "/comment") && sent++ % 2 == 0) { // each one, the first time
+			LoginDb::EndTokens(sent);
+		}
+		return false;
+	});
+	CHECK_THAT(db.Error("COMMIT"), Is("no error"));
+	CHECK(sent == 6);
+	CHECK(*db.token_requests == 3);
+	CHECK(db.One("SELECT count(*) FROM t.comments WHERE body = 'On its way'") == "3");
+}
+
 TEST_CASE("an answer is lost, and then there is no token to look for it", "[logincommit][unknown]") {
 	CommitDb db;
 	db.Do("SET jira_max_retries = 0");
