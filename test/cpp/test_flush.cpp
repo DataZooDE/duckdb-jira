@@ -1406,7 +1406,7 @@ TEST_CASE("a comment is sent only after a look at its issue", "[flush][comment]"
 	SECTION("an issue that moved is not commented: there may be customers") {
 		play.On("SEND 1 look_again", made).Read("2", {Issue("8")}).End();
 		CHECK(play.C(2).error_message == "not sent: SUP-8 is now in project SUP, where a new comment may be shown to a "
-		                                 "customer: run the statement again");
+		                                 "customer. If it may, send only this comment again");
 		CHECK(play.C(2).status == Status::REJECTED);
 	}
 }

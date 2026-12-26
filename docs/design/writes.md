@@ -135,8 +135,8 @@ usable answer after the retries: `skipped`, stop.
 | only skipped | `2 of 5 changes were skipped (not sent); 3 were applied and stay applied (Jira has no rollback). First skipped: <change>: <why>. See jira_last_commit()` |
 | only held back | `1 of 1 changes was not sent; none was applied. First: transition of SUP-7: since this statement read SUP-7, its status changed from 'In Progress' to 'Done'. See jira_last_commit()` |
 | rejected and held back | `Jira rejected 1 of 5 changes; 3 were applied and stay applied (Jira has no rollback) and 1 was not sent. First rejected: ...` |
-| login dead on the way | `Jira no longer accepts the login of secret 'j'. Of 50 changes, 20 were applied and stay applied (Jira has no rollback) and 30 were skipped (not sent). See jira_last_commit()` |
-| login dead at the start | `Jira did not accept the login of secret 'j', so nothing was sent. Of 2 changes, 2 were skipped (not sent). See jira_last_commit()` |
+| login dead on the way | `Jira no longer accepts the login of secret 'j'. Check its EMAIL and API_TOKEN, then send only the skipped changes again. Of 50 changes, 20 were applied and stay applied (Jira has no rollback) and 30 were skipped (not sent). See jira_last_commit()` |
+| login dead at the start | `Jira did not accept the login of secret 'j', so nothing was sent. Check its EMAIL and API_TOKEN, then run the transaction again. Of 2 changes, 2 were skipped (not sent). See jira_last_commit()` |
 | nothing could be sent | `COMMIT could not reach Jira, so nothing was sent: <why>. Of 2 changes, 2 were skipped (not sent). See jira_last_commit()` |
 | cancelled | `COMMIT was cancelled. Of 3 changes, 1 was applied and stays applied (Jira has no rollback) and 2 were skipped (not sent). See jira_last_commit()` |
 | `RETURNING` | INSERT: as `team_writes` has it. UPDATE, DELETE: `RETURNING is not supported on Jira. After COMMIT see jira_last_commit()` |

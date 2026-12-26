@@ -732,8 +732,9 @@ struct Flush::State {
 			return false;
 		}
 		if (c.op == ChangeOp::COMMENT && issue.present.project_id != c.seen.project_id) {
-			HoldBack(i, KeyOf(c) + " is now in project " + ProjectName(issue) +
-			                ", where a new comment may be shown to a customer: run the statement again");
+			HoldBack(i,
+			         KeyOf(c) + " is now in project " + ProjectName(issue) +
+			             ", where a new comment may be shown to a customer. If it may, send only this comment again");
 			return false;
 		}
 		if (c.op == ChangeOp::LINK && !OtherEndAllows(i)) {
