@@ -376,7 +376,7 @@ private:
 	void LoadScreens(ClientContext &context, const shared_ptr<Site> &site, const std::vector<StagedChange> &rows,
 	                 const std::vector<Wish> &wishes, Movings &movings,
 	                 std::map<string, std::set<string>> &empty) const {
-		const auto api = CloudWriteApi(site->Login().origin);
+		const auto api = CloudWriteApi(site->Base());
 		LoginProof proof(site);
 		std::map<string, TransitionWay> known; // by group and transition
 		std::vector<std::string> unsure;       // issues that may lack a value

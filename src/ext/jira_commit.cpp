@@ -68,7 +68,7 @@ private:
 class Executor {
 public:
 	Executor(ClientContext &context, const Site &site_p, SiteWriter &writer_p, Flush &flush_p, string commit_id_p)
-	    : site(site_p), api(CloudWriteApi(site_p.Login().origin)), writer(writer_p), flush(flush_p),
+	    : site(site_p), api(CloudWriteApi(site_p.Base())), writer(writer_p), flush(flush_p),
 	      commit_id(std::move(commit_id_p)), stopping(context) {
 	}
 

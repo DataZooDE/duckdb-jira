@@ -1,6 +1,7 @@
 #include "jira_site_write.hpp"
 
 #include "jira_json.hpp"
+#include "jira_site_login.hpp"
 #include "jira_surrogates.hpp"
 
 #include "datazoo/http_duckdb/query.hpp"
@@ -27,16 +28,11 @@ Reply Without(Reply::Kind kind, string cause) {
 struct SiteWriter::State {
 	State(ClientContext &context, shared_ptr<Site> site_p)
 	    : site(std::move(site_p)), parts(site->ForCommit(context)), logger(context.logger) {
-		auto &login = site->Login();
-		token.Add(login.token);
-		token.Add(login.email + ":" + login.token);
 	}
 
 	const shared_ptr<Site> site;
 	CommitParts parts; //!< account_id: empty until it is known
 	const shared_ptr<Logger> logger;
-	//! For bodies: an e-mail address can be a value there, and is compared with what was sent.
-	http::Redactor token;
 
 	enum class Way { READ, WRITE, LOOK_AGAIN };
 	Reply Send(const Request &request, const http::Canceller &canceller, Way way, Response *answer = nullptr);
@@ -75,7 +71,8 @@ Reply SiteWriter::State::Answered(const Request &request, http::Response &answer
 		const auto start = answer.body.find_first_not_of(" \t\r\n");
 		reply.json = start != string::npos && (answer.body[start] == '{' || answer.body[start] == '[');
 	}
-	reply.body = token.Redact(std::move(answer.body));
+	// an e-mail address can be a value there, and is compared with what was sent
+	reply.body = parts.bodies->Redact(std::move(answer.body));
 	const auto pause = AskedPause(answer, http::Clock::System().UnixSeconds());
 	reply.retry_after = pause < 0 ? -1 : pause * 1000;
 	reply.for_one_issue = answer.Header("ratelimit-reason") == "jira-per-issue-on-write";
@@ -85,8 +82,8 @@ Reply SiteWriter::State::Answered(const Request &request, http::Response &answer
 
 Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out,
                              Response *answer) {
-	if (request.origin != site->Login().origin) {
-		return Without(Reply::Kind::NOT_SENT, "a request to another address than the site's");
+	if (!site->Base().Covers(request)) {
+		return Without(Reply::Kind::NOT_SENT, OTHER_ADDRESS);
 	}
 	const auto mistake = PauseMistake(*parts.traffic, parts.limits);
 	if (!mistake.empty()) {

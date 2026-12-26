@@ -46,7 +46,10 @@ public:
 	explicit Site(std::unique_ptr<State> state);
 	~Site();
 
+	//! Its origin is what the user calls the site; requests go to Base().
 	const Credentials &Login() const;
+	//! For CloudWriteApi: the site, or the gateway with its cloud id.
+	const SiteBase &Base() const;
 	const SiteApi &Api() const;
 	//! One request until it is answered, for metadata: cancellable, checks external access. An answer that is not 2xx
 	//! throws jira_error's text with the advice for its kind.

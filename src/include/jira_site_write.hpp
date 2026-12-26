@@ -22,7 +22,8 @@ struct CommitParts {
 	datazoo::http::ConnectionPool &pool;
 	std::shared_ptr<SiteTraffic> traffic;
 	std::shared_ptr<datazoo::http::Authenticator> login;
-	std::shared_ptr<datazoo::http::Redactor> redactor; //!< of the token and the e-mail address
+	std::shared_ptr<datazoo::http::Redactor> redactor; //!< SiteLogin::Texts
+	std::shared_ptr<datazoo::http::Redactor> bodies;   //!< SiteLogin::Bodies
 	RetryLimits limits;
 	std::string account_id; //!< as /myself said while staging; empty if it was not asked
 };
