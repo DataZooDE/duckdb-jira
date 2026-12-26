@@ -147,7 +147,7 @@ ATTACH '' AS k (TYPE jira, SECRET acme, PROJECTS ['SUPP']);
 - The extension connects to the site itself. It uses neither `HTTPS_PROXY` nor DuckDB's `http_proxy` setting, so a site
   behind an explicit proxy is out of reach. A transparent proxy that intercepts TLS works with its certificate authority:
   `SET jira_ca_cert_file = '/etc/ssl/certs/company-ca.pem';` (default: the file in `SSL_CERT_FILE`, else the system's).
-- An API token of the user goes only to the site of the secret; the other logins send their access token to
-  `api.atlassian.com` and their client secret to `auth.atlassian.com`. Over `https`; redirects are not followed.
+- An API token of the user goes only to the site of the secret; the other logins send their access token and client
+  secret only to Atlassian's gateway and sign-in. Over `https`; redirects are not followed.
 - On load, one usage event goes to DataZoo's PostHog (versions, operating system, a hashed machine id; no Jira data, SQL
   or login). `DATAZOO_DISABLE_TELEMETRY=1` before DuckDB starts prevents it.
