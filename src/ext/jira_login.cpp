@@ -1,10 +1,402 @@
-// jira_login: package 5B of docs/design/login.md. Nothing is registered until it is built.
+// jira_login(secret): the user signs in in a browser, and the secret keeps the login (docs/design/login.md, 1).
 #include "jira_register.hpp"
+
+#include "jira_error.hpp"
+#include "jira_internal.hpp"
+#include "jira_json.hpp"
+#include "jira_login_text.hpp"
+#include "jira_site.hpp"
+#include "jira_site_api.hpp"
+#include "jira_site_login.hpp"
+#include "jira_stored_login.hpp"
+
+#include "datazoo/http_duckdb/query.hpp"
+#include "datazoo/oauth2/grants.hpp"
+#include "datazoo/oauth2/loopback.hpp"
+#include "datazoo/oauth2/oauth2_browser.hpp"
+#include "duckdb/common/printer.hpp"
+#include "duckdb/common/types/uuid.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+#include "duckdb/transaction/transaction_context.hpp"
+#include "duckdb_compat.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace duckdb {
 namespace jira {
 
-void RegisterLogin(ExtensionLoader &) {
+namespace http = datazoo::http;
+namespace oauth2 = datazoo::oauth2;
+
+namespace {
+
+constexpr const char *LOGIN = "jira_login";
+constexpr const char *OFFLINE_ACCESS = "offline_access"; //!< without it Atlassian gives no refresh token
+constexpr int64_t LONGEST_WAIT = 366 * 24 * 3600;        //!< seconds; more would not fit into the clock
+
+[[noreturn]] void Fail(const string &text) {
+	throw IOException(string(LOGIN) + ": " + text);
+}
+
+//! Words of somebody else, in the middle of a text of ours.
+string Trimmed(string words) {
+	while (!words.empty() && (words.back() == '.' || words.back() == ' ' || words.back() == '\n')) {
+		words.pop_back();
+	}
+	return words;
+}
+
+//! "access_denied: <words>"
+string Reason(const oauth2::OAuthError &error) {
+	const auto words = Trimmed(error.description);
+	return words.empty() ? error.code : error.code + ": " + words;
+}
+
+struct LoginBind : public TableFunctionData {
+	string secret;
+};
+
+struct LoginState : public GlobalTableFunctionState {
+	bool done = false;
+};
+
+unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
+                              duckdb_compat::BindNames &names) {
+	if (input.inputs[0].IsNull()) {
+		throw BinderException("jira_login needs the name of a secret");
+	}
+	auto bind = make_uniq<LoginBind>();
+	bind->secret = input.inputs[0].ToString();
+	types = vector<LogicalType>(7, LogicalType::VARCHAR);
+	duckdb_compat::AssignBindNames(names,
+	                               {"secret", "site", "user_id", "user_name", "granted_scope", "stored_in", "url"});
+	return std::move(bind);
+}
+
+unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &) {
+	return make_uniq<LoginState>();
+}
+
+Value Setting(ClientContext &context, const char *name) {
+	Value value;
+	duckdb_compat::TryGetContextSetting(context, name, value);
+	return value;
+}
+
+//! What the secret asks for, and offline_access.
+string AskedScope(const string &wanted) {
+	const auto words = StringUtil::Split(wanted, ' ');
+	const bool there = std::find(words.begin(), words.end(), OFFLINE_ACCESS) != words.end();
+	return there ? wanted : wanted + " " + OFFLINE_ACCESS;
+}
+
+//! The program of jira_login_browser_command, with the address as its only argument and never through a shell.
+void Start(const string &command, const string &url) {
+#ifndef _WIN32
+	char *arguments[] = {const_cast<char *>(command.c_str()), const_cast<char *>(url.c_str()), nullptr};
+	// Twice fork, so that nobody has to wait for the browser. Not posix_spawn: macOS's spawn.h does not compile under
+	// DuckDB's flags. The children only call fork, execv and _exit, which is safe in a process with threads.
+	const pid_t child = fork();
+	if (child == 0) {
+		const pid_t program = fork();
+		if (program == 0) {
+			execv(arguments[0], arguments);
+			_exit(127);
+		}
+		_exit(program < 0 ? 1 : 0);
+	}
+	if (child < 0) {
+		Fail("cannot run jira_login_browser_command '" + command + "'");
+	}
+	int status = 0;
+	while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+	}
+#else
+	Fail("jira_login_browser_command is not supported on Windows");
+#endif
+}
+
+void OpenBrowser(ClientContext &context, const string &url) {
+	const auto setting = Setting(context, "jira_login_browser_command");
+	const auto command = setting.IsNull() ? string() : setting.ToString();
+	// whoever named a program of their own gets the address too, if somebody can read it
+	if (command.empty() || Printer::IsTerminal(OutputStream::STREAM_STDERR)) {
+		Printer::Print("jira_login: open this address in a browser and sign in, if no browser opens:\n  " + url);
+	}
+	if (!command.empty()) {
+		Start(command, url);
+	} else if (erpl_web::OAuth2Browser::CanOpenBrowser()) {
+		try {
+			erpl_web::OAuth2Browser::OpenUrl(url);
+		} catch (std::exception &) { // the address is printed
+		}
+	}
+}
+
+//! Listens on the callback URL, opens the browser and waits for the redirect of this login.
+string CodeFromBrowser(ClientContext &context, const Credentials &login, const oauth2::PendingLogin &pending,
+                       oauth2::LoopbackListener &listener) {
+	OpenBrowser(context, pending.url);
+
+	const auto seconds = Setting(context, "jira_login_timeout").GetValue<int64_t>();
+	const http::QueryCanceller query(context);
+	auto canceller = query.Get();
+	canceller.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(MinValue(seconds, LONGEST_WAIT));
+	try {
+		return listener.Wait(pending, "Atlassian", canceller);
+	} catch (oauth2::LoginError &e) {
+		if (e.problem == oauth2::LoginProblem::CANCELLED) {
+			query.Check(); // knows why
+			throw InterruptException();
+		}
+		if (e.problem == oauth2::LoginProblem::DEADLINE) {
+			Fail("no answer from the browser at " + login.redirect_uri + " within " + std::to_string(seconds) +
+			     " seconds. Open the address printed above in a browser on this computer, or use jira_login(" +
+			     Literal(login.secret_name) + ", open_browser := false)");
+		}
+		Fail("Atlassian refused the login (" + (e.error.Known() ? Reason(e.error) : string("an OAuth error")) + ")");
+	}
+}
+
+oauth2::TokenAnswer Exchange(ClientContext &context, LoginHttp &atlassian, const oauth2::Provider &provider,
+                             const oauth2::Client &client, const oauth2::PendingLogin &pending, const string &code,
+                             const string &secret) {
+	atlassian.Redactor()->Add(code);
+	const http::QueryCanceller query(context);
+	try {
+		return oauth2::ExchangeCode(atlassian.Token(), provider, client, pending, code, query.Get());
+	} catch (oauth2::LoginError &e) {
+		switch (e.problem) {
+		case oauth2::LoginProblem::CANCELLED:
+			query.Check();
+			throw InterruptException();
+		case oauth2::LoginProblem::LOST:
+			Fail("the answer to the login was lost. Run it again");
+		case oauth2::LoginProblem::REFUSED:
+		case oauth2::LoginProblem::NEEDS_LOGIN:
+			Fail("Atlassian refused the login (" +
+			     (e.error.Known() ? Reason(e.error) : "HTTP " + std::to_string(e.status)) +
+			     "). Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret " + Literal(secret));
+		default: // the code surely did not arrive
+			Fail(atlassian.Redactor()->Redact(e.what()));
+		}
+	}
+}
+
+//! One read with the new access token. False: no usable answer, and `why`.
+bool Read(ClientContext &context, LoginHttp &atlassian, const Request &request, const string &token, Response &answer,
+          string &why) {
+	const http::QueryCanceller query(context);
+	try {
+		answer = atlassian.Get(request, token, query.Get());
+		return true;
+	} catch (InterruptException &) {
+		query.Check();
+		throw;
+	} catch (IOException &e) {
+		why = ErrorData(e).RawMessage();
+		return false;
+	}
+}
+
+//! The sites that this login is for.
+vector<GrantedSite> SitesOf(ClientContext &context, LoginHttp &atlassian, const string &token) {
+	const auto request = GrantedSitesRequest(atlassian.Hosts());
+	Response answer;
+	string why;
+	if (Read(context, atlassian, request, token, answer, why)) {
+		why = "HTTP " + std::to_string(answer.status) + " on " + request.method + " " + request.target;
+		if (answer.status == 200) {
+			try {
+				const auto sites = ParseGrantedSites(answer.body);
+				return vector<GrantedSite>(sites.begin(), sites.end());
+			} catch (std::invalid_argument &) {
+				why = "the answer is no list of sites";
+			}
+		}
+	}
+	Fail("cannot read which sites the login is for: " + Trimmed(why) + ". Nothing was stored; run it again");
+}
+
+//! The entry of the secret's site. L12 if there is none.
+GrantedSite SiteOfSecret(const vector<GrantedSite> &sites, const Credentials &login) {
+	const std::vector<GrantedSite> all(sites.begin(), sites.end());
+	if (const auto found = FindSite(all, login.origin)) {
+		return *found;
+	}
+	vector<string> hosts;
+	for (auto &site : sites) {
+		try {
+			hosts.push_back(HostOf(http::ParseUrl(site.url).origin)); // only what is an address is shown
+		} catch (std::invalid_argument &) {
+		}
+	}
+	const auto wanted = HostOf(login.origin);
+	Fail("this login is not for " + wanted + ", but for " +
+	     (hosts.empty() ? string("no Jira site") : StringUtil::Join(hosts, ", ")) + ". Run it again and choose " +
+	     wanted + " on Atlassian's page");
+}
+
+struct User {
+	string account_id, name;
+};
+
+//! /myself through the gateway: who signed in, and that the login can read it.
+User UserOf(ClientContext &context, LoginHttp &atlassian, const GrantedSite &site, const string &token,
+            const LoginName &name) {
+	SiteBase base;
+	try {
+		base = GatewayOf(atlassian.Hosts(), site.cloud_id);
+	} catch (std::invalid_argument &) {
+		Fail("Atlassian named a cloud id that is none. Nothing was stored");
+	}
+	const auto request = CloudApi(base)->Myself();
+	const string refused = "the login cannot read its own user, so it was not stored: ";
+	Response answer;
+	string why;
+	if (!Read(context, atlassian, request, token, answer, why)) {
+		Fail(refused + why);
+	}
+	const auto redactor = atlassian.Redactor();
+	const auto path = base.Shown(request.target);
+	if (answer.status != 200) {
+		auto error = ParseError(answer.status, redactor->Redact(answer.body));
+		for (auto &message : error.messages) {
+			message = redactor->Redact(message); // JSON has more ways to write a character
+		}
+		auto text = FormatError(error, request.method, path);
+		if (KindOf401(answer) == Unauthorized::SCOPE) {
+			text = Trimmed(text) + ". " + MissingScopeAdvice(name);
+		}
+		Fail(refused + text);
+	}
+	const auto doc = ReadJson(answer.body);
+	const auto root = JsonRoot(doc);
+	User user {JsonText(root, "accountId"), JsonText(root, "displayName")};
+	if (user.account_id.empty()) {
+		Fail(refused + "the answer to " + request.method + " " + path + " has no accountId");
+	}
+	return user;
+}
+
+void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<LoginState>();
+	if (state.done) {
+		duckdb_compat::SetChildCardinality(output, 0);
+		return;
+	}
+	state.done = true;
+	const auto &secret = input.bind_data->Cast<LoginBind>().secret;
+	const auto external = Setting(context, "enable_external_access");
+	if (!external.IsNull() && !BooleanValue::Get(external)) {
+		throw PermissionException("jira_login: enable_external_access is false in this session: no browser is started "
+		                          "and nothing is sent");
+	}
+	if (!context.transaction.IsAutoCommit()) {
+		throw BinderException("jira_login cannot run inside a transaction: COMMIT or ROLLBACK first");
+	}
+	const auto login = ReadSecret(context, secret);
+	if (LoginKindOf(login.provider) != LoginKind::BROWSER) {
+		throw InvalidInputException("jira_login: secret " + Literal(secret) + " uses PROVIDER " + login.provider +
+		                            "; only PROVIDER oauth_authorization_code signs in with a browser");
+	}
+	// nobody should consent for nothing
+	const auto stored = StoredLogin::Of(context, login.secret_name);
+	StoredLogin::Content before;
+	try {
+		before = stored->Look();
+		stored->CheckWritable();
+	} catch (InterruptException &) {
+		throw;
+	} catch (std::exception &error) {
+		Fail("secret " + Literal(secret) + " cannot be written: " + Trimmed(ErrorData(error).RawMessage()) +
+		     ". Correct it first: a login that is not stored would be lost");
+	}
+
+	const auto atlassian = LoginHttp::Open(context, login);
+	const auto provider = AtlassianProvider(atlassian->Hosts());
+	oauth2::Client client;
+	client.id = login.client_id;
+	client.secret = login.client_secret;
+	client.scope = AskedScope(login.oauth_scope);
+
+	oauth2::PendingLogin pending;
+	string code;
+	{
+		// the port is ours before anybody is sent to it, and free again after this block, however it ends
+		unique_ptr<oauth2::LoopbackListener> listener;
+		try {
+			listener = make_uniq<oauth2::LoopbackListener>(login.redirect_uri);
+		} catch (std::invalid_argument &) {
+			Fail("REDIRECT_URI of secret " + Literal(secret) + " is no http:// address on this computer with a port");
+		} catch (std::runtime_error &error) {
+			const string why = error.what();
+			const bool taken = why.find("the port is in use") != string::npos;
+			Fail(why + (taken ? ". End the program that uses it, or give your app another callback URL and set it as "
+			                    "REDIRECT_URI"
+			                  : ""));
+		}
+		pending = oauth2::StartLogin(provider, client, listener->RedirectUri());
+		code = CodeFromBrowser(context, login, pending, *listener);
+	}
+
+	const auto tokens = Exchange(context, *atlassian, provider, client, pending, code, secret);
+	if (tokens.refresh_token.empty()) {
+		Fail("Atlassian gave no refresh token, so the login would end within the hour. Nothing was stored");
+	}
+	const auto site = SiteOfSecret(SitesOf(context, *atlassian, tokens.access_token), login);
+	LoginRecord record;
+	record.granted_scope = StringUtil::Join(vector<string>(site.scopes.begin(), site.scopes.end()), " ");
+	LoginName name;
+	name.kind = LoginKind::BROWSER;
+	name.secret = secret;
+	name.granted_scope = record.granted_scope;
+	const auto user = UserOf(context, *atlassian, site, tokens.access_token, name);
+
+	record.login_id = UUID::ToString(UUID::GenerateRandomUUID());
+	record.account_id = user.account_id;
+	record.cloud_id = site.cloud_id;
+	record.tokens.refresh_token = tokens.refresh_token;
+	record.tokens.access_token = tokens.access_token;
+	record.tokens.expires_at = http::Clock::System().UnixSeconds() + tokens.expires_in;
+	stored->SignIn(before, record);
+
+	const vector<Value> row {Value(secret),
+	                         Value(login.origin.Base()),
+	                         Value(user.account_id),
+	                         Value(user.name),
+	                         Value(record.granted_scope),
+	                         Value(stored->Storage()),
+	                         Value(LogicalType::VARCHAR)};
+	for (idx_t i = 0; i < row.size(); i++) {
+		output.data[i].SetValue(0, row[i]);
+	}
+	duckdb_compat::SetChildCardinality(output, 1);
+}
+
+} // namespace
+
+void RegisterLogin(ExtensionLoader &loader) {
+	TableFunction function(LOGIN, {LogicalType::VARCHAR}, Scan, Bind, Init);
+	duckdb_compat::NameParameters(function, {"secret"});
+	CreateTableFunctionInfo info(function);
+	FunctionDescription description;
+	description.parameter_names = {"secret"};
+	description.description = "Signs in for a secret of PROVIDER oauth_authorization_code in a browser, and keeps the "
+	                          "login in the secret.";
+	description.examples = {"CALL jira_login('j')"};
+	description.categories = {"jira"};
+	info.descriptions.push_back(std::move(description));
+	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace jira
