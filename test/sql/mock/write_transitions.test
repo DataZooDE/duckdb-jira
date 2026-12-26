@@ -68,6 +68,18 @@ SELECT count(*) FROM writes();
 ----
 0
 
+# the status that it is in already needs no way, also where the workflow has none from a status to itself
+
+query I
+UPDATE jw.issues SET status = {'name': 'To Do'} WHERE summary = 'Dark display';
+----
+1
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
 # --- one way
 
 statement ok

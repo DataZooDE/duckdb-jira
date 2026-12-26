@@ -643,6 +643,12 @@ SELECT inserted, deleted, note FROM comments();
 ----
 0	0	Jira left out 1 issue without saying why (10034); it stays, and the next run reads it again
 
+# noted for the next run, whatever its watermark says by then
+query I
+SELECT issue_id FROM lake._jira.sync_issues WHERE read_again;
+----
+10034
+
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[]');
 
@@ -671,6 +677,12 @@ query II
 SELECT mode, note FROM comments();
 ----
 full	Jira left out 1 issue without saying why (10034); it is missing here, and the next run reads it again
+
+# noted for the next run, whatever its watermark says by then
+query I
+SELECT issue_id FROM lake._jira.sync_issues WHERE read_again;
+----
+10034
 
 query I
 SELECT count(*) FROM lake.main.comments WHERE issue_id = '10034';

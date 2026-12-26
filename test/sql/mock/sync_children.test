@@ -492,6 +492,37 @@ SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCE
 ----
 0
 
+# a history that comes in part is read once more as a whole: no change of it is stored twice. The mirror has one
+# change of SUP-2; then a page of one change brings the new one, and the next page leaves the issue out
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Three"}}');
+
+statement ok
+FROM changelog();
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 1}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-2", "fields": {"summary": "Four"}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/changelog/bulkfetch", "omit": ["10034"], "skip": 1}]');
+
+query III
+SELECT inserted, deleted, note FROM changelog();
+----
+1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM (SELECT * FROM j.changelog WHERE true) EXCEPT ALL SELECT * FROM lake.main.changelog) UNION ALL (SELECT * FROM lake.main.changelog EXCEPT ALL SELECT * FROM (SELECT * FROM j.changelog WHERE true)));
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_list_page": 5000}');
+
 # --- a query, a refresh, and rows that somebody else wrote
 
 statement ok
