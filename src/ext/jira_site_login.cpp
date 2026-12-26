@@ -2,6 +2,7 @@
 #include "jira_site_login.hpp"
 
 #include "jira_login_text.hpp"
+#include "jira_renewal_lock.hpp"
 #include "jira_site_write.hpp"
 #include "jira_stored_login.hpp"
 
@@ -337,6 +338,21 @@ struct TokenSource {
 		(**login).redactor->Add(tokens.refresh_token);
 		(**login).redactor->Add(tokens.access_token);
 	}
+	bool HasUnstored() const {
+		std::lock_guard<std::mutex> guard((**login).storing);
+		return (**login).unstored;
+	}
+	//! At the start of a statement. While another process renews it stays in memory, for the next one or a renewal.
+	void StoreIfFree() const {
+		if (!HasUnstored()) {
+			return;
+		}
+		const RenewalLock lock(stored->File(), std::chrono::steady_clock::now(), [] { return true; });
+		if (lock.Now() != RenewalLock::State::BUSY) {
+			std::lock_guard<std::mutex> guard((**login).storing);
+			StoreUnstored();
+		}
+	}
 	//! Tries again to store what could not be stored. False: it still cannot. Under `storing`.
 	bool StoreUnstored() const {
 		auto &known = **login;
@@ -398,6 +414,20 @@ public:
 	Result Fetch(const std::string &, const http::Canceller &) override {
 		const auto db = source.Database(); // until the token is stored
 		const auto end = std::chrono::steady_clock::now() + TOKEN_TIMEOUT;
+		// Taken before anything is written or sent, and not for a token that is good. Then all is looked at again, as
+		// another process can have been faster.
+		std::unique_ptr<RenewalLock> lock;
+		const auto alone = [&] {
+			const bool is_new = !lock;
+			if (is_new) {
+				const auto until = std::min(outer.deadline, std::chrono::steady_clock::now() + RENEWAL_LOCK_WAIT);
+				lock.reset(new RenewalLock(source.stored->File(), until, [&] { return IsStopped(outer); }));
+			}
+			return !is_new;
+		};
+		if (source.HasUnstored()) {
+			alone();
+		}
 		for (int round = 1;; round++) {
 			LoginTokens newest;
 			{
@@ -411,9 +441,15 @@ public:
 				newest = known.tokens;
 			}
 			const auto now = Look();
+			const bool is_ours = now.there && now.login.login_id == source.secret.login_id;
+			const bool is_older = is_ours && IsOlder(now.login.tokens, newest);
+			if (now.there && (!is_ours || is_older || !IsGood(now.login.tokens)) && !alone()) {
+				round--;
+				continue;
+			}
 			if (now.there) {
 				CheckLogin(now.login);
-				if (IsOlder(now.login.tokens, newest)) { // somebody has written it back over ours
+				if (is_older) { // somebody has written it back over ours
 					std::lock_guard<std::mutex> guard(known.storing);
 					known.unstored = true;
 					if (round < MOST_ROUNDS) {
@@ -664,8 +700,7 @@ public:
 	std::shared_ptr<http::Authenticator> ForStatement(ClientContext &context) override {
 		TokenSource source {login, secret, stored, LoginHttp::Open(context, secret), context.db};
 		if (stored) {
-			std::lock_guard<std::mutex> guard((**login).storing);
-			source.StoreUnstored();
+			source.StoreIfFree();
 		}
 		return std::make_shared<TokenHeader>(std::move(source), base.origin);
 	}

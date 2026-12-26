@@ -343,6 +343,9 @@ public:
 	string Storage() const override {
 		return SecretManager::TEMPORARY_STORAGE_NAME;
 	}
+	string File() override {
+		return string();
+	}
 	void CheckWritable() override {
 		Db();
 	}
@@ -394,6 +397,14 @@ public:
 
 	string Storage() const override {
 		return SecretManager::LOCAL_FILE_STORAGE_NAME;
+	}
+	string File() override {
+		try {
+			const auto now = Read(*Db());
+			return now.secret ? now.path : string();
+		} catch (std::exception &) { // whoever reads it next says why
+			return string();
+		}
 	}
 
 	void CheckWritable() override {

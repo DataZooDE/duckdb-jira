@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Callable, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -31,38 +32,50 @@ COUNT = "SELECT count(*) || ' ' || md5(string_agg(i::VARCHAR, ',' ORDER BY id)) 
 TOKEN_LIFE = 3700  # seconds: the mock's tokens last 3600
 
 
+class Asked(NamedTuple):
+    method: str
+    path: str
+    body: bytes
+    status: int = 0  # of the answer, for `after`
+
+
 class LoginServer(Server):
     """The mock, with a look at its requests before and its answers after they are carried out."""
 
     def __init__(self) -> None:
         super().__init__()
         self.ahead = 0
-        self.before = lambda path, body: None
-        self.after = lambda path, body: None
+        self.unwatched()
         self.secret: set[str] = {APP_SECRET}  # all that nobody may ever see
         self.app, self.httpd.app = self.httpd.app, self._serve
 
+    def unwatched(self) -> None:
+        self.before: Callable[[Asked], None] = lambda asked: None
+        self.after: Callable[[Asked], None] = lambda asked: None
+
     def _serve(self, environ, start_response):
         path = environ["PATH_INFO"]
-        asked = environ["wsgi.input"].read()
-        environ["wsgi.input"] = io.BytesIO(asked)
+        asked = Asked(environ["REQUEST_METHOD"], path, environ["wsgi.input"].read())
+        environ["wsgi.input"] = io.BytesIO(asked.body)
         if path.startswith("/__mock"):
             return self.app(environ, start_response)
         if path == "/authorize":
             self.secret |= set(parse_qs(environ["QUERY_STRING"])["state"])
-        self.before(path, asked)
+        self.before(asked)
 
         def start(status, headers, *more):
+            nonlocal asked
+            asked = asked._replace(status=int(status.split()[0]))
             target = dict(headers).get("Location")
             if target:
                 self.secret |= set(parse_qs(urlsplit(target).query).get("code", []))
             return start_response(status, headers, *more)
 
         answer = list(self.app(environ, start))
-        if path == TOKEN and environ["REQUEST_METHOD"] == "POST":
+        if path == TOKEN and asked.method == "POST":
             tokens = json.loads(b"".join(answer))
             self.secret |= {tokens[n] for n in ("access_token", "refresh_token") if n in tokens}
-        self.after(path, asked)
+        self.after(asked)
         return answer
 
     def configure(self, **settings) -> None:
@@ -208,6 +221,249 @@ def test_another_process_signed_in_again(server, computer):
         session.close()
 
 
+# ---------------------------------------------------------------- two at once
+class RenewalLock:
+    """What Linux knows of the lock beside the secret (login.md, 6)."""
+
+    def __init__(self, computer: Computer) -> None:
+        self.path = computer.secrets / "me.duckdb_secret.lock"
+
+    def holder(self) -> int | None:
+        """The process that has it."""
+        try:
+            inode = str(self.path.stat().st_ino)
+        except FileNotFoundError:
+            return None
+        for line in Path("/proc/locks").read_text().splitlines():
+            words = line.split()
+            if words[1] == "FLOCK" and words[5].split(":")[2] == inode:
+                return int(words[4])
+        return None
+
+    def wanted_by(self, pid: int) -> bool:
+        """It has the file open: it holds the lock or waits for it."""
+        try:
+            return any(os.path.realpath(fd) == str(self.path) for fd in Path(f"/proc/{pid}/fd").iterdir())
+        except OSError:  # one was closed meanwhile
+            return False
+
+
+class Meeting:
+    """In each round the site's clock moves when both processes are in the middle of their work: then both need a new token.
+
+    `work`: which piece of work a request belongs to, one for each process, or None. held: the first request for a token gets
+    its answer only when the other process waits for the lock; or asks for a token as well, which must not be.
+    """
+
+    def __init__(self, server: LoginServer, lock: RenewalLock, sessions: list[Session], held: bool,
+                 work: Callable[[Asked], str | None]) -> None:
+        self.server, self.held, self.work = server, held, work
+        self.lock, self.pids = lock, [s.p.pid for s in sessions]
+        self.changed = threading.Condition()
+        self.begin()
+        server.before = self.arrives
+
+    def begin(self) -> None:
+        with self.changed:
+            self.working: set[str] = set()
+            self.renewing = 0
+            self.moved = self.waited = False
+        self.server.forget_requests()
+
+    def one_waits(self) -> bool:
+        return self.lock.holder() in self.pids and all(self.lock.wanted_by(pid) for pid in self.pids)
+
+    def arrives(self, asked: Asked) -> None:
+        if asked.path == TOKEN:
+            with self.changed:
+                self.renewing += 1
+            if self.held:
+                wait_for(lambda: self.renewing > 1 or self.one_waits())
+                self.waited = self.renewing == 1
+        elif work := self.work(asked):
+            with self.changed:
+                self.working.add(work)
+                self.changed.notify_all()
+                self.changed.wait_for(lambda: len(self.working) == 2, timeout=30)
+                if not self.moved:
+                    self.moved = True
+                    self.server.later(TOKEN_LIFE)
+
+    def check(self, what: str) -> None:
+        """They met, and only one of them has renewed."""
+        assert self.moved and len(self.working) == 2, what
+        assert [r["grant"] for r in self.server.token_requests()] == ["refresh_token"], what
+        assert self.waited or not self.held, what
+
+
+def project_searched(asked: Asked) -> str | None:
+    found = re.search(rb"project IN \((\d+)\)", asked.body) if asked.path.endswith("/search/jql") else None
+    return found[1].decode() if found else None
+
+
+def issue_changed(asked: Asked) -> str | None:
+    return asked.path if asked.method == "PUT" else None
+
+
+ENDS_ACCESS = pytest.mark.parametrize("ends_access", [False, True], ids=["old_token_lives_on", "refresh_ends_access"])
+HELD = pytest.mark.parametrize("held", [False, True], ids=["as_it_comes", "held"])
+PROJECTS = ("DEV", "SUP")
+
+
+@pytest.fixture
+def two(server, computer):
+    """Two processes with the same login, each with a project of its own as j."""
+    computer.sign_in()
+    server.configure(max_id_page=7)
+    sessions = [Session(computer), Session(computer)]
+    for session, project in zip(sessions, PROJECTS):
+        session.send(f"ATTACH '' AS j (TYPE jira, SECRET me, READ_ONLY false, PROJECTS ['{project}']);")
+        assert session.answer() == ""
+    yield sessions
+    for session in sessions:
+        session.close()
+
+
+def each_answers(sessions: list[Session], sql: list[str]) -> list[str]:
+    for session, text in zip(sessions, sql):
+        session.send(text)
+    return [session.answer() for session in sessions]
+
+
+def the_next_one_is_fine(server: LoginServer, computer: Computer) -> None:
+    server.unwatched()
+    server.later(TOKEN_LIFE)
+    assert not computer.ok(ATTACH + COUNT + ";").startswith("0 ")
+
+
+@ENDS_ACCESS
+@HELD
+def test_two_processes_meet_at_each_renewal(server, computer, two, held, ends_access):
+    server.configure(oauth={"refresh_ends_access": ends_access})
+    expected = each_answers(two, [COUNT + ";"] * 2)
+    assert all(re.fullmatch(r"[1-9]\d* [0-9a-f]{32}", e) for e in expected) and expected[0] != expected[1]
+    meeting = Meeting(server, RenewalLock(computer), two, held, project_searched)
+    for number in range(20):
+        meeting.begin()
+        assert each_answers(two, [COUNT + ";"] * 2) == expected, f"round {number}"
+        meeting.check(f"round {number}")
+    the_next_one_is_fine(server, computer)
+
+
+@ENDS_ACCESS
+@HELD
+def test_two_commits_meet_at_each_renewal(server, computer, two, held, ends_access):
+    server.configure(oauth={"refresh_ends_access": ends_access})
+    keys = each_answers(two, ["SELECT string_agg(key, ' ') FROM (SELECT key FROM j.issues WHERE status.category <> 'done' "
+                              "ORDER BY id LIMIT 3);"] * 2)
+    assert all(len(k.split()) == 3 for k in keys)
+    meeting = Meeting(server, RenewalLock(computer), two, held, issue_changed)
+    # each process stands for one piece of work, whichever of its issues comes first
+    meeting.work = lambda asked: issue_changed(asked) and project_of[asked.path.rsplit("/", 1)[1]]
+    ids = each_answers(two, [f"SELECT string_agg(id, ' ') FROM j.issues WHERE key IN {tuple(k.split())};" for k in keys])
+    project_of = {name: project for project, k, i in zip(PROJECTS, keys, ids) for name in (k + " " + i).split()}
+    for number in range(10):
+        meeting.begin()
+        change = [f"BEGIN; UPDATE j.issues SET summary = 'Round {number}' WHERE key IN {tuple(k.split())}; COMMIT;" for k in keys]
+        assert each_answers(two, change) == ["", ""], f"round {number}"
+        meeting.check(f"round {number}")
+        done = [r for r in server.requests() if r["method"] == "PUT" and r["status"] < 300]
+        assert len(done) == 6, f"round {number}"
+        assert each_answers(two, ["SELECT string_agg(status, ' ') FROM jira_last_commit();"] * 2) == ["applied applied applied"] * 2
+        assert each_answers(two, [f"SELECT count(*) FROM j.issues WHERE summary = 'Round {number}';"] * 2) == ["3", "3"]
+    the_next_one_is_fine(server, computer)
+
+
+@ENDS_ACCESS
+@HELD
+def test_two_mirror_runs_meet_at_each_renewal(server, computer, two, held, ends_access):
+    server.configure(oauth={"refresh_ends_access": ends_access})
+    each_answers(two, [f"ATTACH '{computer.home}/{project}.duckdb' AS lake;" for project in PROJECTS])
+    expected = each_answers(two, ["SELECT count(*) || ' ' || count(*) FROM j.issues;"] * 2)
+    meeting = Meeting(server, RenewalLock(computer), two, held, project_searched)
+    for number in range(10):
+        meeting.begin()
+        run = f"SELECT rows_read || ' ' || inserted FROM jira_sync('j', 'issues', target := 'lake.main.issues{number}');"
+        assert each_answers(two, [run] * 2) == expected, f"round {number}"
+        meeting.check(f"round {number}")
+    the_next_one_is_fine(server, computer)
+
+
+def one_renews_and_one_waits(server: LoginServer, computer: Computer, then: Callable[[list[subprocess.Popen]], None]):
+    """The first process sends its request for a token, the second one waits for the lock: `then` is called before the answer.
+    Yields both, and last who held the lock at each request for a token."""
+    lock = RenewalLock(computer)
+    processes: list[subprocess.Popen] = []
+    holders: list[int | None] = []
+    all_there = threading.Event()
+
+    def arrives(asked: Asked) -> None:
+        if asked.path != TOKEN:
+            return
+        holders.append(lock.holder())
+        if len(processes) == 1:
+            processes.append(computer.start(ATTACH + COUNT + ";"))
+            wait_for(lambda: lock.wanted_by(processes[1].pid))
+            then(processes)
+            all_there.set()
+
+    server.before = arrives
+    processes.append(computer.start(ATTACH + COUNT + ";"))
+    try:
+        assert all_there.wait(60)
+        yield from ((p, *p.communicate(timeout=60)) for p in processes)
+        yield holders
+    finally:
+        for p in processes:
+            p.kill()
+
+
+@ENDS_ACCESS
+def test_killed_while_the_other_one_waits(server, computer, ends_access):
+    computer.sign_in()
+    expected = computer.ok(ATTACH + COUNT + ";")
+    server.configure(oauth={"refresh_ends_access": ends_access})
+    server.later(TOKEN_LIFE)
+    server.forget_requests()
+
+    def kill(processes: list[subprocess.Popen]) -> None:
+        processes[0].kill()
+        processes[0].wait()
+
+    (first, _, _), (second, out, err), holders = one_renews_and_one_waits(server, computer, kill)
+    assert first.returncode == -signal.SIGKILL
+    assert (second.returncode, out.strip()) == (0, expected), err
+    assert holders == [first.pid, second.pid]  # it got the lock, and did not go on without after its longest wait
+
+
+def test_ctrl_c_while_the_other_one_renews(server, computer):
+    computer.sign_in()
+    expected = computer.ok(ATTACH + COUNT + ";")
+    server.later(TOKEN_LIFE)
+    server.forget_requests()
+
+    def interrupt(processes: list[subprocess.Popen]) -> None:
+        processes[1].send_signal(signal.SIGINT)
+        processes[1].wait(30)  # the first one has no answer yet
+
+    (first, out, err), (second, _, _), holders = one_renews_and_one_waits(server, computer, interrupt)
+    assert (first.returncode, out.strip()) == (0, expected), err
+    assert second.returncode != 0
+    assert holders == [first.pid]
+
+
+def test_a_login_is_renewed_where_no_lock_can_be_had(server, computer):
+    computer.sign_in()
+    lock = RenewalLock(computer).path
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+    expected = computer.ok(ATTACH + COUNT + ";")
+    server.later(TOKEN_LIFE)
+    server.forget_requests()
+    assert computer.run(ATTACH + COUNT + ";") == (0, expected + "\n", "")
+    assert len(server.token_requests()) == 1
+
+
 # ---------------------------------------------------------------- a kill in the worst moment
 @pytest.mark.parametrize("ends_access", [False, True], ids=["old_token_lives_on", "refresh_ends_access"])
 def test_killed_when_the_new_token_was_made(server, computer, ends_access):
@@ -218,8 +474,8 @@ def test_killed_when_the_new_token_was_made(server, computer, ends_access):
     server.forget_requests()
     victims: queue.Queue[subprocess.Popen] = queue.Queue()
 
-    def kill(path: str, _: bytes) -> None:
-        if path == TOKEN:  # the refresh token is used, and nobody will ever read the new one
+    def kill(asked: Asked) -> None:
+        if asked.path == TOKEN:  # the refresh token is used, and nobody will ever read the new one
             p = victims.get(timeout=30)
             p.kill()
             p.wait()
@@ -229,7 +485,7 @@ def test_killed_when_the_new_token_was_made(server, computer, ends_access):
     victims.put(p)
     p.communicate(timeout=60)
     assert p.returncode == -signal.SIGKILL
-    server.after = lambda path, body: None
+    server.unwatched()
     assert len(server.token_requests()) == 1
 
     # within the ten minutes a used refresh token still works
@@ -245,12 +501,12 @@ def test_killed_and_not_used_again_within_ten_minutes(server, computer):
     server.later(TOKEN_LIFE)
     # what the killed process did, as the file knows nothing of it
     victims: queue.Queue[subprocess.Popen] = queue.Queue()
-    server.after = lambda path, _: victims.get(timeout=30).kill() if path == TOKEN else None
+    server.after = lambda asked: victims.get(timeout=30).kill() if asked.path == TOKEN else None
     p = computer.start(ATTACH)
     victims.put(p)
     p.communicate(timeout=60)
     assert p.returncode == -signal.SIGKILL
-    server.after = lambda path, body: None
+    server.unwatched()
     server.later(601)
     assert computer.error(ATTACH).endswith(
         "jira: the login of secret 'me' has expired or was revoked (invalid_grant: Unknown or invalid refresh token). "

@@ -165,7 +165,7 @@ On 2.0.1 a replacement that fails or is rolled back can stay in the file (DuckDB
 
 The primitives were measured; the steps together were not run. **What stays open:** between the last look and the write another process can write, and ours then covers it. The window is under a millisecond, and
 a renewal comes once an hour. If a renewal is covered by the older token, the process that made it puts it right at its next renewal (step 3), unless it has ended by then; then the next one finds a used token, and the login ends
-with L21. Only a lock would close that (§6).
+with L21. The lock of §6 closes it between processes that can take it; what is left is a user who replaces the secret in that moment, and a folder without locks.
 
 *Rejected:* ServiceNow's way, writing after the statement: a scan of hours would keep the only good token in memory. *Rejected:* a file of our own beside the
 secret: a second place with tokens, which `DROP SECRET` would leave behind.
@@ -216,7 +216,7 @@ secret: a second place with tokens, which `DROP SECRET` would leave behind.
 
 1. `Look` at the stored login. The same `login_id`, and its access token is good for more than 60 s, is not the refused one, and none of ours waits to be stored: use it, send nothing.
 2. No such secret any more: go on with the tokens in memory; steps 3 and 5 fall away. Another `login_id`: `TakeOver`, then L22; a secret without a login: `TakeOver`, then today's `... was changed after this statement had read it. Run the statement again`. Tokens that are still good are used until they end, so this is only asked when a new one is needed.
-3. `CheckWritable`; not possible: L29.
+3. The renewal lock (§6), then steps 1 and 2 once more: another process can have been faster. `CheckWritable`; not possible: L29.
 4. `RefreshGrant` with the stored refresh token, or with ours if the stored one was already sent from here.
 5. `Keep`; only then may the next renewal start (`Grant::Rotated`).
 
@@ -225,7 +225,9 @@ secret: a second place with tokens, which `DROP SECRET` would leave behind.
 - **`unauthorized_client` as the answer to a refresh ends the login (L21)**, like `invalid_grant`: users see it with `refresh_token is invalid` (forum). The library counts it as a wrong client and does not look for a newer token (code), so our grant does:
   it looks at the stored login once more, and only if that holds the same token it gives up. For client credentials it stays L24.
 - **The access token is stored too.** Reasons: (a) a report says that a refresh ends the old access token (forum). Two processes that only shared the refresh token would then end each other's access token in turn, and both would fail with 401
-  under load. (b) Ten short `duckdb -c` calls would be ten renewals. It adds no risk: refresh token and client secret beside it can do more. `expires_at` is wall clock time; a clock that is wrong costs one 401 and one renewal.
+  under load. (b) Ten short `duckdb -c` calls would be ten renewals. It adds no risk: refresh token and client secret beside it can do more. `expires_at` is wall clock time. A clock that is wrong costs one 401 and one
+  renewal, but only while the token in the file is the newest one: §6 sees to that. Without it a token whose end is still ahead by this computer's clock, but which the site has ended, was taken from the file as the answer to a 401; it was refused as
+  well, and the statement ended with L28 (seen).
 - **A refresh may be repeated:** `Provider::refresh_tokens_rotate = false`. The name misleads; in the library it means "a refresh is repeated like a read", and a new refresh token is still taken and kept (code). Atlassian's rule: a used refresh
   token still works for 10 minutes, "to avoid network concurrency issues" (doc); after that a second use ends the whole login (forum). With `true` one dropped answer costs a login; with `false` it costs nothing within 10 minutes, and after them the login was lost
   anyway. M-14 checks it; if it is wrong, the constant becomes `true` and L21 gets the library's "answer was lost".
@@ -281,12 +283,13 @@ on. Nothing is removed without the two proofs, and both need a token. A missing 
 **Atlassian keeps one grant per app and account** (doc): a second consent of the same person for the same app adds sites to it, and taking it back in the account ends all of them. What a second login does to the refresh token of the first is not documented (M-14m).
 So "one login" and "two logins" below say what this extension does, not what Atlassian guarantees.
 
-One persistent secret for several processes is allowed. No lock file: the stored login is read right before a renewal, and the 10 minutes cover two that start at the same moment.
+One persistent secret for several processes is allowed, and **only one of them renews at a time**: from the last look at the stored login until the new one is stored it holds a lock (`RenewalLock`).
 
 | Case | Result |
 |---|---|
 | A renews; B's token ends or is refused | B reads A's access token from the file; no renewal |
-| both renew within the same second | both answers are good (doc). The first one that writes wins, the other process takes its tokens over (§2, step 3) |
+| both need a token at the same moment | one gets the lock and renews, the other waits, looks again and uses what that one got: one token request, not two |
+| no lock can be had, or it took too long | as without one: both answers are good (doc), the first one that writes wins and the other process takes its tokens over (§2, step 3). If the refreshes end each other's access token, one statement can end with L28 |
 | B signs in again as the same person | A goes on until it needs a token. Then it reads the new login into DuckDB's copy and says L22; the next statement uses it, and an attached catalog goes on |
 | B signs in as another person | the same, but the next statement on the catalog says `... is for another site, user or provider than when it was attached. DETACH and ATTACH again` |
 | the secret was dropped by B | A goes on in memory and stores nothing: no file is left that an old token could stand in |
@@ -295,7 +298,28 @@ One persistent secret for several processes is allowed. No lock file: the stored
 | two temporary secrets, or two persistent ones, of the same person with the same app | two `login_id`s, and nothing is shared here. **At Atlassian it is one grant**: whether they disturb each other is M-14m |
 | **the file of a secret was copied to another computer** | a second user of one token chain without a common file. Each renewal of one makes the other's token old, and after 10 minutes its use ends the login for both (forum). Not supported: sign in on each computer, or use a service account. In the README |
 
-If M-14 shows that two new refresh tokens end each other, or that logins are lost in practice (§2, the open window), a lock file beside the secret comes in: DuckDB's file system has locks on all platforms. *Rejected now:* it brings its own faults (killed owner, network drives) for a case the documentation covers.
+### The lock
+
+Without it, two CLI processes that met at a renewal while they scanned failed with L28 in 238 of 240 tests, though the login was good; a COMMIT and a mirror run failed as well. If a refresh ends the old access token, each refresh ended what the other process had just got; if not, both
+stored theirs, and later one took a token from the file that the site no longer knew. Two nightly jobs that start in the same second are a normal case, so this does not wait for M-14.
+
+- **The file** is `<file of the secret>.lock`, empty, `0600`, beside the secret's: that one itself is replaced with each write, so a lock on it would be on a file that is no longer there. DuckDB reads only names that end in `.duckdb_secret`.
+  **It stays**, also after `DROP SECRET`: whoever removes it lets one process lock the old file and the next one a new file. It holds nothing.
+- **`flock` on Linux and macOS, `LockFileEx` on Windows**, not DuckDB's `FileSystem` with `WRITE_LOCK`. On POSIX that one is `fcntl` (code, both lines): the lock belongs to the process, so a second DuckDB instance in it gets it as well, and closing any descriptor
+  of the file drops it for both. `TokenStore` only covers one identity: an instance that still has the login before a new `jira_login` is another one with the same file. It also follows a symbolic link; closing what that names would drop DuckDB's own lock
+  on a database. And each failed try looks for the holder's name in `/proc`.
+- **What has its name but is not ours does no harm:** a symbolic link is not followed, and a pipe, a folder or the file of another user is not locked. Nothing is ever written.
+- **Who takes it:** a renewal, only if the token in the file will not do; the repeated storing of a login that is only in memory (at the start of a statement without waiting: it is put off if the lock is taken); and `jira_login` around its two writes, `TakeOver` and
+  `SignIn`. It needs it there because between the last look and the write of a renewal a new login could be covered by the old one, and `TakeOver` could put a used token back over a new one. It does not hold it while the user is in the browser. Before any mutex, never under one.
+- **The wait** ends with Ctrl-C, at the statement's deadline and after 20 s: a renewal takes 30 s at most, and 10 s must be left for one's own. Then it goes on **without the lock**, as it does where none can be had. There is no error text for it. `jira_login` stores a login that worked in any case.
+- **The system frees it** when its holder ends, also by SIGKILL. A program that is started does not inherit it.
+
+**Limits:** network drives: `flock` on NFS works between computers only if the server supports it, and one secret for several computers is not supported anyway. All processes must use a version of the extension that has the lock.
+
+### `self` addresses in a mirror
+
+A mirror that began with an API token and goes on with a login gets other `self` addresses in its JSON columns (`issue_links`, `subtasks`, fields of unknown types), as the gateway names its own. The first full refresh counts those issues as `updated`, once; until then rows have both
+kinds. Accepted: no value but the address differs.
 
 ## 7. Scopes
 
@@ -539,7 +563,7 @@ std::function<bool(const Attempt &answered)> renew;
 
 - **Files:** `mock/e2e/test_login.py`, `test/sql/mock/login_sync.test` (new), `test/sql/SLICE`.
 - **Waits for:** 5C.
-- **Red:** the two stories, with `5` in `SLICE`. In the stock CLI, both lines: a second process works without a login and without a token request; two processes with a `token_ttl` of 2 s and `refresh_ends_access`, both scanning, both without an error; killed after the token answer, then a new process; Ctrl-C while waiting frees the port; a port in use on either
+- **Red:** the two stories, with `5` in `SLICE`. In the stock CLI, both lines: a second process works without a login and without a token request; two processes that need a new token at the same moment, scanning, in a COMMIT and in a mirror run: one token request, no error (not a `token_ttl` of 2 s: a stored token must be good for 60 s more); killed after the token answer, then a new process; Ctrl-C while waiting frees the port; a port in use on either
   address; no secret of the mock in any output or log. `login_sync.test`: the token goes in mid-run: target unchanged, the text has no `jira_sync: jira:`; a mirror started with an API token goes on after a login of the same person.
 
 ### 5D: the documents
@@ -559,7 +583,7 @@ By hand, with one consent in the browser, on the test site, through `oauth_probe
 | M-14a | Is `http://localhost:65000/` accepted as a callback URL and matched exactly? | another default for `REDIRECT_URI`, or pasting only |
 | M-14b | Shape of the token answer: `expires_in`, a refresh token; are the `scopes` in `accessible-resources` those that were asked for? | L26 falls away |
 | M-14c | Is a login with PKCE accepted? With a wrong verifier refused? | `pkce` stays off |
-| M-14d | Two refreshes with one token within a minute: does each work, and do both *new* refresh tokens work afterwards? | `refresh_tokens_rotate = true`; a lock file |
+| M-14d | Two refreshes with one token within a minute: does each work, and do both *new* refresh tokens work afterwards? | `refresh_tokens_rotate = true` |
 | M-14e | Does a refresh end the older access token? | the stored access token stays, for fewer renewals |
 | M-14f | Gateway: an expired, a revoked and a made-up token, and a missing scope: status, body, `X-AACCOUNTID`, `X-Seraph-LoginReason` on 200, 204, 401, 404 | `KindOf401`, `Policy::renew`, the proof of a login |
 | M-14g | Does a page token go on with a new access token? | the scan starts ranges again |
