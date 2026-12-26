@@ -82,9 +82,8 @@ class Run:
         env = os.environ
         self.args, self.secrets, self.failed = args, home / "secrets", 0
         self.url, self.project, self.label = env["JIRA_STORY_URL"], env["JIRA_STORY_PROJECT"], env["JIRA_STORY_LABEL"]
-        browser = f"SET GLOBAL jira_login_browser_command = '{args.browser}';\n" if args.browser else ""
         self.start = (f"LOAD '{env['EXT']}';\nSET jira_allow_insecure_loopback = true;\n"
-                      f"SET secret_directory = '{self.secrets}';\nSET GLOBAL jira_login_timeout = 600;\n{browser}")
+                      f"SET secret_directory = '{self.secrets}';\nSET GLOBAL jira_login_timeout = 600;\n")
         self.attach = (f"ATTACH '' AS j (TYPE jira, SECRET me, READ_ONLY false, ALLOW_DELETE true, "
                        f"PROJECTS ['{self.project}']);\n"
                        f"CREATE MACRO mine(labels) AS '{self.label}' IN labels AND '{CONTEXT}' IN labels;\n")
@@ -139,7 +138,8 @@ class Run:
             main.ask(f"CREATE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '{self.url}', "
                      f"CLIENT_ID '{APP}', CLIENT_SECRET '{APP_SECRET}', REDIRECT_URI 'http://localhost:{self.args.port}/', "
                      f"OAUTH_SCOPE '{SCOPES}');")
-            self.check("jira_login, the login is stored", main.ask("SELECT stored_in FROM jira_login('me');"), "local_file")
+            stored = main.ask("SELECT stored_in FROM jira_login('me');")  # after the address, for a person without a browser
+            self.check("jira_login, the login is stored", stored.splitlines()[-1], "local_file")
             signed_in, first_access, first_refresh = time.time(), self.newest("access"), self.newest("refresh")
             main.ask(self.attach + "ATTACH ':memory:' AS lake;")
             self.step("three new issues", main, self.issues("Seal", "Sensor", "Manual")
@@ -213,7 +213,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--life", type=int, default=3600, help="seconds that an access token lives")
     p.add_argument("--leeway", type=int, default=600, help="seconds that a used refresh token still works")
     p.add_argument("--port", type=int, default=65000, help="of the app's callback URL")
-    p.add_argument("--browser", help="a program that is given the address instead of the browser")
     with tempfile.TemporaryDirectory(prefix="jira-login-run-") as home:
         return Run(Path(home), p.parse_args(argv)).all()
 
