@@ -1,5 +1,7 @@
 // jira_login (docs/design/login.md, 1) where one DuckDB is not enough: a persistent secret that another process has
 // changed, of which this one still holds its old copy. Every test has a secret_directory of its own.
+#include "jira_renewal_lock.hpp"
+#include "jira_stored_login.hpp"
 #include "site_db.hpp"
 
 #include "datazoo/http/httplib_transport.hpp"
@@ -10,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <thread>
 
 using Catch::Matchers::ContainsSubstring;
 
@@ -206,6 +209,36 @@ TEST_CASE("another process has dropped the secret: no browser is started", "[log
 	           ContainsSubstring("jira_login: secret 'me' cannot be written: its file is gone, another process has "
 	                             "dropped it. Correct it first: a login that is not stored would be lost"));
 	CHECK_THAT(replaced.mine.Answer("SELECT jira_mock('GET', '/__mock/requests')"), !ContainsSubstring("/authorize"));
+}
+
+TEST_CASE("jira_login writes nothing while another process renews", "[login][renewallock]") {
+	Replaced replaced;
+	auto &mine = replaced.mine;
+	const bool taken_over = GENERATE(true, false);
+	CAPTURE(taken_over);
+	if (taken_over) { // the first of its two writes
+		Instance other(replaced.folder.path);
+		other.App("mock-app");
+	} else {
+		mine.App("mock-app");
+	}
+	const auto never = [] {
+		return false;
+	};
+	auto lock = make_uniq<RenewalLock>((replaced.folder.path / "me.duckdb_secret").string(),
+	                                   std::chrono::steady_clock::now(), never);
+	REQUIRE(lock->Now() == RenewalLock::State::HELD);
+	std::atomic<bool> released {false};
+	std::thread other([&] {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		released = true;
+		lock.reset();
+	});
+	const auto user = mine.Answer("SELECT user_name FROM jira_login('me')");
+	const bool waited = released;
+	other.join();
+	CHECK(user == "Mara Lindqvist");
+	CHECK(waited);
 }
 
 #ifndef _WIN32

@@ -31,6 +31,8 @@ public:
 
 	//! "local_file" or "memory"
 	virtual string Storage() const = 0;
+	//! The secret's file, for RenewalLock; empty: in memory, or there is none now. Never throws.
+	virtual string File() = 0;
 
 	//! What is stored now: of a file its content, else what a new connection sees. `there` false: no such secret, also
 	//! after looking again for 100 ms (DuckDB 1.5 has no file for a moment while it writes). Throws if it cannot be

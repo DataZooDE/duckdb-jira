@@ -5,6 +5,7 @@
 #include "jira_internal.hpp"
 #include "jira_json.hpp"
 #include "jira_login_text.hpp"
+#include "jira_renewal_lock.hpp"
 #include "jira_site.hpp"
 #include "jira_site_api.hpp"
 #include "jira_site_login.hpp"
@@ -459,6 +460,13 @@ Credentials ReadSecretAnew(ClientContext &context, const string &secret, StoredL
 	     ". Correct it first: a login that is not stored would be lost");
 }
 
+//! For a write into the secret: another process that renews could cover it with the old login, or we its new token.
+//! Whoever is stopped or waits too long writes all the same, as a login that worked must not be lost.
+RenewalLock WhileNobodyRenews(ClientContext &context, StoredLogin &stored) {
+	return RenewalLock(stored.File(), std::chrono::steady_clock::now() + RENEWAL_LOCK_WAIT,
+	                   [&] { return http::QueryCanceller(context).Stopped(); });
+}
+
 //! The one row of the answer.
 void Report(DataChunk &output, const vector<Value> &row) {
 	for (idx_t i = 0; i < row.size(); i++) {
@@ -488,6 +496,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	// first the file is taken into the copy. The first read is for the errors about the name.
 	const auto stored = StoredLogin::Of(context, ReadSecret(context, secret).secret_name);
 	try {
+		const auto lock = WhileNobodyRenews(context, *stored);
 		stored->TakeOver();
 	} catch (InterruptException &) {
 		throw;
@@ -595,7 +604,10 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	record.tokens.refresh_token = tokens.refresh_token;
 	record.tokens.access_token = tokens.access_token;
 	record.tokens.expires_at = http::Clock::System().UnixSeconds() + tokens.expires_in;
-	stored->SignIn(before, record);
+	{
+		const auto lock = WhileNobodyRenews(context, *stored);
+		stored->SignIn(before, record);
+	}
 
 	Report(output, {Value(secret), Value(login.origin.Base()), Value(user.account_id), Value(user.name),
 	                Value(record.granted_scope), Value(stored->Storage()), Value(LogicalType::VARCHAR)});
