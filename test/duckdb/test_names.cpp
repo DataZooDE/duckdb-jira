@@ -286,7 +286,7 @@ TEST_CASE("project keys become ids", "[names]") {
 	CHECK(ProjectId(facts, "DEV") == "10000");
 	CHECK(ProjectId(facts, "SUP") == "10001");
 	CHECK(ProjectId(facts, "HR") == "none");
-	CHECK(mock.Asked(PROJECTS) == 3); // short pages, then an empty one
+	CHECK(mock.Asked(PROJECTS) == 3);                          // short pages, then an empty one
 	Facts(mock.con, {On("project", {"DEV"}, FieldPart::KEY)}); // a known key asks nothing
 	CHECK(mock.Asked(PROJECTS) == 3);
 

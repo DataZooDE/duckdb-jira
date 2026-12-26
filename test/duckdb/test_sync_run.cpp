@@ -373,6 +373,7 @@ TEST_CASE("a run that lost its claim or was cancelled changes nothing", "[sync_r
 	lake.Post("faults", R"([{"path": "/rest/api/3/project/search", "delay_ms": 1500}])");
 	Connection other(lake.db);
 	const auto in_the_middle = [&](const std::function<void()> &act) {
+		lake.Do("SELECT jira_mock('DELETE', '/__mock/requests')"); // first: the thread must not see the run before
 		std::thread thread([&] {
 			const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 			while (std::chrono::steady_clock::now() < until) {
@@ -384,7 +385,6 @@ TEST_CASE("a run that lost its claim or was cancelled changes nothing", "[sync_r
 				std::this_thread::sleep_for(std::chrono::milliseconds(20));
 			}
 		});
-		lake.Do("SELECT jira_mock('DELETE', '/__mock/requests')");
 		const bool ok = lake.Run(mirror, text);
 		thread.join();
 		return ok;
