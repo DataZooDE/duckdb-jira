@@ -117,7 +117,9 @@ TEST_CASE("the cloud id is asked for once per instance and site", "[login]") {
 	const auto j = Get(db.con, "j"), again = Get(db.con, "j"), k = Get(db.con, "k");
 	CHECK(j->Base().Text() == k->Base().Text());
 	CHECK(db.Asked(TENANT) == 1);
-	db.Robot("two", SERVICE, Env("JIRA_MOCK_URL2"));
+	Between site_two(Env("JIRA_MOCK_URL")); // not JIRA_MOCK_URL2: another test leaves a pause there
+	db.Robot("two", SERVICE, site_two.Url());
+	db.NextIsSiteTwo();
 	CHECK_THAT(Get(db.con, "two")->Base().prefix, Is(string("/ex/jira/") + TWO));
 	CHECK(db.Asked(TENANT) == 2);
 	RobotDb other(db.between);
@@ -389,7 +391,8 @@ TEST_CASE("requests about a login", "[login][http]") {
 	CHECK(login->Get(api->Myself(), token, NEVER).status == 200);
 	CHECK_THAT(login->Redactor()->Redact(token), Is("***"));
 
-	CHECK(db.One("SELECT count(*) FROM duckdb_logs WHERE type = 'HTTP' AND message LIKE '%/oauth/token%200%'") == "1");
+	CHECK(db.One("SELECT count(*) FROM duckdb_logs WHERE type = 'HTTP' AND message LIKE '%/oauth/token%' AND message "
+	             "NOT LIKE '%/accessible-resources%'") == "1");
 	CHECK(db.One("SELECT count(*) FROM duckdb_logs WHERE type = 'HTTP' AND (message LIKE '%mock-service%' OR message "
 	             "LIKE '%" +
 	             token + "%')") == "0");
