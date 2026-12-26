@@ -154,6 +154,6 @@ TEST_CASE("L26: a writable catalog and a login that only reads", "[login_text]")
 
 TEST_CASE("L27: no cloud id", "[login_text]") {
 	CHECK(NoCloudId("acme", "acme.atlassian.net", "status 404 with an empty body.") ==
-	      "jira: cannot find the cloud id of acme.atlassian.net: status 404 with an empty body. Check SITE of secret "
+	      "jira: cannot find the Atlassian site behind acme.atlassian.net: status 404 with an empty body. Check SITE of secret "
 	      "'acme'");
 }

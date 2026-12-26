@@ -21,9 +21,11 @@ answers() {
 case "$(basename "$0")" in
 silent) # nobody sits at the browser
 	;;
-save) # keeps the address that the browser would end on
-	location "$url" >"$JIRA_MOCK_WORK/address.tmp"
+save) # keeps the address that the browser would end on, then says no, so that jira_login ends once the file is there
+	target="$(location "$url")"
+	echo "$target" >"$JIRA_MOCK_WORK/address.tmp"
 	mv "$JIRA_MOCK_WORK/address.tmp" "$JIRA_MOCK_WORK/address"
+	follow "${target%%\?*}?error=access_denied&state=$(echo "$target" | sed -E 's/.*[?&]state=([^&]*).*/\1/')"
 	;;
 probe) # other pages and programs come first: without state, with a wrong one, with it twice
 	target="$(location "$url")"

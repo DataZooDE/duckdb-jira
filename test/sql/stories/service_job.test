@@ -29,12 +29,12 @@ CREATE SECRET nightly (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIR
 query III
 SELECT ok, user_id, user_name FROM jira_ping('robot');
 ----
-true	712020:a0000001	Mara Lindqvist
+true	712020:b0000001	Nightly Robot
 
 query III
 SELECT ok, user_id, user_name FROM jira_ping('nightly');
 ----
-true	712020:a0000001	Mara Lindqvist
+true	712020:b0000001	Nightly Robot
 
 # no jira_login, no browser
 statement ok

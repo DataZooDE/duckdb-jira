@@ -3,6 +3,7 @@
 #include "site_db.hpp"
 
 #include "datazoo/http/httplib_transport.hpp"
+#include "duckdb/planner/extension_callback.hpp"
 
 #include <catch2/generators/catch_generators.hpp>
 
@@ -96,7 +97,80 @@ struct Replaced {
 	}
 };
 
+//! Does something when this DuckDB opens its n-th connection: jira_login opens its own between the reads of the
+//! secret, so n = 1, 2, ... puts it between any two of them.
+struct AtConnection : public ExtensionCallback {
+	std::function<void()> what;
+	int left = 0;
+
+	void OnConnectionOpened(ClientContext &) override {
+		if (left > 0 && --left == 0) {
+			what();
+		}
+	}
+};
+
+//! The persistent secret "me" for one of the mock's two sites; the scopes are written differently, to tell them apart.
+string SecretOfSite(bool second) {
+	return "CREATE OR REPLACE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '" +
+	       Env(second ? "JIRA_MOCK_URL2" : "JIRA_MOCK_URL") +
+	       "', CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '" + Env("JIRA_MOCK_CALLBACK") +
+	       "', OAUTH_SCOPE '" + (second ? "read:jira-user read:jira-work" : "read:jira-work read:jira-user") + "')";
+}
+
 } // namespace
+
+TEST_CASE("jira_login never puts the login of one site into the secret of another", "[login]") {
+	const bool browser = GENERATE(true, false);
+	const auto callback = make_shared_ptr<AtConnection>();
+	bool replaced_once = false;
+	for (int n = 1;; n++) {
+		Folder folder;
+		Instance mine(folder.path);
+		ExtensionCallback::Register(DBConfig::GetConfig(*mine.db->instance), callback);
+		mine.Do("SELECT jira_mock('POST', '/__mock/reset')");
+		mine.Do("SET GLOBAL jira_login_browser_command = '" + Env("JIRA_MOCK_BROWSER") + "'");
+		mine.Do("SET jira_login_timeout = 5");
+		mine.Do(SecretOfSite(false));
+		mine.Do(R"(SELECT jira_mock('POST', '/__mock/config', '{"consent": {"sites": ["one", "two"]}}'))");
+		Instance other(folder.path); // another process; its connection is open already
+		bool replaced = false;
+		callback->what = [&] {
+			other.Do(SecretOfSite(true));
+			replaced = true;
+		};
+		callback->left = n;
+		string said;
+		if (browser) {
+			said = mine.Answer("SELECT user_name FROM jira_login('me')");
+		} else {
+			const auto url = mine.Answer("SELECT url FROM jira_login('me', open_browser := false)");
+			said =
+			    url.find("://") == string::npos || url.find("Error") != string::npos
+			        ? url
+			        : mine.Answer("SELECT user_name FROM jira_login('me', redirect_url := '" + RedirectOf(url) + "')");
+		}
+		callback->left = 0;
+		INFO("replaced at connection " << n << ": " << said);
+		// what the next process finds in the file
+		Instance next(folder.path);
+		const auto kept = next.Answer("SELECT secret_string FROM duckdb_secrets() WHERE name = 'me'");
+		const bool second = kept.find("site=" + Env("JIRA_MOCK_URL2")) != string::npos;
+		if (kept.find("login_id=") != string::npos) {
+			CHECK_THAT(kept, ContainsSubstring(second ? "cloud_id=22222222" : "cloud_id=11111111"));
+		}
+		if (said != "Mara Lindqvist") {
+			CHECK_THAT(said, ContainsSubstring("jira_login: secret 'me' was changed during the login. Run it again"));
+		}
+		if (!replaced) {
+			CHECK(said == "Mara Lindqvist");
+			break;
+		}
+		replaced_once = true;
+		REQUIRE(n < 100);
+	}
+	CHECK(replaced_once);
+}
 
 TEST_CASE("jira_login signs in with the app that another process has put into the secret", "[login]") {
 	const bool browser = GENERATE(true, false);

@@ -105,7 +105,7 @@ TEST_CASE("an API token goes to the site, a service account through the gateway"
 	CHECK_THAT(robot->Api().Myself().target, Is(string("/ex/jira/") + ONE + MYSELF));
 	CHECK(robot->Login().origin == person->Login().origin); // what a user calls the site
 	In(db.con, [&](ClientContext &context) {
-		CHECK(robot->Me(context).account_id == "712020:a0000001");
+		CHECK(robot->Me(context).account_id == "712020:b0000001");
 		CHECK(person->Me(context).account_id == "712020:a0000001");
 	});
 	CHECK(db.Logged("\"gateway\"") == 1);
@@ -217,7 +217,7 @@ TEST_CASE("a login never leaves for another cloud id", "[login][address]") {
 	REQUIRE(one->Base().origin == two->Base().origin);
 	REQUIRE_THAT(two->Base().prefix, Is(string("/ex/jira/") + TWO));
 	// the token would be good there
-	In(second.con, [&](ClientContext &context) { CHECK(two->Me(context, true).account_id == "712020:a0000001"); });
+	In(second.con, [&](ClientContext &context) { CHECK(two->Me(context, true).account_id == "712020:b0000001"); });
 	db.Do("SELECT jira_mock('DELETE', '/__mock/requests')");
 
 	const string prefix = string("/ex/jira/") + ONE;
@@ -284,7 +284,7 @@ TEST_CASE("sites behind one gateway have pauses and streams of their own", "[log
 	CHECK_THAT(ErrorOf(db.con, [&](ClientContext &context) { same->ScanOptions(context); }), StartsWith(pause));
 	CHECK_THAT(ErrorOf(db.con, [&](ClientContext &context) { SiteWriter writer(context, one); }), StartsWith(pause));
 	In(second.con, [&](ClientContext &context) {
-		CHECK(two->Me(context, true).account_id == "712020:a0000001");
+		CHECK(two->Me(context, true).account_id == "712020:b0000001");
 		two->ScanOptions(context);
 	});
 	CHECK(WriterOf(second.con, two)->Read(two->Api().Myself(), NEVER).http_status == 200);
@@ -381,7 +381,7 @@ TEST_CASE("requests about a login", "[login][http]") {
 	CHECK(login->Get(api->Myself(), "no-such-token", NEVER).status == 401);
 	const auto me = login->Get(api->Myself(), SERVICE, NEVER);
 	CHECK(me.status == 200);
-	CHECK(me.Header("x-aaccountid") == "712020:a0000001");
+	CHECK(me.Header("x-aaccountid") == "712020:b0000001");
 	CHECK_THAT(login->Redactor()->Redact(string("Bearer ") + SERVICE), Is("Bearer ***"));
 
 	// a token from the token endpoint, as 5L-b gets it
@@ -473,7 +473,7 @@ TEST_CASE("the login's own requests have the rules of the site's", "[login][http
 		CHECK_THAT(error(login, TenantInfoRequest(site), NEVER), StartsWith("the site asked for a pause, and "));
 		CHECK_THAT(
 		    ErrorOf(db.con, [&](ClientContext &context) { SiteOf(context, "j"); }),
-		    StartsWith("jira: cannot find the cloud id of " + HostOf(site) + ": the site asked for a pause, and ") &&
+		    StartsWith("jira: cannot find the Atlassian site behind " + HostOf(site) + ": the site asked for a pause, and ") &&
 		        EndsWith(". Check SITE of secret 'j'"));
 		CHECK(login->Get(CloudApi(GatewayOf(login->Hosts(), ONE))->Myself(), SERVICE, NEVER).status == 200);
 		datazoo::oauth2::ClientCredentialsGrant grant(login->Token(), AtlassianProvider(login->Hosts()),

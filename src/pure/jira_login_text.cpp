@@ -181,7 +181,7 @@ std::string OnlyReads(const LoginName &name) {
 }
 
 std::string NoCloudId(const std::string &secret, const std::string &host, const std::string &why) {
-	return "jira: cannot find the cloud id of " + host + ": " + Words(why) + ". Check SITE of secret " + Quoted(secret);
+	return "jira: cannot find the Atlassian site behind " + host + ": " + Words(why) + ". Check SITE of secret " + Quoted(secret);
 }
 
 } // namespace jira

@@ -2,6 +2,7 @@
 
 #include "jira_error.hpp"
 #include "jira_extension.hpp"
+#include "jira_internal.hpp"
 #include "jira_json.hpp"
 #include "jira_login_text.hpp"
 #include "jira_metadata.hpp"
@@ -326,8 +327,8 @@ struct Site::State {
 	//! The secret was replaced or dropped: its old login is not used any more.
 	void CheckSecret(ClientContext &context) const {
 		if (TokenIdentityOf(ReadSecret(context, credentials.secret_name)) != login->TokenIdentity()) {
-			throw InvalidInputException("jira: secret '" + credentials.secret_name +
-			                            "' was changed after this statement had read it. Run the statement again");
+			throw InvalidInputException("jira: secret " + Literal(credentials.secret_name) +
+			                            " was changed after this statement had read it. Run the statement again");
 		}
 	}
 	LoginName Name() const {
@@ -476,8 +477,8 @@ void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat
 		throw IOException(
 		    "Jira " + std::to_string(answer.status) + " on " + method + " " + path +
 		    ": a redirect to another address. It is not followed, so that the login goes to this site only. "
-		    "Check SITE of secret '" +
-		    state->credentials.secret_name + "'");
+		    "Check SITE of secret " +
+		    Literal(state->credentials.secret_name));
 	}
 	const bool scope_missing = KindOf401(answer) == Unauthorized::SCOPE;
 	auto error = ParseError(answer.status, state->Clean(answer.body)); // before the text is cut
@@ -497,9 +498,9 @@ void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat
 	if (error.kind == ErrorKind::AUTH || (!login.empty() && login != "OK")) {
 		advice = scope_missing ? MissingScopeAdvice(state->Name()) : RefusedLoginAdvice(state->Name());
 	} else if (error.kind == ErrorKind::NOT_JSON) {
-		advice = "Check SITE of secret '" + state->credentials.secret_name + "'";
+		advice = "Check SITE of secret " + Literal(state->credentials.secret_name);
 	} else if (error.kind == ErrorKind::FORBIDDEN) {
-		advice = "The user of secret '" + state->credentials.secret_name + "' may not do this";
+		advice = "The user of secret " + Literal(state->credentials.secret_name) + " may not do this";
 	} else if (error.kind == ErrorKind::RATE_LIMITED && may_repeat) {
 		advice = "The site limits the requests of this user" + asks + ". " + LIMITS;
 	} else if (error.kind == ErrorKind::TRANSIENT && may_repeat) {
@@ -520,8 +521,8 @@ void Site::NoAnswer(const Request &request, const http::Outcome &outcome) const 
 	if (attempt.failure == http::Failure::TLS) {
 		text += ". If the site or a proxy uses a certificate authority of your own, name its file in jira_ca_cert_file";
 	} else if (attempt.failure != http::Failure::TOO_LARGE) {
-		text += ". Check SITE of secret '" + state->credentials.secret_name +
-		        "' and the way to it; jira_max_retries is how often a request is repeated";
+		text += ". Check SITE of secret " + Literal(state->credentials.secret_name) +
+		        " and the way to it; jira_max_retries is how often a request is repeated";
 	}
 	throw IOException(text);
 }
@@ -538,8 +539,8 @@ Myself Site::ReadMyself(Response &answer) {
 	me.locale = JsonText(root, "locale");
 	if (me.account_id.empty()) {
 		throw IOException("Jira answered GET " + state->PathOf(request) +
-		                  " without an accountId. Check SITE of secret '" + state->credentials.secret_name +
-		                  "', and that no proxy changes the answers");
+		                  " without an accountId. Check SITE of secret " + Literal(state->credentials.secret_name) +
+		                  ", and that no proxy changes the answers");
 	}
 	auto &login = *state->remembered;
 	std::lock_guard<std::mutex> guard(login.lock);
@@ -573,8 +574,9 @@ bool Site::Proven(const Response &answer) const {
 void Site::ProveLogin(ClientContext &context, const std::string &answered_as) {
 	const auto me = Me(context, true);
 	if (!answered_as.empty() && answered_as != me.account_id) {
-		throw IOException("Jira answered as another user than the one of secret '" + state->credentials.secret_name +
-		                  "'. Run the statement again, and check that no proxy keeps answers for others");
+		throw IOException("Jira answered as another user than the one of secret " +
+		                  Literal(state->credentials.secret_name) +
+		                  ". Run the statement again, and check that no proxy keeps answers for others");
 	}
 }
 
@@ -610,8 +612,8 @@ shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached) {
 	auto now = ReadSecret(context, then.secret_name);
 	const auto refuse = [&] {
 		throw InvalidInputException(
-		    "jira: secret '" + then.secret_name +
-		    "' is for another site, user or provider than when it was attached. DETACH and ATTACH again");
+		    "jira: secret " + Literal(then.secret_name) +
+		    " is for another site, user or provider than when it was attached. DETACH and ATTACH again");
 	};
 	if (now.origin != then.origin || now.provider != then.provider || now.email != then.email) {
 		refuse();

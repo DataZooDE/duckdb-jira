@@ -204,7 +204,7 @@ std::string ParseTenantInfo(const std::string &body) {
 	const auto doc = ReadJson(body);
 	const auto id = JsonText(JsonRoot(doc), "cloudId");
 	if (!IsUuid(id)) {
-		throw std::invalid_argument("jira: there is no cloud id in the answer of tenant_info");
+		throw std::invalid_argument("jira: the answer of tenant_info does not name the site");
 	}
 	return id;
 }
