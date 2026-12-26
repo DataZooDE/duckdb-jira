@@ -186,6 +186,32 @@ TEST_CASE("many threads that need a token share one renewal", "[renewal][threads
 	CHECK_THAT(header->Authorization("", NEVER), Is("Bearer " + kept.access_token));
 }
 
+TEST_CASE("threads that wait for a renewal that fails get its whole text", "[renewal][threads]") {
+	SignedIn db;
+	auto header = HeaderOf(db.con, LoginOf(db.con));
+	const auto first = header->Authorization("", NEVER);
+	db.Watch([&](const string &, const string &path, Between::Fault &fault) {
+		if (path != TOKEN) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(100)); // so that most of them wait for this one
+		fault = Refusal(403, "invalid_grant", "Unknown or invalid refresh token.");
+		return true;
+	});
+	std::vector<string> errors(16);
+	std::vector<std::thread> threads;
+	for (auto &error : errors) {
+		threads.emplace_back([&] { error = ErrorIn([&] { header->Authorization(first, NEVER); }); });
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	for (auto &error : errors) {
+		CHECK_THAT(error, Is("jira: the login of secret 'acme' has expired or was revoked (invalid_grant: Unknown or "
+		                     "invalid refresh token). Sign in again: CALL jira_login('acme')"));
+	}
+}
+
 TEST_CASE("a stored token is used if it is good for more than a minute", "[renewal][file]") {
 	SignedIn db;
 	const auto now = [] {
