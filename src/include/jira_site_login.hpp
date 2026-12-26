@@ -55,6 +55,9 @@ public:
 	virtual std::shared_ptr<datazoo::http::Redactor> Redactor() const = 0;
 };
 
+//! The access and refresh tokens of this process, by SiteLogin::TokenIdentity.
+datazoo::oauth2::TokenStore &TokensOfProcess();
+
 //! One per Site. The tokens themselves are in the TokenStore of the process, by TokenIdentity. When the last SiteLogin
 //! of an identity goes, they are forgotten, unless they could not be stored yet.
 class SiteLogin {

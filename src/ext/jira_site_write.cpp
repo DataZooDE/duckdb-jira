@@ -1,5 +1,6 @@
 #include "jira_site_write.hpp"
 
+#include "jira_gateway.hpp"
 #include "jira_json.hpp"
 #include "jira_site_login.hpp"
 #include "jira_surrogates.hpp"
@@ -23,6 +24,35 @@ Reply Without(Reply::Kind kind, string cause) {
 	return reply;
 }
 
+//! Not sent, and what was read before is too old by now: to be read again, at once.
+Reply ReadAgain(string cause) {
+	auto reply = Without(Reply::Kind::NOT_SENT, std::move(cause));
+	reply.retry_after = 0;
+	reply.uncounted = true;
+	return reply;
+}
+
+//! The header that was fetched before the request counts as sent. The exchange gets no other one.
+class GivenHeader : public http::Authenticator {
+public:
+	GivenHeader(const http::Authenticator &login, string value_p)
+	    : origin(login.For()), identity(login.Identity()), value(std::move(value_p)) {
+	}
+	const Origin &For() const override {
+		return origin;
+	}
+	std::string Authorization(const std::string &, const http::Canceller &) override {
+		return value;
+	}
+	std::string Identity() const override {
+		return identity;
+	}
+
+private:
+	const Origin origin;
+	const string identity, value;
+};
+
 } // namespace
 
 struct SiteWriter::State {
@@ -34,9 +64,13 @@ struct SiteWriter::State {
 	CommitParts parts; //!< account_id: empty until it is known
 	const shared_ptr<Logger> logger;
 
+	string replacement; //!< the header that came after a refused one, until an answer accepts it
+
 	enum class Way { READ, WRITE, LOOK_AGAIN };
 	Reply Send(const Request &request, const http::Canceller &canceller, Way way, Response *answer = nullptr);
 	Reply Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out, Response *answer);
+	bool Authorize(const string &refused, const http::Canceller &canceller, string &header, Reply &failed) const;
+	string WhyRefused(const Request &request, http::Response answer) const;
 	Reply Answered(const Request &request, http::Response &answer);
 	LoginVerdict Verdict(const Request &request, const http::Response &answer, const Reply &reply);
 };
@@ -80,6 +114,43 @@ Reply SiteWriter::State::Answered(const Request &request, http::Response &answer
 	return reply;
 }
 
+//! The header of the next request, another one than `refused`. False: nothing is out, and `failed` says why.
+bool SiteWriter::State::Authorize(const string &refused, const http::Canceller &canceller, string &header,
+                                  Reply &failed) const {
+	try {
+		header = parts.login->Authorization(refused, canceller);
+		if (canceller.Stopped()) { // a renewal is not left halfway, so this can be some time after Ctrl-C
+			throw InterruptException();
+		}
+	} catch (InterruptException &) {
+		failed = Without(Reply::Kind::NOT_SENT, "cancelled");
+		failed.cancelled = true;
+		return false;
+	} catch (std::exception &e) {
+		const string ours = "jira: ";
+		auto why = parts.redactor->Redact(ErrorData(e).RawMessage());
+		why = why.compare(0, ours.size(), ours) == 0 ? why.substr(ours.size()) : why;
+		failed = Without(Reply::Kind::NOT_SENT, why);
+		failed.stop = why;
+		return false;
+	}
+	if (!http::IsHeaderValue(header)) { // the exchange would say so when the request counts as sent
+		failed = Without(Reply::Kind::NOT_SENT, "the login contains a line break or another control character");
+		return false;
+	}
+	return true;
+}
+
+//! As every other statement says it (L25).
+string SiteWriter::State::WhyRefused(const Request &request, http::Response answer) const {
+	try {
+		site->CheckAnswer(request, answer, false);
+	} catch (std::exception &e) {
+		return ErrorData(e).RawMessage();
+	}
+	return "Jira refused the login";
+}
+
 Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out,
                              Response *answer) {
 	if (!site->Base().Covers(request)) {
@@ -116,18 +187,59 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 			}
 		};
 	}
-	http::Exchange exchange(
-	    {way == Way::READ ? *parts.reads : *parts.writes, parts.pool, parts.traffic->governor, http::Clock::System()},
-	    request, stopping, policy, parts.login.get());
-	may_be_out = true;
-	auto outcome = exchange.Run();
-	auto &attempt = outcome.attempt;
-	if (attempt.Answered()) {
-		if (answer) {
-			answer->status = attempt.response.status;
-			answer->headers = attempt.response.headers;
+	string header;
+	Reply failed;
+	const auto asked = std::chrono::steady_clock::now();
+	if (!Authorize(string(), stopping, header, failed)) {
+		return failed;
+	}
+	if (way == Way::LOOK_AGAIN && std::chrono::steady_clock::now() - asked > LOOK_AGAIN_WAIT) {
+		return ReadAgain("a new access token had to be fetched first");
+	}
+	http::Attempt attempt;
+	while (true) {
+		GivenHeader login(*parts.login, header);
+		http::Exchange exchange({way == Way::READ ? *parts.reads : *parts.writes, parts.pool, parts.traffic->governor,
+		                         http::Clock::System()},
+		                        request, stopping, policy, &login);
+		may_be_out = true;
+		attempt = exchange.Run().attempt;
+		if (!attempt.Answered()) {
+			break;
 		}
-		return Answered(request, attempt.response);
+		auto &response = attempt.response;
+		const auto kind = KindOf401(response);
+		string stop;
+		if (kind == Unauthorized::SCOPE) {
+			may_be_out = false; // it did not run (RFC 9110, 15.5.2)
+			stop = WhyRefused(request, response);
+		} else if (header != replacement &&
+		           (way == Way::READ ? ReadWantsNewToken(response) : kind == Unauthorized::TOKEN)) {
+			may_be_out = false;
+			string next;
+			if (!Authorize(header, stopping, next, failed)) {
+				if (failed.cancelled) {
+					return failed;
+				}
+				stop = failed.stop;
+			} else if (next != header) {
+				replacement = header = std::move(next);
+				if (way == Way::LOOK_AGAIN) {
+					return ReadAgain("Jira refused the access token, and a new one had to be fetched");
+				}
+				continue;
+			}
+		}
+		if (answer) {
+			answer->status = response.status;
+			answer->headers = response.headers;
+		}
+		auto reply = Answered(request, response);
+		reply.stop = std::move(stop);
+		if (reply.http_status != 401 && reply.login != LoginVerdict::DEAD && (reply.json || reply.http_status == 204)) {
+			replacement.clear();
+		}
+		return reply;
 	}
 	auto cause = attempt.error;
 	if (attempt.failure == http::Failure::TLS) {

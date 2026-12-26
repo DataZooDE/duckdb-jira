@@ -277,6 +277,13 @@ private:
 	std::map<string, std::shared_ptr<LoginState>> states;
 };
 
+//! For reads: a 401 for a missing scope, or a page of a proxy, is no reason to renew a token.
+void RenewWhereItHelps(http::Policy &policy) {
+	policy.renew = [](const http::Attempt &attempt) {
+		return ReadWantsNewToken(attempt.response);
+	};
+}
+
 //! What a scan uses until its last request is over, which can be after its query and after DETACH.
 struct ScanParts {
 	std::shared_ptr<http::Transport> transport;
@@ -414,6 +421,7 @@ Response Site::Ask(ClientContext &context, const Request &request_p) {
 	const http::QueryCanceller canceller(context);
 
 	auto policy = RetryPolicy(limits, traffic, http::Clock::System());
+	RenewWhereItHelps(policy);
 	const auto remember = policy.observe;
 	const auto logger = context.logger;
 	const auto redactor = state->login->Texts();
@@ -585,6 +593,7 @@ PagedScanOptions Site::ScanOptions(ClientContext &context) {
 	                          nullptr,
 	                          {*parts->transport, Wire::Get().pool, parts->traffic->governor, http::Clock::System()}};
 	options.policy = RetryPolicy(limits, parts->traffic, http::Clock::System());
+	RenewWhereItHelps(options.policy);
 	options.login = parts->login->ForStatement(context);
 	options.redactor = parts->login->Texts();
 	options.owner = parts;
@@ -599,10 +608,21 @@ shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name) {
 shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached) {
 	auto &then = attached.Login();
 	auto now = ReadSecret(context, then.secret_name);
-	if (now.origin != then.origin || now.provider != then.provider || now.email != then.email) {
+	const auto refuse = [&] {
 		throw InvalidInputException(
 		    "jira: secret '" + then.secret_name +
 		    "' is for another site, user or provider than when it was attached. DETACH and ATTACH again");
+	};
+	if (now.origin != then.origin || now.provider != then.provider || now.email != then.email) {
+		refuse();
+	}
+	if (LoginKindOf(now.provider) == LoginKind::BROWSER) {
+		if (now.login_id.empty()) { // a new secret has no user yet, so it is not another one
+			throw IOException(NoLoginYet(then.secret_name));
+		}
+		if (now.account_id != then.account_id) {
+			refuse();
+		}
 	}
 	// only now: SiteLogin may ask the site of the secret for its cloud id
 	return make_shared_ptr<Site>(std::unique_ptr<Site::State>(new Site::State(context, std::move(now))));

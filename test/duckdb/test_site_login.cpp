@@ -328,10 +328,10 @@ TEST_CASE("a service account's secret that changes", "[login]") {
 		db.App("j", provider);
 		CHECK_THAT(ErrorOf(db.con, present), Is(other));
 		CHECK_THAT(ErrorOf(db.con, ask), ContainsSubstring("was changed after this statement had read it"));
-		CHECK_THAT(ErrorOf(db.con, [&](ClientContext &context) { SiteOf(context, "j"); }),
-		           Is("jira: the login of a site is not built yet (package 5L-b)"));
 	}
 	CHECK(db.Logged("\"path\"") == 0);
+	CHECK_THAT(ErrorOf(db.con, [&](ClientContext &context) { SiteOf(context, "j"); }),
+	           Is("jira: secret 'j' has no login yet. Sign in: CALL jira_login('j')"));
 }
 
 TEST_CASE("a service account's token is in no text", "[login][secret]") {
