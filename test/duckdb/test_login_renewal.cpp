@@ -257,7 +257,10 @@ TEST_CASE("nothing is renewed that cannot be stored", "[renewal][file]") {
 		db.Watch(nullptr);
 		SECTION("no second renewal is started on top of it") {
 			db.EndTokens(2);
-			CHECK_THAT(db.Error("FROM j.issues"), StartsWith("jira: the access token of secret 'acme' has ended"));
+			CHECK_THAT(db.Error("FROM j.issues"),
+			           StartsWith("jira: the login of secret 'acme' was renewed but could not be stored: ") &&
+			               EndsWith(". It is only in this DuckDB process: correct that and run the statement again "
+			                        "before you close DuckDB"));
 			CHECK(*db.token_requests == 1);
 			db.folder->MayWrite(true);
 			CHECK(db.One(string(ROWS) + "j.issues") == db.rows);

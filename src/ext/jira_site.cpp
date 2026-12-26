@@ -326,8 +326,7 @@ struct Site::State {
 	//! The secret was replaced or dropped: its old login is not used any more.
 	void CheckSecret(ClientContext &context) const {
 		if (TokenIdentityOf(ReadSecret(context, credentials.secret_name)) != login->TokenIdentity()) {
-			throw InvalidInputException("jira: secret '" + credentials.secret_name +
-			                            "' was changed after this statement had read it. Run the statement again");
+			throw InvalidInputException(SecretChanged(credentials.secret_name).Text());
 		}
 	}
 	LoginName Name() const {

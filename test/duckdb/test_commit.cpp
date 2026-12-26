@@ -361,7 +361,8 @@ TEST_CASE("a dead login", "[commit][login]") {
 	SECTION("before anything is sent") {
 		db.Begin({rename, Insert("Never")});
 		db.Faults(R"([{"path": "/rest/api/3/myself", "revoke": true}])");
-		CHECK(db.Commit() == "Failed to commit: Jira did not accept the login of secret 'j', so nothing was sent. Of 2 "
+		CHECK(db.Commit() == "Failed to commit: Jira did not accept the login of secret 'j', so nothing was sent. "
+		                     "Check its EMAIL and API_TOKEN, then run the transaction again. Of 2 "
 		                     "changes, 2 were skipped (not sent)" +
 		                         SEE);
 		CHECK(db.Log("status, http_status") == "skipped, skipped");
@@ -371,8 +372,9 @@ TEST_CASE("a dead login", "[commit][login]") {
 		db.Faults(R"([{"path": "/rest/api/3/issue/bulkfetch", "revoke": true}])");
 		const auto text = db.Commit();
 		CHECK(text ==
-		      "Failed to commit: Jira no longer accepts the login of secret 'j'. Of 2 changes, 1 was applied and "
-		      "stays applied (Jira has no rollback) and 1 was skipped (not sent)" +
+		      "Failed to commit: Jira no longer accepts the login of secret 'j'. Check its EMAIL and API_TOKEN, then "
+		      "send only the skipped changes again. Of 2 changes, 1 was applied and stays applied (Jira has no "
+		      "rollback) and 1 was skipped (not sent)" +
 		          SEE);
 		CHECK(db.Log("status") == "applied, skipped");
 	}

@@ -348,7 +348,8 @@ struct Flush::State {
 	bool cancelled = false, login_dead = false, dead_at_start = false;
 	Millis began = 0;
 	std::string not_started, unknown_cause;
-	std::string halted;          //!< Reply::stop, as texts say it: nothing more can be sent, and why
+	std::string halted;          //!< Reply::stop, as texts say it: nothing more can be sent, why, and how to mend it
+	NextStep after_halt;         //!< Reply::next
 	bool change_reached = false; //!< Jira can have seen a change
 
 	bool out = false; //!< `asked` has no answer yet
@@ -951,7 +952,9 @@ struct Flush::State {
 			auto why = WithoutStop(Redacted(reply.stop));
 			const std::string ours = "jira: ";
 			why = why.compare(0, ours.size(), ours) == 0 ? why.substr(ours.size()) : why;
-			halted = why.empty() ? "no reason was given" : why;
+			after_halt = reply.next;
+			halted =
+			    (why.empty() ? "no reason was given" : why) + (after_halt.fix.empty() ? "" : ". " + after_halt.fix);
 		}
 		change_reached = change_reached || (asked.purpose == Purpose::SEND && reply.kind != Reply::Kind::NOT_SENT);
 		if (reply.cancelled) {
@@ -1994,16 +1997,29 @@ struct Flush::State {
 			others.insert(others.begin(), applied ? Applied(applied) + NO_ROLLBACK : std::string("none was applied"));
 			return "; " + Listed(others);
 		};
+		//! Goes on after `next.fix`, if there is one. Never the whole transaction if something of it was applied.
+		const auto then = [&](const NextStep &next) {
+			if (applied && !skipped) {
+				return std::string();
+			}
+			std::string again = applied ? "send only the skipped changes again" : "run the transaction again";
+			if (next.fix.empty()) {
+				again[0] = applied ? 'S' : 'R';
+			}
+			return (next.fix.empty() ? ". " : ", then ") + again + next.when;
+		};
 		if (applied < total) {
+			const auto mend = ". " + options.refused_login.fix + then(options.refused_login);
 			if (dead_at_start) {
-				return Redacted("Jira did not accept " + Login() + ", so nothing was sent" + of_all());
+				return Redacted("Jira did not accept " + Login() + ", so nothing was sent" + mend + of_all());
 			}
 			if (login_dead) {
-				return Redacted("Jira no longer accepts " + Login() + of_all());
+				return Redacted("Jira no longer accepts " + Login() + mend + of_all());
 			}
 			if (!halted.empty() && skipped) {
 				const bool nothing = !change_reached && !applied;
-				return Redacted((nothing ? "Nothing was sent to Jira: " : "The COMMIT stopped: ") + halted + of_all());
+				return Redacted((nothing ? "Nothing was sent to Jira: " : "The COMMIT stopped: ") + halted +
+				                then(after_halt) + of_all());
 			}
 			if (!not_started.empty()) {
 				return Redacted("COMMIT could not reach Jira, so nothing was sent: " + not_started + of_all());

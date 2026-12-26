@@ -126,6 +126,14 @@ bool SiteWriter::State::Authorize(const string &refused, const http::Canceller &
 		failed = Without(Reply::Kind::NOT_SENT, "cancelled");
 		failed.cancelled = true;
 		return false;
+	} catch (LoginStopped &e) {
+		const auto redacted = [&](const string &text) {
+			return parts.redactor->Redact(text);
+		};
+		failed = Without(Reply::Kind::NOT_SENT, redacted(e.trouble.reason + ". " + e.trouble.advice));
+		failed.stop = redacted(e.trouble.reason);
+		failed.next = {redacted(e.trouble.next.fix), redacted(e.trouble.next.when)};
+		return false;
 	} catch (std::exception &e) {
 		const string ours = "jira: ";
 		auto why = parts.redactor->Redact(ErrorData(e).RawMessage());
@@ -209,10 +217,11 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 		}
 		auto &response = attempt.response;
 		const auto kind = KindOf401(response);
-		string stop;
+		Reply why; // `stop` and what belongs to it
 		if (kind == Unauthorized::SCOPE) {
 			may_be_out = false; // it did not run (RFC 9110, 15.5.2)
-			stop = WhyRefused(request, response);
+			why.stop = why.cause = WhyRefused(request, response);
+			why.next.when = " after that"; // the reason ends with what is to be done about the scope
 		} else if (header != replacement &&
 		           (way == Way::READ ? ReadWantsNewToken(response) : kind == Unauthorized::TOKEN)) {
 			may_be_out = false;
@@ -221,7 +230,7 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 				if (failed.cancelled) {
 					return failed;
 				}
-				stop = failed.stop;
+				why = failed;
 			} else if (next != header) {
 				replacement = header = std::move(next);
 				if (way == Way::LOOK_AGAIN) {
@@ -235,7 +244,11 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 			answer->headers = response.headers;
 		}
 		auto reply = Answered(request, response);
-		reply.stop = std::move(stop);
+		if (!why.stop.empty()) {
+			reply.stop = why.stop;
+			reply.next = why.next;
+			reply.cause = why.cause;
+		}
 		if (reply.http_status != 401 && reply.login != LoginVerdict::DEAD && (reply.json || reply.http_status == 204)) {
 			replacement.clear();
 		}
