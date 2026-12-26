@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -15,6 +18,7 @@ from conftest import ADMIN, AGENT, API
 from guard import API_SERVER, APP, APP_SECRET, AUTH_SERVER, LABEL, MADE_UP, Forbidden, Guard, servers_of
 from proxy import Proxy, main
 
+ROOT = Path(__file__).resolve().parents[1]
 REAL_APP = ("mock-app", "mock-app-secret")
 CALLBACK = "http://localhost:65000/"
 SCOPES = "read:jira-work read:jira-user write:jira-work offline_access"
@@ -264,9 +268,13 @@ def test_the_probe_needs_an_app(capsys, base_url, monkeypatch):
     assert str(e.value) == "not set: JIRA_TEST_CLIENT_ID, JIRA_TEST_CLIENT_SECRET"
 
 
+def test_the_probe_runs_as_a_program():
+    r = subprocess.run([sys.executable, "contract/oauth_probe.py", "--help"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stderr) == (0, "") and "--long" in r.stdout
+
+
 def test_a_command_gets_the_placeholders_of_the_app(base_url, capfd):
     code = "import os; print(os.environ['JIRA_STORY_CLIENT_ID'], os.environ['JIRA_STORY_CLIENT_SECRET'], 'JIRA_TEST_CLIENT_ID' in os.environ)"
-    import sys
     assert main(["--no-seed", "--", sys.executable, "-c", code],
                 credentials={"URL": base_url, "EMAIL": ADMIN[0], "API_TOKEN": ADMIN[1], "PROJECT": "SUP",
                              "CLIENT_ID": REAL_APP[0], "CLIENT_SECRET": REAL_APP[1]}) == 0

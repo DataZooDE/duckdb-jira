@@ -24,9 +24,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
+from proxy import Proxy  # first: it makes mock_jira importable, which guard needs
+
 from guard import AGILE, API, APP, APP_SECRET, LABEL, MADE_UP
 from jira_site import credentials as site_credentials
-from proxy import Proxy
 
 CLASSIC = "read:jira-work read:jira-user write:jira-work"
 GRANULAR = "read:board-scope:jira-software read:sprint:jira-software read:project:jira"
