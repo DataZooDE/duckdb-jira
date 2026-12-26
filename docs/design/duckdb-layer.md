@@ -30,6 +30,8 @@ SELECT key, summary, assignee.name FROM j.issues WHERE project.key = 'SUP' AND s
 
 ### Secrets
 
+Slice 5 (the three providers after `api_token`, and `jira_login`): [login.md](login.md) holds where the two differ. It answers spike S-2: yes, on both lines.
+
 | Provider | Options | Sent to | Slice |
 |---|---|---|---|
 | `api_token` (default) | `SITE`, `EMAIL`, `API_TOKEN` | the site, Basic | 1 |
