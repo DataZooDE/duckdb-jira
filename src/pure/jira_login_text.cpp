@@ -57,16 +57,22 @@ std::string Reason(const LoginError &error) {
 	return Words(bracket ? text.substr(open + 2, close - open - 2) : text);
 }
 
-std::string Ended(const std::string &secret, const std::string &why) {
-	return "jira: the login of secret " + Quoted(secret) + " has expired or was revoked" +
-	       (why.empty() ? "" : " (" + why + ")") + ". Sign in again: " + SignIn(secret);
+LoginTrouble Ended(const std::string &secret, const std::string &why) {
+	const auto fix = "Sign in again: " + SignIn(secret);
+	return {"the login of secret " + Quoted(secret) + " has expired or was revoked" +
+	            (why.empty() ? "" : " (" + why + ")"),
+	        fix,
+	        {fix, ""}};
 }
 
-std::string AppRefused(const LoginName &name, const LoginError &error) {
+LoginTrouble AppRefused(const LoginName &name, const LoginError &error) {
 	// a service account has a credential of its own and no app
 	const char *const whose = name.kind == LoginKind::CLIENT_CREDENTIALS ? "credential" : "app";
-	return "jira: Atlassian refused the " + std::string(whose) + " of secret " + Quoted(name.secret) + " (" +
-	       (error.error.code.empty() ? Status(error) : CodeOf(error)) + "). Check CLIENT_ID and CLIENT_SECRET";
+	const std::string fix = "Check CLIENT_ID and CLIENT_SECRET";
+	return {"Atlassian refused the " + std::string(whose) + " of secret " + Quoted(name.secret) + " (" +
+	            (error.error.code.empty() ? Status(error) : CodeOf(error)) + ")",
+	        fix,
+	        {fix, ""}};
 }
 
 //! For the two service account providers: the scopes are not the extension's to ask for.
@@ -98,7 +104,11 @@ std::string NoLoginYet(const std::string &secret) {
 	return "jira: secret " + Quoted(secret) + " has no login yet. Sign in: " + SignIn(secret);
 }
 
-std::string LoginFailed(const LoginName &name, const LoginError &error, bool may_be_out) {
+std::string LoginTrouble::Text() const {
+	return "jira: " + reason + ". " + advice;
+}
+
+LoginTrouble LoginFailed(const LoginName &name, const LoginError &error, bool may_be_out) {
 	const bool browser = name.kind == LoginKind::BROWSER;
 	switch (error.problem) {
 	case LoginProblem::NEEDS_LOGIN:
@@ -116,28 +126,42 @@ std::string LoginFailed(const LoginName &name, const LoginError &error, bool may
 	case LoginProblem::DEADLINE:
 		break;
 	}
-	const auto head =
-	    "jira: Atlassian gave no access token for secret " + Quoted(name.secret) + " (" + Reason(error) + "). ";
+	const auto reason = "Atlassian gave no access token for secret " + Quoted(name.secret) + " (" + Reason(error) + ")";
 	// only a refresh uses something up
 	if (browser && may_be_out) {
-		return head + "Try again within 10 minutes: the renewal may have worked, and then the old login ends";
+		const std::string when = " within 10 minutes: the renewal may have worked, and then the old login ends";
+		return {reason, "Try again" + when, {"", when}};
 	}
-	return head + "The login is still good; try again later";
+	return {reason, "The login is still good; try again later", {"", " later: the login is still good"}};
 }
 
-std::string SignedInAgain(const std::string &secret, const std::string &why) {
-	const auto head = "jira: secret " + Quoted(secret) + " was signed in again ";
+LoginTrouble SignedInAgain(const std::string &secret, const std::string &why) {
+	const auto head = "secret " + Quoted(secret) + " was signed in again ";
 	if (why.empty()) {
-		return head + "while this statement ran. Run the statement again";
+		return {head + "while this statement ran", "Run the statement again", {}};
 	}
-	return head + "by another process, and this one cannot take the login over: " + Words(why) +
-	       ". Correct it, or restart DuckDB";
+	return {head + "by another process, and this one cannot take the login over: " + Words(why),
+	        "Correct it, or restart DuckDB",
+	        {"Correct it", ""}};
 }
 
-std::string CannotStore(const std::string &secret, const std::string &why) {
-	return "jira: the access token of secret " + Quoted(secret) +
-	       " has ended, and a new one could not be stored: " + Words(why) +
-	       ". Nothing was renewed, so the login is still good. Correct it and run the statement again";
+LoginTrouble SecretChanged(const std::string &secret) {
+	return {
+	    "secret " + Quoted(secret) + " was changed after this statement had read it", "Run the statement again", {}};
+}
+
+LoginTrouble CannotStore(const std::string &secret, const std::string &why) {
+	return {"the access token of secret " + Quoted(secret) + " has ended, and a new one could not be stored: " +
+	            Words(why) + ". Nothing was renewed, so the login is still good",
+	        "Correct it and run the statement again",
+	        {"Correct it", ""}};
+}
+
+LoginTrouble NotStored(const std::string &secret, const std::string &why) {
+	const std::string fix = "It is only in this DuckDB process: correct that", when = " before you close DuckDB";
+	return {"the login of secret " + Quoted(secret) + " was renewed but could not be stored: " + Words(why),
+	        fix + " and run the statement again" + when,
+	        {fix, when}};
 }
 
 std::string MissingScopeAdvice(const LoginName &name) {
@@ -168,6 +192,20 @@ std::string RefusedLoginAdvice(const LoginName &name) {
 		break;
 	}
 	return head + "Sign in again: " + SignIn(name.secret);
+}
+
+NextStep AfterRefusedLogin(const LoginName &name) {
+	switch (name.kind) {
+	case LoginKind::API_TOKEN:
+		return {"Check its EMAIL and API_TOKEN", ""};
+	case LoginKind::SERVICE_ACCOUNT:
+		return {"Check its API_TOKEN", ""};
+	case LoginKind::CLIENT_CREDENTIALS:
+		return {"Check its CLIENT_ID and CLIENT_SECRET", ""};
+	case LoginKind::BROWSER:
+		break;
+	}
+	return {"Sign in again: " + SignIn(name.secret), ""};
 }
 
 std::string OnlyReads(const LoginName &name) {

@@ -79,10 +79,10 @@ struct SignedIn : LoginDb {
 		return got;
 	}
 	//! The stored access token, as another process or time would leave it: ended long ago.
-	void EndStored() {
+	void EndStored(int64_t expires_at = 1) {
 		const auto stored = Stored();
 		auto now = stored->Look();
-		now.login.tokens.expires_at = 1;
+		now.login.tokens.expires_at = expires_at;
 		REQUIRE(stored->Keep(now.login.login_id, now.login.tokens, [](const string &) { return true; }).kept ==
 		        StoredLogin::Kept::STORED);
 		datazoo::oauth2::TokenAnswer none; // and this process holds none
@@ -136,6 +136,22 @@ TEST_CASE("a scan over three token lives brings every row", "[renewal][scan]") {
 			CHECK(*db.token_requests == life * (dropped ? 2 : 1));
 		}
 	}
+	SECTION("one search, whose nextPageToken goes on with the next access token (J-185)") {
+		db.Control("/__mock/config", R"({"max_id_page": 100})");
+		std::atomic<int> pages {0};
+		db.Watch([&](const string &, const string &path, Between::Fault &) {
+			if (EndsIn(path, PAGE)) {
+				const auto page = pages++;
+				if (page == 2 || page == 5) {
+					LoginDb::EndTokens(page);
+				}
+			}
+			return false;
+		});
+		CHECK(db.One(string(ALL) + "j.issues i") == rows);
+		CHECK(pages > 6);
+		CHECK(*db.token_requests == 2);
+	}
 	db.Watch(nullptr);
 	// the newest one is in the file, and good
 	const auto kept = db.InFile();
@@ -153,20 +169,43 @@ TEST_CASE("many threads that need a token share one renewal", "[renewal][threads
 	const auto first = header->Authorization("", NEVER);
 	CHECK_THAT(first, Is("Bearer " + db.login.tokens.access_token));
 	CHECK(*db.token_requests == 0);
-	std::vector<string> got(16);
+	std::vector<string> got(16), errors(16);
 	std::vector<std::thread> threads;
-	for (auto &value : got) {
-		threads.emplace_back([&] { value = ErrorIn([&] { value = header->Authorization(first, NEVER); }) + value; });
+	for (size_t i = 0; i < got.size(); i++) {
+		threads.emplace_back([&, i] { errors[i] = ErrorIn([&] { got[i] = header->Authorization(first, NEVER); }); });
 	}
 	for (auto &thread : threads) {
 		thread.join();
 	}
 	CHECK(*db.token_requests == 1);
 	const auto kept = db.InFile();
-	for (auto &value : got) {
-		CHECK_THAT(value, EndsWith("Bearer " + kept.access_token) || EndsWith("no error"));
+	for (size_t i = 0; i < got.size(); i++) {
+		CHECK_THAT(errors[i], Is("no error"));
+		CHECK_THAT(got[i], Is("Bearer " + kept.access_token));
 	}
 	CHECK_THAT(header->Authorization("", NEVER), Is("Bearer " + kept.access_token));
+}
+
+TEST_CASE("a stored token is used if it is good for more than a minute", "[renewal][file]") {
+	SignedIn db;
+	const auto now = [] {
+		return http::Clock::System().UnixSeconds();
+	};
+	SECTION("59 s") {
+		db.EndStored(now() + 59);
+		db.Do(PING);
+		CHECK(*db.token_requests == 1);
+	}
+	SECTION("61 s") {
+		int64_t begun;
+		do { // on a slow machine a second can pass before it is looked at
+			begun = now();
+			*db.token_requests = 0;
+			db.EndStored(begun + 61);
+			db.Do(PING);
+		} while (now() != begun);
+		CHECK(*db.token_requests == 0);
+	}
 }
 
 TEST_CASE("the names of a user's login", "[renewal][identity]") {
@@ -257,7 +296,10 @@ TEST_CASE("nothing is renewed that cannot be stored", "[renewal][file]") {
 		db.Watch(nullptr);
 		SECTION("no second renewal is started on top of it") {
 			db.EndTokens(2);
-			CHECK_THAT(db.Error("FROM j.issues"), StartsWith("jira: the access token of secret 'acme' has ended"));
+			CHECK_THAT(db.Error("FROM j.issues"),
+			           StartsWith("jira: the login of secret 'acme' was renewed but could not be stored: ") &&
+			               EndsWith(". It is only in this DuckDB process: correct that and run the statement again "
+			                        "before you close DuckDB"));
 			CHECK(*db.token_requests == 1);
 			db.folder->MayWrite(true);
 			CHECK(db.One(string(ROWS) + "j.issues") == db.rows);
@@ -488,8 +530,11 @@ TEST_CASE("which 401 is worth a new token", "[renewal][401]") {
 	}
 	SECTION("not a page of a proxy") {
 		ends("html");
-		CHECK_THAT(db.Error("FROM j.issues"), StartsWith("Jira 401 on "));
-		CHECK_THAT(db.Error(PING), !StartsWith("jira: "));
+		const string page = ": expected JSON, got HTML (a wrong site address, a login page or a proxy?). Check SITE of "
+		                    "secret 'acme'";
+		CHECK_THAT(db.Error("FROM j.issues"), Is("Jira 401 on POST /rest/api/3/search/jql" + page));
+		CHECK_THAT(ErrorOf(db.con, [&](ClientContext &context) { SiteOf(context, "acme")->Me(context, true); }),
+		           Is("Jira 401 on GET /rest/api/3/myself" + page));
 		CHECK(*db.token_requests == 0);
 	}
 	SECTION("not a missing scope") {
@@ -616,6 +661,41 @@ TEST_CASE("Ctrl-C while the token endpoint wants a pause does not wait", "[renew
 	CHECK(took < std::chrono::seconds(9)); // the time that a renewal which is out gets
 }
 
+TEST_CASE("a second consent that ends the first login (J-186)", "[renewal][processes]") {
+	LoginDb other;
+	SignedIn db(other);
+	db.Control("/__mock/config", R"({"oauth": {"second_consent_ends_first": true}})");
+	SECTION("in the same secret: the new login is found") {
+		other.SignIn();
+		db.EndTokens(1); // both have ended, and only the new one can be renewed
+		CHECK_THAT(db.Error("FROM j.issues"), Is(SIGNED_IN_AGAIN));
+		CHECK(db.One(string(ROWS) + "j.issues") == db.rows);
+		CHECK(*db.token_requests == 1);
+	}
+	SECTION("in another secret: the first one has to sign in again") {
+		db.Mock("/__mock/oauth/login", R"({"as": "admin@example.com"})");
+		CHECK(db.One(string(ROWS) + "j.issues") == db.rows); // its access token is still good
+		db.EndTokens(1);
+		CHECK_THAT(db.Error("FROM j.issues"),
+		           Is("jira: the login of secret 'acme' has expired or was revoked (invalid_grant: Unknown or invalid "
+		              "refresh token). Sign in again: CALL jira_login('acme')"));
+		CHECK(*db.token_requests == 1);
+	}
+}
+
+TEST_CASE("client credentials are asked for in JSON: if a form alone were taken (J-183), it is said",
+          "[renewal][job]") {
+	LoginDb db;
+	db.Control("/__mock/config", R"({"oauth": {"form_only": true}})");
+	db.Do("CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '" + db.between->Url() +
+	      "', CLIENT_ID 'mock-service-client', CLIENT_SECRET 'mock-service-secret')");
+	CHECK_THAT(
+	    db.Error("SELECT ok FROM jira_ping('job')"),
+	    Is("jira: Atlassian refused the credential of secret 'job' (invalid_request: Mock: client credentials are taken "
+		   "as a form only). Check CLIENT_ID and CLIENT_SECRET"));
+	CHECK(*db.token_requests == 1);
+}
+
 TEST_CASE("client credentials", "[renewal][job]") {
 	LoginDb db;
 	const auto create = [&](const string &name, const string &secret = "mock-service-secret") {
@@ -637,9 +717,10 @@ TEST_CASE("client credentials", "[renewal][job]") {
 	CHECK(TokensOfProcess().Logins() == logins - 1);
 
 	create("wrong", "not-the-secret");
-	CHECK_THAT(db.Error("FROM jira_ping('wrong')"),
-	           Is("jira: Atlassian refused the credential of secret 'wrong' (invalid_client: Client authentication failed). "
-	              "Check CLIENT_ID and CLIENT_SECRET"));
+	CHECK_THAT(
+	    db.Error("FROM jira_ping('wrong')"),
+	    Is("jira: Atlassian refused the credential of secret 'wrong' (invalid_client: Client authentication failed). "
+		   "Check CLIENT_ID and CLIENT_SECRET"));
 	db.Do("SET jira_max_retries = 0");
 	db.Faults(R"([{"path": "/oauth/token", "status": 503}])");
 	CHECK_THAT(db.Error("FROM jira_ping('job')"),

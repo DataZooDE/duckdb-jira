@@ -257,6 +257,31 @@ string Words(const std::exception &error) {
 	return ErrorData(error).RawMessage();
 }
 
+//! The library repeats the error of one thread to all that waited for it, and keeps only its text.
+constexpr char BETWEEN_PARTS = '\x1f';
+
+string Packed(const LoginTrouble &trouble) {
+	string text;
+	for (auto &part : {trouble.reason, trouble.advice, trouble.next.fix, trouble.next.when}) {
+		text += StringUtil::Replace(part, string(1, BETWEEN_PARTS), " ") + BETWEEN_PARTS;
+	}
+	return text;
+}
+
+//! False: a text of the library itself.
+bool Unpack(const string &text, LoginTrouble &trouble) {
+	size_t start = 0;
+	for (auto part : {&trouble.reason, &trouble.advice, &trouble.next.fix, &trouble.next.when}) {
+		const auto end = text.find(BETWEEN_PARTS, start);
+		if (end == string::npos) {
+			return false;
+		}
+		*part = text.substr(start, end - start);
+		start = end + 1;
+	}
+	return true;
+}
+
 //! What this process knows of one login, for all its SiteLogins in all DuckDB instances.
 struct KnownLogin {
 	explicit KnownLogin(string identity_p) : identity(std::move(identity_p)) {
@@ -388,7 +413,7 @@ private:
 };
 
 //! One renewal of a login that is kept in a secret (login.md, 5, steps 1 to 5). TokenStore runs one at a time for each
-//! login. Its LoginErrors have a whole text of jira_login_text.hpp, as several threads can share one.
+//! login. Its LoginErrors are Packed, as several threads can share one.
 class StoredGrant : public oauth2::Grant {
 public:
 	StoredGrant(const TokenSource &source_p, string refused_p, const http::Canceller &outer_p)
@@ -407,7 +432,7 @@ public:
 					if (IsGood(known.tokens)) {
 						return Use(known.tokens);
 					}
-					throw IOException(CannotStore(source.secret.secret_name, known.why));
+					throw LoginStopped(NotStored(source.secret.secret_name, known.why));
 				}
 				newest = known.tokens;
 			}
@@ -426,7 +451,7 @@ public:
 				try {
 					source.stored->CheckWritable();
 				} catch (std::exception &error) {
-					throw IOException(CannotStore(source.secret.secret_name, Words(error)));
+					throw LoginStopped(CannotStore(source.secret.secret_name, Words(error)));
 				}
 			} else if (IsGood(newest)) {
 				return Use(newest);
@@ -472,7 +497,7 @@ private:
 		try {
 			return source.stored->Look();
 		} catch (std::exception &error) { // nobody knows what is there, so nothing is put in its place
-			throw IOException(CannotStore(source.secret.secret_name, Words(error)));
+			throw LoginStopped(CannotStore(source.secret.secret_name, Words(error)));
 		}
 	}
 	bool HasChanged(const StoredLogin::Content &before) const {
@@ -498,10 +523,9 @@ private:
 			why = Words(error);
 		}
 		if (there.login_id.empty()) {
-			throw IOException("jira: secret " + Literal(name) +
-			                  " was changed after this statement had read it. Run the statement again");
+			throw LoginStopped(SecretChanged(name));
 		}
-		throw IOException(SignedInAgain(name, why));
+		throw LoginStopped(SignedInAgain(name, why));
 	}
 
 	//! Tokens of another process.
@@ -527,8 +551,8 @@ private:
 			throw LoginError(LoginProblem::CANCELLED, "cancelled before the renewal");
 		}
 		if (start >= outer.deadline || start >= end) {
-			throw LoginError(LoginProblem::DEADLINE,
-			                 LoginFailed(source.Name(), LoginError(LoginProblem::DEADLINE, "no time left"), false));
+			const LoginError late(LoginProblem::DEADLINE, "no time left");
+			throw LoginError(late.problem, Packed(LoginFailed(source.Name(), late, false)));
 		}
 		NoticingClock clock(outer);
 		http::Canceller patient;
@@ -573,7 +597,8 @@ private:
 			if (error.problem == LoginProblem::CANCELLED || (!IsRefused(error) && IsStopped(outer))) {
 				throw LoginError(LoginProblem::CANCELLED, "cancelled during the renewal"); // concerns this one only
 			}
-			throw LoginError(error.problem, LoginFailed(source.Name(), error, may_be_out), error.error, error.status);
+			throw LoginError(error.problem, Packed(LoginFailed(source.Name(), error, may_be_out)), error.error,
+			                 error.status);
 		}
 	}
 
@@ -627,12 +652,11 @@ public:
 				canceller.Stopped(); // throws the reason if it is another one than Ctrl-C
 				throw InterruptException();
 			}
-			const string text = error.what(), ours = "jira: ";
-			if (text.compare(0, ours.size(), ours) == 0) {
-				throw IOException(text);
+			LoginTrouble trouble;
+			if (!Unpack(error.what(), trouble)) { // also a wait for another thread, whose request may be out
+				trouble = LoginFailed(source.Name(), error, error.problem == oauth2::LoginProblem::DEADLINE);
 			}
-			// a wait for another thread, whose request may be out
-			throw IOException(LoginFailed(source.Name(), error, error.problem == oauth2::LoginProblem::DEADLINE));
+			throw LoginStopped(std::move(trouble));
 		}
 	}
 

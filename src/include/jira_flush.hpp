@@ -12,6 +12,7 @@
 
 #include "jira_change.hpp"
 #include "jira_ids.hpp"
+#include "jira_next_step.hpp"
 
 namespace duckdb {
 namespace jira {
@@ -22,6 +23,7 @@ using Millis = int64_t;
 struct FlushOptions {
 	std::string commit_id;     //!< a random UUID
 	std::string secret, site;  //!< for texts
+	NextStep refused_login;    //!< what helps when Jira does not accept the login
 	ProjectScope projects;     //!< PROJECTS: read again before an issue is changed
 	bool notify_users = false; //!< jira_notify_users
 	int max_retries = 5;       //!< of a change that Jira put off (429) and that needs a new look first
@@ -77,15 +79,17 @@ struct Reply {
 	int http_status = 0;
 	std::string body;           //!< without half surrogates and the token; to be redacted once decoded
 	bool json = false;          //!< by its content type and its first character: never a page of a proxy
-	std::string cause;          //!< without an answer: why
+	std::string cause;          //!< without an answer: why. With `stop`: that and the advice for a single statement
 	Millis retry_after = -1;    //!< -1: Jira names no time
 	bool for_one_issue = false; //!< RateLimit-Reason jira-per-issue-on-write
 	bool cancelled = false;     //!< without an answer: by the user; a change is NOT_SENT then
 	LoginVerdict login = LoginVerdict::NOT_KNOWN;
 	//! Not empty: nothing more can be sent, and this is why: no access token to be had, or a missing scope. Not the
 	//! same as a login that is DEAD: an outage must not be reported as a refused login. For a change the kind says
-	//! whether it can have been made: an answer that is not clear is `unknown` whatever stands here.
+	//! whether it can have been made: an answer that is not clear is `unknown` whatever stands here. Only the reason:
+	//! what helps is `next`, as only the flush knows whether something was applied.
 	std::string stop;
+	NextStep next; //!< with `stop`
 	//! NOT_SENT only because a new token had to be fetched first, which took longer than what was read may be old. Read
 	//! again and send, without counting it as one of max_retries.
 	bool uncounted = false;

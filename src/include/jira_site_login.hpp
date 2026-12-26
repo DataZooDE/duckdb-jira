@@ -10,6 +10,7 @@
 #include "duckdb.hpp"
 
 #include "jira_gateway.hpp"
+#include "jira_login_text.hpp"
 #include "jira_retry.hpp"
 #include "jira_site.hpp"
 
@@ -57,6 +58,15 @@ public:
 
 //! The access and refresh tokens of this process, by SiteLogin::TokenIdentity.
 datazoo::oauth2::TokenStore &TokensOfProcess();
+
+//! What SiteLogin::ForStatement's Authorization() throws if there is no access token to be had: the text for a
+//! statement, and for a COMMIT its parts.
+class LoginStopped : public IOException {
+public:
+	explicit LoginStopped(LoginTrouble trouble_p) : IOException(trouble_p.Text()), trouble(std::move(trouble_p)) {
+	}
+	const LoginTrouble trouble;
+};
 
 //! One per Site. The tokens themselves are in the TokenStore of the process, by TokenIdentity. When the last SiteLogin
 //! of an identity goes, they are forgotten, unless they could not be stored yet.

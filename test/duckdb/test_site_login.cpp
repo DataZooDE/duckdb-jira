@@ -471,10 +471,10 @@ TEST_CASE("the login's own requests have the rules of the site's", "[login][http
 		db.Faults(R"([{"path": "/_edge/tenant_info", "status": 429, "headers": {"Retry-After": "300"}}])");
 		CHECK(login->Get(TenantInfoRequest(site), "", NEVER).status == 429);
 		CHECK_THAT(error(login, TenantInfoRequest(site), NEVER), StartsWith("the site asked for a pause, and "));
-		CHECK_THAT(
-		    ErrorOf(db.con, [&](ClientContext &context) { SiteOf(context, "j"); }),
-		    StartsWith("jira: cannot find the Atlassian site behind " + HostOf(site) + ": the site asked for a pause, and ") &&
-		        EndsWith(". Check SITE of secret 'j'"));
+		CHECK_THAT(ErrorOf(db.con, [&](ClientContext &context) { SiteOf(context, "j"); }),
+		           StartsWith("jira: cannot find the Atlassian site behind " + HostOf(site) +
+		                      ": the site asked for a pause, and ") &&
+		               EndsWith(". Check SITE of secret 'j'"));
 		CHECK(login->Get(CloudApi(GatewayOf(login->Hosts(), ONE))->Myself(), SERVICE, NEVER).status == 200);
 		datazoo::oauth2::ClientCredentialsGrant grant(login->Token(), AtlassianProvider(login->Hosts()),
 		                                              {"mock-service-client", "mock-service-secret", "", nullptr});

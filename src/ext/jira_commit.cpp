@@ -2,6 +2,7 @@
 // nothing.
 #include "jira_write.hpp"
 
+#include "jira_login_text.hpp"
 #include "jira_site_write.hpp"
 #include "jira_write_api.hpp"
 
@@ -256,6 +257,9 @@ string FlushStaged(ClientContext &context, JiraTransaction &transaction) {
 		options.max_wait = Setting(context, "jira_max_retry_wait").GetValue<int64_t>() * 1000;
 		strict = IsOn(context, "jira_strict_writes");
 		if (site) {
+			const auto &login = site->Login();
+			options.refused_login =
+			    AfterRefusedLogin({LoginKindOf(login.provider), login.secret_name, login.granted_scope});
 			options.redact = site->Redactor();
 			writer.reset(new SiteWriter(context, site));
 		}

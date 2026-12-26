@@ -22,6 +22,9 @@ const string AT_THE_START = ". Of 3 changes, 3 were skipped (not sent)" + SEE;
 const string IN_THE_MIDDLE =
     ". Of 3 changes, 1 was applied and stays applied (Jira has no rollback) and 2 were skipped (not sent)" + SEE;
 
+const string RUN_AGAIN = "run the transaction again" + AT_THE_START;
+const string SEND_SKIPPED = "send only the skipped changes again" + IN_THE_MIDDLE;
+
 const http::Canceller NEVER;
 
 bool EndsIn(const string &path, const string &end) {
@@ -111,7 +114,9 @@ TEST_CASE("a create that is answered 401", "[logincommit][401]") {
 		});
 		CHECK_THAT(
 		    db.Error(CommitDb::Insert("Pump leaks")),
-		    Is("Jira no longer accepts the login of secret 'acme'. Of 1 change, 1 was skipped (not sent)" + SEE));
+		    Is("Jira no longer accepts the login of secret 'acme'. Sign in again: CALL jira_login('acme'), then run "
+			   "the transaction again. Of 1 change, 1 was skipped (not sent)" +
+			   SEE));
 		CHECK(sent == 2);
 		CHECK(*db.token_requests == 1);
 		CHECK_THAT(db.Log(), Is("skipped"));
@@ -157,8 +162,11 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 	db.Stage();
 	const string expired = "the login of secret 'acme' has expired or was revoked (invalid_grant: Unknown or invalid "
 	                       "refresh token). Sign in again: CALL jira_login('acme')";
-	const string down = "Atlassian gave no access token for secret 'acme' (HTTP 503). Try again within 10 minutes: "
-	                    "the renewal may have worked, and then the old login ends";
+	const string down = "Atlassian gave no access token for secret 'acme' (HTTP 503)";
+	const string within = " within 10 minutes: the renewal may have worked, and then the old login ends";
+	const string down_at_the_start = "Nothing was sent to Jira: " + down + ". Run the transaction again" + within;
+	const string down_in_the_middle =
+	    "The COMMIT stopped: " + down + ". Send only the skipped changes again" + within + IN_THE_MIDDLE;
 	const string scope = "Unauthorized; scope does not match. The login of secret 'acme' lacks a scope for this. It "
 	                     "has: read:jira-user read:jira-work write:jira-work. Add the scope to your app, CREATE OR "
 	                     "REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('acme')";
@@ -177,7 +185,7 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 	};
 	SECTION("L21 at the start") {
 		db.Mock("/__mock/oauth/revoke", R"({"as": "admin@example.com"})");
-		CHECK_THAT(db.Error("COMMIT"), Is("Nothing was sent to Jira: " + expired + AT_THE_START));
+		CHECK_THAT(db.Error("COMMIT"), Is("Nothing was sent to Jira: " + expired + ", then " + RUN_AGAIN));
 		CHECK_THAT(db.Log(), Is("skipped, skipped, skipped"));
 		CHECK_THAT(db.Log("error_message"), StartsWith("not sent: " + expired + ", not sent: "));
 	}
@@ -188,19 +196,19 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 			}
 			return false;
 		});
-		CHECK_THAT(db.Error("COMMIT"), Is("The COMMIT stopped: " + expired + IN_THE_MIDDLE));
+		CHECK_THAT(db.Error("COMMIT"), Is("The COMMIT stopped: " + expired + ", then " + SEND_SKIPPED));
 		CHECK_THAT(db.Log(), Is("applied, skipped, skipped"));
 		CHECK(db.Made("two") == "0");
 	}
 	SECTION("L23 at the start") {
 		db.EndTokens(1);
 		down_from(-1, [] {});
-		CHECK_THAT(db.Error("COMMIT"), Is("Nothing was sent to Jira: " + down + AT_THE_START));
+		CHECK_THAT(db.Error("COMMIT"), Is(down_at_the_start + AT_THE_START));
 		CHECK(sent == 0);
 	}
 	SECTION("L23 in the middle, after a 401") {
 		down_from(2, [] { LoginDb::EndTokens(1); });
-		CHECK_THAT(db.Error("COMMIT"), Is("The COMMIT stopped: " + down + IN_THE_MIDDLE));
+		CHECK_THAT(db.Error("COMMIT"), Is(down_in_the_middle));
 		CHECK_THAT(db.Log(), Is("applied, skipped, skipped"));
 		CHECK_THAT(db.Log("error_message"), ContainsSubstring("not sent: " + down));
 		CHECK(sent == 2);
@@ -208,7 +216,7 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 	}
 	SECTION("L23 in the middle, before the change is sent") {
 		down_from(1, [&] { db.ForgetToken(); });
-		CHECK_THAT(db.Error("COMMIT"), Is("The COMMIT stopped: " + down + IN_THE_MIDDLE));
+		CHECK_THAT(db.Error("COMMIT"), Is(down_in_the_middle));
 		CHECK_THAT(db.Log(), Is("applied, skipped, skipped"));
 		CHECK_THAT(db.Log("http_status"), Is("201, NULL, NULL"));
 		CHECK(sent == 1);
@@ -229,8 +237,8 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 			fault = Answer(401, SCOPE_401);
 			return EndsIn(path, "/myself");
 		});
-		CHECK_THAT(db.Error("COMMIT"),
-		           Is("Nothing was sent to Jira: Jira 401 on GET /rest/api/3/myself: " + scope + AT_THE_START));
+		CHECK_THAT(db.Error("COMMIT"), Is("Nothing was sent to Jira: Jira 401 on GET /rest/api/3/myself: " + scope +
+		                                  ". Run the transaction again after that" + AT_THE_START));
 		CHECK(*db.token_requests == 0);
 	}
 	SECTION("L25 in the middle") {
@@ -238,8 +246,8 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 			fault = Answer(401, SCOPE_401);
 			return EndsIn(path, BULK) && ++sent == 2;
 		});
-		CHECK_THAT(db.Error("COMMIT"),
-		           Is("The COMMIT stopped: Jira 401 on POST /rest/api/3/issue/bulk: " + scope + IN_THE_MIDDLE));
+		CHECK_THAT(db.Error("COMMIT"), Is("The COMMIT stopped: Jira 401 on POST /rest/api/3/issue/bulk: " + scope +
+		                                  ". Send only the skipped changes again after that" + IN_THE_MIDDLE));
 		CHECK_THAT(db.Log(), Is("applied, skipped, skipped"));
 		CHECK(sent == 2);
 		CHECK(*db.token_requests == 0);
@@ -265,10 +273,43 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 		CHECK_THAT(text,
 		           StartsWith(string(middle ? "The COMMIT stopped: " : "Nothing was sent to Jira: ") +
 		                      "the access token of secret 'acme' has ended, and a new one could not be stored: ") &&
-		               EndsWith(". Nothing was renewed, so the login is still good. Correct it and run the "
-		                        "statement again" +
-		                        (middle ? IN_THE_MIDDLE : AT_THE_START)));
+		               EndsWith(". Nothing was renewed, so the login is still good. Correct it, then " +
+		                        (middle ? SEND_SKIPPED : RUN_AGAIN)));
 		CHECK(*db.token_requests == 0);
+	}
+	SECTION("L29, but the login was renewed") {
+		if (!db.folder->CanBeLocked()) {
+			SKIP("the rights of a folder stop nobody here");
+		}
+		const bool middle = GENERATE(false, true);
+		// the first new token cannot be stored, and has ended when the next one is needed
+		db.Watch([&, middle](const string &, const string &path, Between::Fault &) {
+			if (path == TOKEN) {
+				db.folder->MayWrite(false);
+			} else if (middle && EndsIn(path, BULK)) {
+				sent++;
+				if (sent != 2) { // of the first change, and of the second
+					LoginDb::EndTokens(sent == 1 ? 1 : 2);
+				}
+			}
+			return false;
+		});
+		if (!middle) {
+			db.EndTokens(1);
+			db.Do("SELECT ok FROM jira_ping('acme')");
+			db.EndTokens(2);
+		}
+		const auto text = db.Error("COMMIT");
+		CHECK_THAT(text,
+		           StartsWith(string(middle ? "The COMMIT stopped: " : "Nothing was sent to Jira: ") +
+		                      "the login of secret 'acme' was renewed but could not be stored: ") &&
+		               EndsWith(". It is only in this DuckDB process: correct that, then " +
+		                        string(middle ? "send only the skipped changes again" : "run the transaction again") +
+		                        " before you close DuckDB" + (middle ? IN_THE_MIDDLE : AT_THE_START)));
+		CHECK(*db.token_requests == 1);
+		db.folder->MayWrite(true);
+		db.Watch(nullptr);
+		CHECK_THAT(db.Error(CommitDb::Insert("after that")), Is("no error"));
 	}
 	SECTION("L22: signed in again since the statements were run") {
 		const auto before = db.stored->Look();
@@ -278,7 +319,7 @@ TEST_CASE("a COMMIT without a token says why, and never unknown", "[logincommit]
 		TokensOfProcess().Seed(db.identity, datazoo::oauth2::TokenAnswer());
 		CHECK_THAT(db.Error("COMMIT"),
 		           Is("Nothing was sent to Jira: secret 'acme' was signed in again while this statement ran. Run the "
-		              "statement again" +
+		              "transaction again" +
 		              AT_THE_START));
 	}
 }
@@ -297,7 +338,7 @@ TEST_CASE("a service account without the scope for a change", "[logincommit][tex
 	    db.Error(CommitDb::Insert("Pump leaks")),
 	    Is("The COMMIT stopped: Jira 401 on POST /rest/api/3/issue/bulk: Unauthorized; scope does not match. The "
 		   "login of secret 'robot' lacks a scope for this. Add it to the token or credential in Atlassian "
-		   "Administration. Of 1 change, 1 was skipped (not sent)" +
+		   "Administration. Run the transaction again after that. Of 1 change, 1 was skipped (not sent)" +
 		   SEE));
 	CHECK_THAT(db.Log(), Is("skipped"));
 }
@@ -338,6 +379,81 @@ TEST_CASE("what was read is read again if a token had to be fetched", "[logincom
 	CHECK(*db.token_requests == 1);
 	CHECK_THAT(db.Log(), Is("applied"));
 	CHECK(db.One(comments) == "1");
+}
+
+TEST_CASE("a change that is looked at again, and that every token is refused for", "[logincommit][again]") {
+	CommitDb db;
+	std::atomic<int> sent {0}, looks {0};
+	const auto refuse = [&](const string &wanted) {
+		db.Watch([&, wanted](const string &method, const string &path, Between::Fault &fault) {
+			looks += EndsIn(path, FETCH);
+			fault = Answer(401, TOKEN_401);
+			return method == wanted &&
+			       (method == "DELETE" || EndsIn(path, "/transitions") || EndsIn(path, "/comment")) && ++sent;
+		});
+	};
+	string change;
+	SECTION("a delete") {
+		refuse("DELETE");
+		change = "DELETE FROM j.issues WHERE key = 'DEV-7'";
+	}
+	SECTION("a transition") {
+		refuse("POST");
+		change = "UPDATE j.issues SET status = {'name': 'Done'} WHERE key = 'DEV-3'";
+	}
+	SECTION("a comment") {
+		refuse("POST");
+		change = "INSERT INTO j.comments (issue_id, body) SELECT id, 'On its way' FROM t.issues WHERE key = 'SUP-1'";
+	}
+	CHECK_THAT(db.Error(change),
+	           Is("Jira no longer accepts the login of secret 'acme'. Sign in again: CALL jira_login('acme'), then run "
+	              "the transaction again. Of 1 change, 1 was skipped (not sent)" +
+	              SEE));
+	CHECK(sent == 2);
+	CHECK(*db.token_requests == 1);
+	CHECK_THAT(db.Log(), Is("skipped"));
+}
+
+TEST_CASE("the tokens of a long COMMIT end more than once", "[logincommit][again]") {
+	CommitDb db;
+	std::atomic<int> sent {0};
+	db.Do("BEGIN");
+	for (const string key : {"SUP-1", "SUP-2", "SUP-3"}) {
+		db.Do("INSERT INTO j.comments (issue_id, body) SELECT id, 'On its way' FROM t.issues WHERE key = '" + key +
+		      "'");
+	}
+	*db.token_requests = 0;
+	db.Watch([&](const string &method, const string &path, Between::Fault &) {
+		if (method == "POST" && EndsIn(path, "/comment") && sent++ % 2 == 0) { // each one, the first time
+			LoginDb::EndTokens(sent);
+		}
+		return false;
+	});
+	CHECK_THAT(db.Error("COMMIT"), Is("no error"));
+	CHECK(sent == 6);
+	CHECK(*db.token_requests == 3);
+	CHECK(db.One("SELECT count(*) FROM t.comments WHERE body = 'On its way'") == "3");
+}
+
+TEST_CASE("a gateway that does not say whose login it was (J-181)", "[logincommit][proof]") {
+	CommitDb db;
+	db.Control("/__mock/config", R"({"oauth": {"account_header": false}})");
+	std::atomic<int> myself {0}, sent {0};
+	std::atomic<bool> ends {GENERATE(false, true)};
+	const int renewals = ends ? 1 : 0;
+	db.Stage();
+	db.Watch([&](const string &, const string &path, Between::Fault &) {
+		myself += EndsIn(path, "/myself");
+		if (EndsIn(path, BULK) && ++sent == 2 && ends) {
+			LoginDb::EndTokens(1);
+		}
+		return false;
+	});
+	CHECK_THAT(db.Error("COMMIT"), Is("no error"));
+	CHECK_THAT(db.Log(), Is("applied, applied, applied"));
+	CHECK(sent == 3 + renewals);
+	CHECK(*db.token_requests == renewals);
+	CHECK(myself == 4); // once at the start, and once for each request that changed something
 }
 
 TEST_CASE("an answer is lost, and then there is no token to look for it", "[logincommit][unknown]") {

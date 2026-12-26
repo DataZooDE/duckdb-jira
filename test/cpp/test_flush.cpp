@@ -248,6 +248,7 @@ struct Play {
 		FlushOptions options;
 		options.commit_id = COMMIT;
 		options.secret = "j";
+		options.refused_login.fix = "Check its EMAIL and API_TOKEN";
 		options.site = "acme.atlassian.net";
 		options.projects.ids = {"10000"};
 		options.projects.keys = {"SUP"};
@@ -605,7 +606,8 @@ TEST_CASE("408 or a page after 50 creates leaves them open", "[flush][create]") 
 TEST_CASE("whose login an answer was for", "[flush][login]") {
 	const std::string edited = R"({"id":"1007","key":"SUP-7","fields":{"summary":"new"}})";
 	const auto unnamed = LoginVerdict::NOT_KNOWN, dead = LoginVerdict::DEAD;
-	const std::string on_the_way = "Jira no longer accepts the login of secret 'j'. Of 2 changes, ";
+	const std::string dead_login =
+	    "Jira no longer accepts the login of secret 'j'. Check its EMAIL and API_TOKEN, then ";
 	Play play({Update("7"), Update("8")});
 	play.Login().Read("1,2", {Issue("7"), Issue("8")});
 	SECTION("a proxy cuts headers") {
@@ -629,7 +631,8 @@ TEST_CASE("whose login an answer was for", "[flush][login]") {
 		play.End();
 		CHECK(play.Outcomes() == "skipped,skipped");
 		CHECK(play.C(1).error_message == "not sent: Jira no longer accepts the login of secret 'j'");
-		CHECK(play.flush.ErrorText(false) == on_the_way + "2 were skipped (not sent)" + SEE);
+		CHECK(play.flush.ErrorText(false) ==
+		      dead_login + "run the transaction again. Of 2 changes, 2 were skipped (not sent)" + SEE);
 	}
 	SECTION("the token died: accepted from nobody") {
 		SECTION("Jira says so") {
@@ -643,7 +646,10 @@ TEST_CASE("whose login an answer was for", "[flush][login]") {
 		CHECK(play.C(1).error_message ==
 		      "Jira took this change from nobody: it no longer accepts the login of secret 'j'");
 		CHECK(play.flush.ErrorText(false) ==
-		      on_the_way + "1 was applied and stays applied (Jira has no rollback) and 1 was skipped (not sent)" + SEE);
+		      dead_login +
+		          "send only the skipped changes again. Of 2 changes, 1 was applied and stays applied (Jira has "
+		          "no rollback) and 1 was skipped (not sent)" +
+		          SEE);
 	}
 	SECTION("nobody can say") {
 		std::string why;
@@ -705,8 +711,11 @@ TEST_CASE("the login is asked first", "[flush][login]") {
 	const std::string no_contact = "COMMIT could not reach Jira, so nothing was sent: ";
 	SECTION("dead") {
 		play.On("LOGIN", Answer(401, "Client must be authenticated", LoginVerdict::DEAD)).End();
-		CHECK(play.flush.ErrorText(false) ==
-		      "Jira did not accept the login of secret 'j', so nothing was sent. " + both);
+		CHECK(
+		    play.flush.ErrorText(false) ==
+		    "Jira did not accept the login of secret 'j', so nothing was sent. Check its EMAIL and API_TOKEN, then run "
+		    "the transaction again. " +
+		        both);
 		CHECK(play.C(1).error_message == "not sent: Jira did not accept the login of secret 'j'");
 	}
 	SECTION("lost") {
@@ -1745,32 +1754,43 @@ TEST_CASE("the numbers in COMMIT's text, for every mix", "[flush][texts]") {
 
 namespace {
 
-//! A text of a login, as SiteLogin throws it, and as a COMMIT says it: without "jira: " and its full stop.
+//! Why there is no token, and what helps. `said`: as jira_last_commit() shows it.
 struct Halt {
-	std::string stop, said;
+	std::string stop, fix, when;
+	std::string said() const {
+		const auto reason = stop.compare(0, 6, "jira: ") == 0 ? stop.substr(6) : stop;
+		return reason + (fix.empty() ? "" : ". " + fix);
+	}
+	//! `again`: "run the transaction again"
+	std::string Advice(std::string again) const {
+		if (fix.empty()) {
+			again[0] = static_cast<char>(again[0] - 'a' + 'A');
+		}
+		return said() + (fix.empty() ? ". " : ", then ") + again + when;
+	}
 };
 
-Halt Said(const std::string &stop) {
-	return {stop, stop.compare(0, 6, "jira: ") == 0 ? stop.substr(6) : stop};
-}
+const std::string THE_TRANSACTION = "run the transaction again", THE_SKIPPED = "send only the skipped changes again";
 
-const Halt L21 = Said("jira: the login of secret 'j' has expired or was revoked (invalid_grant: Unknown or invalid "
-                      "refresh token). Sign in again: CALL jira_login('j')");
-const Halt L23 =
-    Said("jira: Atlassian gave no access token for secret 'j' (HTTP 503). Try again within 10 minutes: the "
-	     "renewal may have worked, and then the old login ends");
-const Halt L25 =
-    Said("Jira 401 on PUT /rest/api/3/issue/1007: Unauthorized; scope does not match. The login of secret "
-	     "'j' lacks a scope for this. It has: read:jira-work. Add the scope to your app, CREATE OR REPLACE "
-	     "the secret with it in OAUTH_SCOPE, then CALL jira_login('j')");
-const Halt L29 =
-    Said("jira: the access token of secret 'j' has ended, and a new one could not be stored: IO Error: disk "
-	     "full. Nothing was renewed, so the login is still good. Correct it and run the statement again");
+const Halt L21 {"jira: the login of secret 'j' has expired or was revoked (invalid_grant: Unknown or invalid refresh "
+                "token)",
+                "Sign in again: CALL jira_login('j')", ""};
+const Halt L23 {"jira: Atlassian gave no access token for secret 'j' (HTTP 503)", "",
+                " within 10 minutes: the renewal may have worked, and then the old login ends"};
+const Halt L25 {"Jira 401 on PUT /rest/api/3/issue/1007: Unauthorized; scope does not match. The login of secret 'j' "
+                "lacks a scope for this. It has: read:jira-work. Add the scope to your app, CREATE OR REPLACE the "
+                "secret with it in OAUTH_SCOPE, then CALL jira_login('j')",
+                "", " after that"};
+const Halt L29 {"jira: the access token of secret 'j' has ended, and a new one could not be stored: IO Error: disk "
+                "full. Nothing was renewed, so the login is still good",
+                "Correct it", ""};
 
 const std::string SCOPE_401 = R"({"code":401,"message":"Unauthorized; scope does not match"})";
 
 Reply With(Reply reply, const Halt &halt) {
 	reply.stop = halt.stop;
+	reply.next.fix = halt.fix;
+	reply.next.when = halt.when;
 	return reply;
 }
 
@@ -1791,7 +1811,8 @@ TEST_CASE("without a token nothing more is sent, and COMMIT says why", "[flush][
 	const auto halt = GENERATE(L21, L23, L25, L29);
 	INFO(halt.stop);
 	Play play({Update("7"), Update("8"), Update("9")});
-	const auto at_start = "Nothing was sent to Jira: " + halt.said + ". Of 3 changes, 3 were skipped (not sent)" + SEE;
+	const auto at_start =
+	    "Nothing was sent to Jira: " + halt.Advice(THE_TRANSACTION) + ". Of 3 changes, 3 were skipped (not sent)" + SEE;
 	SECTION("before the first request") {
 		play.On("LOGIN", With(NotSent(), halt)).End();
 		CHECK(play.Outcomes() == "skipped,skipped,skipped");
@@ -1809,13 +1830,13 @@ TEST_CASE("without a token nothing more is sent, and COMMIT says why", "[flush][
 		    .On("SEND 2", With(NotSent(), halt))
 		    .End();
 		CHECK(play.Outcomes() == "applied matched,skipped,skipped");
-		CHECK(play.flush.ErrorText(false) == "The COMMIT stopped: " + halt.said +
+		CHECK(play.flush.ErrorText(false) == "The COMMIT stopped: " + halt.Advice(THE_SKIPPED) +
 		                                         ". Of 3 changes, 1 was applied and stays applied (Jira has no "
 		                                         "rollback) and 2 were skipped (not sent)" +
 		                                         SEE);
 		CHECK(play.C(2).mailed == Mailed::NO);
 	}
-	CHECK(play.C(3).error_message == "not sent: " + halt.said);
+	CHECK(play.C(3).error_message == "not sent: " + halt.said());
 	CHECK(play.C(3).http_status == 0);
 }
 
@@ -1826,29 +1847,29 @@ TEST_CASE("a 401 for a scope is not a refused login", "[flush][stop]") {
 		play.Login().Read("1,2", {Issue("7"), Issue("8")}).On("SEND 1", refused).End();
 		CHECK(play.Outcomes() == "skipped,skipped");
 		CHECK(play.C(1).http_status == 401);
-		CHECK(play.C(1).error_message == "not sent: " + L25.said);
+		CHECK(play.C(1).error_message == "not sent: " + L25.said());
 		CHECK(play.flush.ErrorText(false) ==
-		      "The COMMIT stopped: " + L25.said + ". Of 2 changes, 2 were skipped (not sent)" + SEE);
+		      "The COMMIT stopped: " + L25.Advice(THE_TRANSACTION) + ". Of 2 changes, 2 were skipped (not sent)" + SEE);
 	}
 	SECTION("of creates") {
 		Play play({Insert("a"), Insert("b")});
 		play.Login().On("SEND 1,2", refused).End();
 		CHECK(play.Outcomes() == "skipped,skipped");
 		CHECK((play.C(1).http_status == 401 && play.C(2).http_status == 401));
-		CHECK(play.C(2).error_message == "not sent: " + L25.said);
+		CHECK(play.C(2).error_message == "not sent: " + L25.said());
 	}
 	SECTION("of the first request") {
 		Play play({Update("7")});
 		play.On("LOGIN", refused).End();
-		CHECK(play.flush.ErrorText(false) ==
-		      "Nothing was sent to Jira: " + L25.said + ". Of 1 change, 1 was skipped (not sent)" + SEE);
+		CHECK(play.flush.ErrorText(false) == "Nothing was sent to Jira: " + L25.Advice(THE_TRANSACTION) +
+		                                         ". Of 1 change, 1 was skipped (not sent)" + SEE);
 	}
 	SECTION("of a read before a change") {
 		Play play({Update("7")});
 		play.Login().On("READ 1 [project,updated]", refused).End();
-		CHECK(play.C(1).error_message == "not sent: " + L25.said);
-		CHECK(play.flush.ErrorText(false) ==
-		      "Nothing was sent to Jira: " + L25.said + ". Of 1 change, 1 was skipped (not sent)" + SEE);
+		CHECK(play.C(1).error_message == "not sent: " + L25.said());
+		CHECK(play.flush.ErrorText(false) == "Nothing was sent to Jira: " + L25.Advice(THE_TRANSACTION) +
+		                                         ". Of 1 change, 1 was skipped (not sent)" + SEE);
 	}
 	SECTION("of /myself, which was asked about an answer") {
 		Play play({Update("7"), Update("8")});
@@ -1858,7 +1879,7 @@ TEST_CASE("a 401 for a scope is not a refused login", "[flush][stop]") {
 		    .On("LOGIN", refused)
 		    .End();
 		CHECK(play.Outcomes() == "unknown,skipped");
-		CHECK(play.C(2).error_message == "not sent: " + L25.said);
+		CHECK(play.C(2).error_message == "not sent: " + L25.said());
 	}
 }
 
@@ -1870,11 +1891,11 @@ TEST_CASE("an answer that is not clear stays unknown, whatever stop says", "[flu
 	play.Login().Read("1,2", {Issue("7"), Issue("8")}).On("SEND 1", With(reply, L29)).End();
 	CHECK(play.Outcomes() == "unknown,skipped");
 	CHECK(play.C(1).mailed == Mailed::NOT_KNOWN);
-	CHECK(play.C(1).error_message.find("; it could not be looked for: " + L29.said) != std::string::npos);
-	CHECK(play.C(2).error_message == "not sent: " + L29.said);
+	CHECK(play.C(1).error_message.find("; it could not be looked for: " + L29.said()) != std::string::npos);
+	CHECK(play.C(2).error_message == "not sent: " + L29.said());
 	const auto text = play.flush.ErrorText(false);
 	CHECK(text.find("The outcome of 1 change is unknown (") == 0);
-	CHECK(text.find("; it could not be looked for: " + L29.said + "): check the issue") != std::string::npos);
+	CHECK(text.find("; it could not be looked for: " + L29.said() + "): check the issue") != std::string::npos);
 	CHECK(text.find(". Of the others, 1 was skipped (not sent)" + SEE) != std::string::npos);
 }
 
@@ -1887,10 +1908,10 @@ TEST_CASE("no token while a lost change is looked for", "[flush][stop]") {
 		    .On("READ_BACK 1 [summary]", With(NotSent(), L21))
 		    .End();
 		CHECK(play.Outcomes() == "unknown");
-		CHECK(play.C(1).error_message == "the connection was closed; it could not be looked for: " + L21.said);
+		CHECK(play.C(1).error_message == "the connection was closed; it could not be looked for: " + L21.said());
 		CHECK(play.flush.ErrorText(false) == "The outcome of 1 change is unknown (the connection was closed; it could "
 		                                     "not be looked for: " +
-		                                         L21.said + "): check the issue before you run it again" + SEE);
+		                                         L21.said() + "): check the issue before you run it again" + SEE);
 	}
 	SECTION("a create") {
 		Play play({Insert("a")});
@@ -1898,7 +1919,7 @@ TEST_CASE("no token while a lost change is looked for", "[flush][stop]") {
 		CHECK(play.Outcomes() == "unknown");
 		CHECK(play.C(1).error_message == "the connection was closed; it may exist in Jira: look for row 1 of commit " +
 		                                     COMMIT +
-		                                     " before you run it again; it could not be looked for: " + L23.said);
+		                                     " before you run it again; it could not be looked for: " + L23.said());
 	}
 }
 
@@ -1914,7 +1935,7 @@ TEST_CASE("an answer with stop counts, and nothing is sent after it", "[flush][s
 		unnamed.login = LoginVerdict::NOT_KNOWN;
 		play.Login().Read("1,2", {Issue("7"), Issue("8")}).On("SEND 1", With(unnamed, L29)).End();
 		CHECK(play.Outcomes() == "unknown,skipped");
-		CHECK(play.C(1).error_message.find(L29.said) != std::string::npos);
+		CHECK(play.C(1).error_message.find(L29.said()) != std::string::npos);
 	}
 	SECTION("no token to read a transition back: it stays applied") {
 		Play play({Transit("7", "1", "3", "11")});
@@ -1924,7 +1945,7 @@ TEST_CASE("an answer with stop counts, and nothing is sent after it", "[flush][s
 		    .On("READ_BACK 1 [status]", With(NotSent(), L23))
 		    .End();
 		CHECK(play.Outcomes() == "applied unverifiable");
-		CHECK(play.C(1).error_message == "not read back: " + L23.said);
+		CHECK(play.C(1).error_message == "not read back: " + L23.said());
 		CHECK(play.flush.ErrorText(true).empty());
 	}
 }
@@ -1954,6 +1975,41 @@ TEST_CASE("a round without a token in time is not counted", "[flush][stop]") {
 	}
 	SECTION("stop wins") {
 		play.On(send, With(Uncounted(), L21)).End();
-		CHECK(play.C(1).error_message == "not sent: " + L21.said);
+		CHECK(play.C(1).error_message == "not sent: " + L21.said());
+	}
+}
+
+TEST_CASE("only what was skipped is to be sent again", "[flush][stop]") {
+	SECTION("nothing was applied, though a change was rejected") {
+		Play play({Update("7"), Update("8")});
+		play.Login()
+		    .Read("1,2", {Issue("7"), Issue("8")})
+		    .On("SEND 1", Answer(400, Refusal("No.")))
+		    .On("SEND 2", With(NotSent(), L29))
+		    .End();
+		CHECK(play.flush.ErrorText(false) == "The COMMIT stopped: " + L29.Advice(THE_TRANSACTION) +
+		                                         ". Of 2 changes, 1 was rejected and 1 was skipped (not sent)" + SEE);
+	}
+	SECTION("a row that was refused when the login had died") {
+		Play play({Insert("a"), Insert("b")});
+		play.Login()
+		    .On("SEND 1,2", Answer(201,
+			                       R"({"issues":[{"id":"1021","key":"SUP-21"}],"errors":[{"status":400,)"
+			                       R"("failedElementNumber":1,"elementErrors":{"errorMessages":["No."]}}]})",
+			                       LoginVerdict::DEAD))
+		    .End();
+		const auto text = play.flush.ErrorText(false);
+		INFO(text);
+		// Jira may have rejected it only as it knew nobody
+		CHECK(text.find("Check its EMAIL and API_TOKEN, then send only the skipped changes again. Of 2") !=
+		      std::string::npos);
+	}
+	SECTION("the login was refused at the start") {
+		Play play({Update("7")});
+		play.On("LOGIN", Answer(401, Refusal("Who?"), LoginVerdict::DEAD)).End();
+		CHECK(play.flush.ErrorText(false) ==
+		      "Jira did not accept the login of secret 'j', so nothing was sent. Check its EMAIL and API_TOKEN, then "
+		      "run the transaction again. Of 1 change, 1 was skipped (not sent)" +
+		          SEE);
 	}
 }

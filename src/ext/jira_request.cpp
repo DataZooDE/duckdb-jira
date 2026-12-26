@@ -126,7 +126,7 @@ Response Change(ClientContext &context, const RequestBind &bind, const shared_pt
 		remember("");
 	}
 	if (!open && !reply.stop.empty() && KindOf401(answer) != Unauthorized::SCOPE) {
-		throw IOException("jira: " + reply.stop); // no new token was to be had, which is not the site's word
+		throw IOException("jira: " + reply.cause); // no new token was to be had, which is not the site's word
 	}
 	try {
 		site->CheckAnswer(request, answer, !open);
