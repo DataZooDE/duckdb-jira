@@ -186,6 +186,15 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - Of the filters only `id` and `key` with `=` and `IN` are used so far, to fetch these issues without a search. DuckDB keeps all filters, because
   Jira finds an issue by an old key and in any case.
 
+## Login as a user (slice 5, a design so far: [login.md](design/login.md))
+
+| Decision | Reason |
+|---|---|
+| ATTACH before the first `jira_login` is an error that names the call. In the ServiceNow extension it works, and the first query fails. | ATTACH asks for the user, the fields and the projects here, and all three need a login. |
+| No refresh token is sent while the secret's file cannot be written. | A renewal that is never stored leaves a used token in the file. Its next use, after Atlassian's 10 minutes, ends the login for all processes. |
+| A change that was answered 401 is sent again only if the answer is JSON in Jira's or the gateway's form. | With a page of a proxy nobody knows what Jira saw, so the change stays `unknown`, as for every other page. |
+| Which of two stored tokens is newer is decided by "was it already sent from here?", not by "is it the one this renewal started from?". | An old token that another process writes back would otherwise be taken over. |
+
 ## Tests (slice 1)
 
 - **Stories run twice:** in DuckDB's test runner, which has the extension linked in, and in a stock CLI that loads the shipped file. A story that would
