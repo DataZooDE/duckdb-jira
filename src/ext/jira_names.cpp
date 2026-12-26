@@ -191,8 +191,8 @@ std::shared_ptr<const T> Remembered(ClientContext &context, Cache &cache, Slot<T
 }
 
 //! "GET /rest/api/3/status", for error texts.
-std::string Named(const Request &request) {
-	return request.method + " " + request.target.substr(0, request.target.find('?'));
+std::string Named(const Site &site, const Request &request) {
+	return request.method + " " + site.Base().Shown(request.target);
 }
 
 //! Calls `add` for each entry of a list, once per id; it says whether the entry has what is needed. A list of pages
@@ -210,7 +210,7 @@ void ReadList(ClientContext &context, Site &site, SiteList what,
 		const auto doc = ReadJson(answer.body);
 		const auto values = whole ? JsonRoot(doc) : JsonMember(JsonRoot(doc), "values");
 		if (!yyjson_is_arr(values)) {
-			throw IOException("Jira answered " + Named(request) + " without a list");
+			throw IOException("Jira answered " + Named(site, request) + " without a list");
 		}
 		const auto before = seen.size();
 		size_t i, n;
@@ -219,14 +219,14 @@ void ReadList(ClientContext &context, Site &site, SiteList what,
 			const auto id = JsonText(entry, "id");
 			uint64_t number;
 			if (!ParseIssueId(id, number) || (seen.insert(id).second && !add(entry, id))) {
-				throw IOException("Jira answered " + Named(request) + " with an entry without an id or a name");
+				throw IOException("Jira answered " + Named(site, request) + " with an entry without an id or a name");
 			}
 		}
 		if (whole || yyjson_arr_size(values) == 0) {
 			return;
 		}
 		if (seen.size() == before) {
-			throw IOException("Jira brought the same entries twice for " + Named(request));
+			throw IOException("Jira brought the same entries twice for " + Named(site, request));
 		}
 		start += yyjson_arr_size(values);
 	}
@@ -306,7 +306,7 @@ std::vector<bool> Parse(ClientContext &context, Site &site, const std::vector<st
 	for (size_t i = 0; i < terms.size(); i++) {
 		const auto query = yyjson_arr_get(queries, i);
 		if (yyjson_arr_size(queries) != terms.size() || JsonText(query, "query") != terms[i]) {
-			throw IOException("Jira answered " + Named(request) + " without a verdict for each query");
+			throw IOException("Jira answered " + Named(site, request) + " without a verdict for each query");
 		}
 		const auto errors = JsonMember(query, "errors");
 		good.push_back(yyjson_is_obj(JsonMember(query, "structure")) && IsEmptyList(errors) &&
@@ -517,7 +517,7 @@ bool ReadActiveUsers(ClientContext &context, Site &site, std::map<string, vector
 		const auto doc = ReadJson(answer.body);
 		const auto users = JsonRoot(doc);
 		if (!yyjson_is_arr(users)) {
-			throw IOException("Jira answered " + Named(request) + " without a list");
+			throw IOException("Jira answered " + Named(site, request) + " without a list");
 		}
 		if (yyjson_arr_size(users) == 0) { // only an empty page ends it
 			return true;
@@ -528,14 +528,14 @@ bool ReadActiveUsers(ClientContext &context, Site &site, std::map<string, vector
 		yyjson_arr_foreach(users, i, n, user) {
 			const auto id = JsonText(user, "accountId");
 			if (id.empty()) {
-				throw IOException("Jira answered " + Named(request) + " with a user without an id");
+				throw IOException("Jira answered " + Named(site, request) + " with a user without an id");
 			}
 			if (seen.insert(id).second && yyjson_is_true(JsonMember(user, "active"))) {
 				active[JsonText(user, "displayName")].push_back(id);
 			}
 		}
 		if (seen.size() == before) {
-			throw IOException("Jira brought the same users twice for " + Named(request));
+			throw IOException("Jira brought the same users twice for " + Named(site, request));
 		}
 		start += yyjson_arr_size(users);
 	}

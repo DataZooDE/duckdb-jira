@@ -663,7 +663,7 @@ std::map<string, string> VisibleProjects(ClientContext &context, Site &site) {
 		const auto answer = site.Send(context, request);
 		const auto doc = ReadJson(answer.body);
 		const auto values = JsonMember(JsonRoot(doc), "values");
-		const auto path = request.target.substr(0, request.target.find('?'));
+		const auto path = site.Base().Shown(request.target);
 		if (!yyjson_is_arr(values)) {
 			throw IOException("Jira answered GET " + path + " without a list of projects");
 		}

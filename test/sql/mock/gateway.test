@@ -241,6 +241,34 @@ SELECT count(*) > 0 FROM j.issues;
 ----
 true
 
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": null}}]');
+
+statement error
+FROM j.projects;
+----
+Jira answered GET /rest/api/3/project/search without a list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": null}}]');
+
+statement error
+ATTACH '' AS part (TYPE jira, SECRET robot, PROJECTS ['DEV']);
+----
+Jira answered GET /rest/api/3/project/search without a list of projects
+
+# the names that a filter needs
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/priority/search", "set": {"values": null}}]');
+
+statement error
+SELECT count(*) FROM j.issues WHERE priority.name = 'High';
+----
+Jira answered GET /rest/api/3/priority/search without a list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
 # L28
 statement ok
 CREATE SECRET wrong (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL}', API_TOKEN 'wrong-token');
@@ -289,6 +317,18 @@ query IIII
 SELECT mode, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
 ----
 incremental	0	0	0
+
+# an issue is gone, and a mirror believes no answer about it that names nobody
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "DEV-20"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "headers": {"X-AACCOUNTID": ""}}]');
+
+statement error
+FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
+----
+Jira's answer to GET /rest/api/3/project/search does not name the user of secret 'robot'
 
 # --- without external access nothing is asked, not even for the cloud id
 
