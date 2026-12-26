@@ -81,18 +81,72 @@ SELECT http_status, body->>'$.deploymentType' FROM jira_request('j', 'GET', '/re
 200	Cloud
 
 # but not with a reading catalog what changes Jira
-#= only slice 1-5
-statement error
-SELECT * FROM jira_request('j', 'POST', '/rest/api/3/version', body := '{"name": "4.0", "project": "DEV"}');
-----
-'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
-
-#= end
-#= from slice 6
 statement error
 SELECT * FROM jira_request('j', 'POST', '/rest/api/3/version', body := '{"name": "4.0", "project": "DEV"}');
 ----
 <REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+
+#= from slice 6
+# she files a defect with every kind of value, and corrects it
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV']);
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels, assignee, priority, components, severity_10035, story_points, root_cause)
+VALUES ({'key': 'DEV'}, {'name': 'Bug'}, 'Coolant turns brown', ['story-quality'], {'name': 'Priya Raman'}, {'name': 'High'}, {'name': ['API', 'Firmware']},
+        {'name': 'S2'}, 3, 'Wrong mixture' || chr(10) || chr(10) || 'Seen twice');
+
+query II
+SELECT status, verification FROM jira_last_commit();
+----
+applied	matched
+
+statement ok
+SET VARIABLE defect = (SELECT key FROM jira_last_commit());
+
+query IIIIII
+SELECT assignee.name, priority.name, list_sort(components.name), severity_10035.name, story_points, root_cause LIKE 'Wrong mixture%Seen twice'
+FROM j.issues WHERE key = getvariable('defect');
+----
+Priya Raman	High	[API, Firmware]	S2	3.0	true
+
+# into a sprint, by the id of one
+statement error
+UPDATE jw.issues SET sprint = {'name': ['DEV Sprint 2']} WHERE key = getvariable('defect');
+----
+UPDATE issues.sprint: write the id of one sprint, {'id': ['12']}; the ids are in the table sprints
+
+query I
+UPDATE jw.issues SET sprint = {'id': ['2']}, story_points = NULL, components = NULL WHERE key = getvariable('defect');
+----
+1
+
+query IIII
+SELECT sprint.name, story_points, len(components.id), severity_10035.name FROM j.issues WHERE key = getvariable('defect');
+----
+[DEV Sprint 2]	NULL	0	S2
+
+# a lookup that finds nobody must not take the defect away from Priya
+statement error
+UPDATE jw.issues SET assignee = {'id': (SELECT id FROM j.users WHERE email = 'nobody@example.com')} WHERE key = getvariable('defect');
+----
+UPDATE issues.assignee: the struct has neither id nor name (a subquery that finds nothing gives NULL). Check the lookup, or set assignee = NULL to clear the field
+
+# what only Jira sets
+statement error
+UPDATE jw.issues SET created = now() WHERE key = getvariable('defect');
+----
+UPDATE issues.created: Jira sets this column itself
+
+statement error
+UPDATE jw.issues SET project = {'key': 'SUP'} WHERE key = getvariable('defect');
+----
+UPDATE issues.project: moving an issue is not supported; move it in Jira
+
+query I
+DELETE FROM jw.issues WHERE key = getvariable('defect');
+----
+1
 
 #= end
 # an administrator has added a field: read the list of fields again

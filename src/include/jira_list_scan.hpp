@@ -78,9 +78,11 @@ duckdb_yyjson::yyjson_val *MemberAt(duckdb_yyjson::yyjson_val *row, const string
 ListPages EveryProject(const shared_ptr<Site> &site);
 
 //! Every row of one list, each once, in the order of the pages, after the login is proven; for `ranges`. `array` and
-//! `id` as in ListTable. The row lives only during the call.
-void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array, const string &id,
-              const std::function<void(duckdb_yyjson::yyjson_val *row)> &each);
+//! `id` as in ListTable. The row lives only during the call. `look`: sees every answer before it is judged, whatever
+//! its status, and can throw.
+void ReadList(ClientContext &context, const shared_ptr<Site> &site, const ListPages &pages, const string &array,
+              const string &id, const std::function<void(duckdb_yyjson::yyjson_val *row)> &each,
+              const std::function<void(const datazoo::http::Request &request, Response &answer)> &look = nullptr);
 
 } // namespace jira
 } // namespace duckdb

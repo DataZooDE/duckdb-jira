@@ -89,3 +89,28 @@ def test_the_story_has_an_open_issue_that_waits_for_an_open_one(client, search):
     open_ones = set(search("statusCategory != done"))
     assert any(kind == "Blocks" and end == "inwardIssue" and other in open_ones
                for key in open_ones if key.startswith("SUP-") for kind, end, other in ends(client, key))
+
+
+@pytest.mark.assumption("J-53")
+def test_the_link_types_of_a_site(client):
+    """Each with its name and the two phrases, which a new link is named by."""
+    types = client.get(f"{API}/issueLinkType").json()["issueLinkTypes"]
+    assert [(t["name"], t["outward"], t["inward"]) for t in types][:2] == [
+        ("Blocks", "blocks", "is blocked by"), ("Relates", "relates to", "relates to")]
+    assert all(t["id"] for t in types)
+
+
+@pytest.mark.assumption("J-160")
+def test_the_same_link_again_is_answered_alike_and_makes_none(client):
+    """Measured: the answer is a 201 again, there is still one link, and neither issue moves."""
+    body = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "DEV-2"}, "outwardIssue": {"key": "DEV-3"}}
+
+    def state():
+        found = [client.get(f"{API}/issue/{key}").json()["fields"] for key in ("DEV-2", "DEV-3")]
+        return [(len(f["issuelinks"]), f["updated"]) for f in found]
+
+    first = client.post(f"{API}/issueLink", json=body)
+    before = state()
+    again = client.post(f"{API}/issueLink", json=body)
+    assert [(r.status_code, r.content, r.headers["content-type"]) for r in (first, again)] == [(201, b"", "application/json")] * 2
+    assert state() == before

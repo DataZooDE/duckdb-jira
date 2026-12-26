@@ -1,0 +1,197 @@
+# name: test/sql/mock/write_sync.test
+# description: writes and jira_sync: the mirror gets what the session wrote, and loses what it deleted only by the two proofs
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE MACRO mirror() AS TABLE SELECT mode, inserted, updated, left_query, deleted, restored, note FROM jira_sync('jw', 'issues', target := 'lake.main.issues');
+
+query IIIIIII
+FROM mirror();
+----
+full	81	0	0	0	0	NULL
+
+# the search is a minute behind from here on
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"index_lag": 60}');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'SUP'}, {'name': 'Task'}, 'Mirrored');
+
+statement ok
+UPDATE jw.issues SET summary = 'Written here' WHERE key = 'DEV-4';
+
+statement ok
+UPDATE jw.issues SET status = {'name': 'Done'} WHERE key = 'DEV-5';
+
+# nothing of it before COMMIT
+statement ok
+COMMIT;
+
+query IIIIIII
+FROM mirror();
+----
+incremental	1	2	0	0	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM jw.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM jw.issues));
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM lake.main.issues WHERE summary = 'Mirrored'), (SELECT summary FROM lake.main.issues WHERE key = 'DEV-4'), (SELECT status.name FROM lake.main.issues WHERE key = 'DEV-5');
+----
+1	Written here	Done
+
+# --- comments, worklogs and links
+
+statement ok
+CREATE MACRO mirror_comments() AS TABLE SELECT mode, inserted, updated, left_query, deleted, restored, note FROM jira_sync('jw', 'comments', target := 'lake.main.comments');
+
+statement ok
+FROM mirror_comments();
+
+statement ok
+CREATE MACRO mirror_worklogs() AS TABLE SELECT mode, inserted, updated, left_query, deleted, restored, note FROM jira_sync('jw', 'worklogs', target := 'lake.main.worklogs');
+
+statement ok
+FROM mirror_worklogs();
+
+statement ok
+CREATE MACRO mirror_links() AS TABLE SELECT mode, inserted, updated, left_query, deleted, restored, note FROM jira_sync('jw', 'links', target := 'lake.main.links');
+
+statement ok
+FROM mirror_links();
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-4', 'Own comment');
+
+statement ok
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-4', 777);
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'causes', 'DEV-6');
+
+statement ok
+COMMIT;
+
+statement ok
+FROM mirror_comments();
+
+statement ok
+FROM mirror_worklogs();
+
+statement ok
+FROM mirror_links();
+
+query III
+SELECT (SELECT count(*) FROM lake.main.comments WHERE body = 'Own comment'), (SELECT count(*) FROM lake.main.worklogs WHERE time_spent_seconds = 777), (SELECT count(*) FROM lake.main.links WHERE relation LIKE '%cause%' AND 'DEV-4' IN (issue_key, linked_issue_key) AND 'DEV-6' IN (issue_key, linked_issue_key));
+----
+1	1	2
+
+# --- a deleted issue leaves the mirror, by two answers of Jira and not because this session deleted it
+
+statement ok
+SET VARIABLE gone = (SELECT id FROM jw.issues WHERE summary = 'Mirrored');
+
+statement ok
+DELETE FROM jw.issues WHERE id = getvariable('gone');
+
+query I
+SELECT count(*) FROM lake.main.issues WHERE id = getvariable('gone');
+----
+1
+
+# updated: DEV-4 and DEV-6, whose comment and link moved their `updated`
+query IIIIIII
+FROM mirror();
+----
+incremental	0	2	0	1	0	NULL
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM jw.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM jw.issues));
+----
+0
+
+# --- the COMMIT whose answer is lost is mirrored too
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/10004", "method": "PUT", "drop": "after"}]');
+
+statement ok
+UPDATE jw.issues SET summary = 'Lost and found' WHERE key = 'DEV-4';
+
+query II
+SELECT status, verification FROM jira_last_commit() ORDER BY seq;
+----
+applied	matched
+
+statement ok
+FROM mirror();
+
+query I
+SELECT summary FROM lake.main.issues WHERE key = 'DEV-4';
+----
+Lost and found
+
+# --- a change by jira_request
+
+statement ok
+FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-9', body := '{"fields": {"summary": "By request"}}');
+
+statement ok
+FROM mirror();
+
+query I
+SELECT summary FROM lake.main.issues WHERE key = 'DEV-9';
+----
+By request
+
+# --- jira_sync while changes wait for COMMIT
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE jw.issues SET summary = 'Still waiting' WHERE key = 'DEV-10';
+
+statement error
+FROM mirror();
+----
+jira_sync commits on its own; run it outside BEGIN ... COMMIT
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT mode, updated, (SELECT count(*) FROM lake.main.issues WHERE summary = 'Still waiting') FROM mirror();
+----
+incremental	0	0

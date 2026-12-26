@@ -54,7 +54,10 @@ public:
 	};
 	using MakeRange = std::function<std::unique_ptr<PageSource>(std::vector<Listed> block)>;
 
-	IssueListing(shared_ptr<Site> site, SearchRequest first, ProjectScope scope, BlockRule rule, MakeRange make);
+	//! `beside`: ids that the search may miss. They are taken from no page, and come in blocks of their own when the
+	//! listing ends, made by `make_beside`.
+	IssueListing(shared_ptr<Site> site, SearchRequest first, ProjectScope scope, BlockRule rule, MakeRange make,
+	             std::vector<std::string> beside = {}, MakeRange make_beside = nullptr);
 	~IssueListing() override;
 
 	Request Next() override;

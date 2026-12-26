@@ -15,6 +15,8 @@
 namespace duckdb {
 namespace jira {
 
+class UnreadScan;
+
 using datazoo::http::Outcome;
 
 bool IsLimited(const ProjectScope &scope);
@@ -33,6 +35,8 @@ struct Fetching {
 	const Asked asked;
 	vector<string> fields; //!< with project if the scope is limited
 	BlockRule rule {100, 100};
+	bool transitions = false;      //!< also those that each issue can take now
+	shared_ptr<UnreadScan> unread; //!< learns which ids did not come; null: nobody wants to know
 
 	//! How many issues a block asks for at a time, by the weight of those seen so far.
 	size_t AtATime();

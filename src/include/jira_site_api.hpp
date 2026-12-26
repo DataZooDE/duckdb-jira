@@ -38,6 +38,9 @@ public:
 	virtual Request OfIssue(const std::string &issue_id, bool comments, size_t start_at) const = 0; // or worklogs
 	virtual Request Changelogs(const std::vector<std::string> &issue_ids, const std::vector<std::string> &field_ids,
 	                           const std::string &token) const = 0;
+	//! Projects whose issues the user may see, archived ones too; List(PROJECTS) also has those that he may only
+	//! administer (J-77).
+	virtual Request ProjectsToBrowse(size_t start_at) const = 0;
 	virtual Request Raw(const std::string &method, const std::string &path, const std::string &body) const = 0;
 };
 

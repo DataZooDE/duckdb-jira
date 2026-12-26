@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from email.utils import format_datetime
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, control, issues, metadata, search, seed, support
+from . import changes, control, issues, metadata, permissions, search, seed, support, workflow
 from .auth import ADMIN, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
 from .render import Renderer
-from .store import Store
+from .store import Store, now
 
-PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue"} | search.MEMBERS
+PARAMETERS = {"startAt", "maxResults", "projectKeyOrId", "status", "validation", "notifyUsers", "deleteSubtasks", "returnIssue",
+              "projectKey", "projectId", "permissions",
+              "action"} | search.MEMBERS
 
 
 @dataclass
@@ -50,24 +54,28 @@ def create_app(data: str = "default") -> Flask:
         except BadBearer:
             g.entry = site.control.record("")
             return jsonify({"error": "Failed to parse Connect Session Auth Token"}), 403
+        if not g.user.name and site.control.open_projects:
+            g.user = replace(g.user, hidden_projects=g.user.hidden_projects - site.control.open_projects)
         g.entry = site.control.record(g.user.name)
         g.needs_login = needs_login
         if g.fault and "do" in g.fault.spec:
             changes.apply(site.store, g.fault.spec["do"])
+        g.user = replace(g.user, hidden_issues=site.store.hidden_issues,
+                         hidden_projects=g.user.hidden_projects | site.store.hidden_projects | site.store.administer_only)
         if g.fault and (instead := g.fault.instead()) is not None:
             return instead
         g.render = Renderer(site.store, g.user.time_zone, request.host_url, site.control.locale,
                             (20 if site.control.comments_inside is None else site.control.comments_inside,
                              site.control.worklogs_inside))
         g.render.user, g.render.hidden_ends, g.render.linking = g.user, site.control.hidden_ends, site.control.linking
-        unknown = sorted(set(request.args) - PARAMETERS)
+        unknown = sorted(set(request.args) - PARAMETERS - ({"id"} if request.path == "/rest/api/3/project/search" else set()))
         if g.strict and unknown:
             return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")
         return None
 
     def asked_issues() -> set[str]:
-        """The issues that a bulkfetch asks for, by what was written and by id and key."""
-        if not request.path.endswith("/issue/bulkfetch"):
+        """The issues that a bulkfetch, of issues or of changelogs, asks for: by what was written and by id and key."""
+        if not request.path.endswith(("/issue/bulkfetch", "/changelog/bulkfetch")):
             return set()
         sent = request.get_json(silent=True)
         written = [str(i) for i in sent.get("issueIdsOrKeys", [])] if isinstance(sent, dict) else []
@@ -94,7 +102,9 @@ def create_app(data: str = "default") -> Flask:
             response.headers.setdefault("X-RateLimit-Limit", "25")
             response.headers.setdefault("X-RateLimit-Remaining", "24")
         if g.fault:
-            return g.fault.change(response)
+            response = g.fault.change(response)
+        if not (g.fault and g.fault.spec.get("no_date")):  # the site's clock; server.py adds none
+            response.headers.setdefault("Date", format_datetime(now().replace(tzinfo=dt.timezone.utc), usegmt=True))
         return response
 
     @app.errorhandler(ApiError)
@@ -113,6 +123,8 @@ def create_app(data: str = "default") -> Flask:
     metadata.register(app, site)
     search.register(app, site)
     issues.register(app, site)
+    workflow.register(app, site)
+    permissions.register(app, site)
     return app
 
 

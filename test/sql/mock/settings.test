@@ -22,6 +22,7 @@ jira_notify_users	BOOLEAN	false
 jira_overwrite_formatting	BOOLEAN	false
 jira_pushdown	BOOLEAN	true
 jira_strict_writes	BOOLEAN	false
+jira_transition	VARCHAR	(empty)
 
 query I
 SELECT count(*) FROM duckdb_settings() WHERE name LIKE 'jira\_%' ESCAPE '\' AND (description IS NULL OR length(description) < 20)

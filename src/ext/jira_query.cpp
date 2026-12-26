@@ -8,20 +8,18 @@
 #include "datazoo/http/redactor.hpp"
 
 #include "jira_issue_scan.hpp"
+#include "jira_jql_check.hpp"
 #include "jira_json.hpp"
+#include "jira_listing.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 namespace jira {
 
-namespace {
-
-const char *const QUERY = "jira_query";
-
-//! Jira's strict parser has its say on the user's text alone, before it is put together with anything. What it cannot
-//! resolve would find nothing or be ignored, without an error. And a text that is JQL by itself cannot close the
-//! parenthesis that is put around it.
+// Jira's strict parser has its say on the user's text alone, before it is put together with anything. What it cannot
+// resolve would find nothing or be ignored, without an error. And a text that is JQL by itself cannot close the
+// parenthesis that is put around it.
 void CheckJql(ClientContext &context, Site &site, const string &function, const string &jql, const JqlParts &parts) {
 	if (!parts.where.empty() || !parts.order_by.empty() || !parts.error.empty()) {
 		const auto request = site.Api().CheckJql({jql});
@@ -55,6 +53,10 @@ void CheckJql(ClientContext &context, Site &site, const string &function, const 
 		throw BinderException(function + ": this JQL cannot be used: " + parts.error);
 	}
 }
+
+namespace {
+
+const char *const QUERY = "jira_query";
 
 struct QueryBind : public IssueScanBind {
 	string text; //!< the user's JQL, as written
@@ -125,6 +127,26 @@ unique_ptr<FunctionData> BindCount(ClientContext &context, TableFunctionBindInpu
 	return std::move(bind);
 }
 
+//! Jira's estimate cannot be told which issues were changed lately, a search can: then its ids are counted.
+int64_t CountIds(ClientContext &context, const shared_ptr<Site> &site, const string &jql, const ProjectScope &scope,
+                 std::vector<std::string> reconcile) {
+	SearchRequest search;
+	search.jql = jql;
+	search.reconcile = std::move(reconcile);
+	site->Me(context); // LoginProof compares with it
+	SearchPages pages(site, std::move(search), scope, false);
+	int64_t count = 0;
+	ListedPage page;
+	auto step = datazoo::http::PageStep::MORE;
+	while (step != datazoo::http::PageStep::DONE) {
+		const auto request = pages.Next(5000);
+		auto answer = site->Send(context, request);
+		step = pages.Accept(answer, page);
+		count += static_cast<int64_t>(page.ids.size());
+	}
+	return count;
+}
+
 unique_ptr<GlobalTableFunctionState> InitCount(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<CountBind>();
 	const auto site = PresentSite(context, *bind.attached.site);
@@ -135,6 +157,13 @@ unique_ptr<GlobalTableFunctionState> InitCount(ClientContext &context, TableFunc
 	const auto projects = bind.attached.options.projects.Condition();
 	if (!projects.empty()) {
 		conditions.push_back(projects);
+	}
+	const auto recent = ChangedLately(context, *site);
+	if (!recent.empty()) {
+		auto state = make_uniq<CountState>();
+		state->count =
+		    CountIds(context, site, BuildJql(parts, conditions), bind.attached.options.projects, ToReconcile(recent));
+		return std::move(state);
 	}
 	const auto request = site->Api().Count(BuildJql(parts, conditions));
 	const auto answer = site->Send(context, request);

@@ -496,5 +496,98 @@ void SiteNames::Clear() {
 	state->cache = std::move(fresh);
 }
 
+// ------------------------------------------------------------------ users
+
+namespace {
+
+//! False: this login may not list them.
+bool ReadActiveUsers(ClientContext &context, Site &site, std::map<string, vector<string>> &active) {
+	std::set<std::string> seen;
+	for (size_t start = 0;;) {
+		const auto request = site.Api().List(SiteList::USERS, start);
+		auto answer = site.Ask(context, request);
+		if (answer.status == 403) {
+			site.CheckAnswer(answer); // a login that failed is another matter
+			return false;
+		}
+		site.CheckAnswer(request, answer);
+		if (!site.Proven(answer)) {
+			site.ProveLogin(context, answer.Header("x-aaccountid"));
+		}
+		const auto doc = ReadJson(answer.body);
+		const auto users = JsonRoot(doc);
+		if (!yyjson_is_arr(users)) {
+			throw IOException("Jira answered " + Named(request) + " without a list");
+		}
+		if (yyjson_arr_size(users) == 0) { // only an empty page ends it
+			return true;
+		}
+		const auto before = seen.size();
+		size_t i, n;
+		yyjson_val *user;
+		yyjson_arr_foreach(users, i, n, user) {
+			const auto id = JsonText(user, "accountId");
+			if (id.empty()) {
+				throw IOException("Jira answered " + Named(request) + " with a user without an id");
+			}
+			if (seen.insert(id).second && yyjson_is_true(JsonMember(user, "active"))) {
+				active[JsonText(user, "displayName")].push_back(id);
+			}
+		}
+		if (seen.size() == before) {
+			throw IOException("Jira brought the same users twice for " + Named(request));
+		}
+		start += yyjson_arr_size(users);
+	}
+}
+
+} // namespace
+
+bool UserNames::Find(ClientContext &context, Site &site, const string &name, WrittenValue::Part &id, string &mistake) {
+	if (!read) {
+		forbidden = !ReadActiveUsers(context, site, active);
+		read = true;
+	}
+	if (forbidden) {
+		mistake = "secret '" + site.Login().secret_name + "' may not list the users, so '" + name +
+		          "' cannot be looked up. Write {'id': '<account id>'}; it is in assignee.id and reporter.id of the "
+		          "issues of that user";
+		return false;
+	}
+	const auto found = active.find(name);
+	const auto count = found == active.end() ? 0 : found->second.size();
+	if (count != 1) {
+		mistake = (count == 0 ? "no active user is" : to_string(count) + " active users are") + " named '" + name +
+		          "'. Write {'id': '<account id>'}; the ids are in the table users";
+		return false;
+	}
+	id.null = false;
+	id.text = found->second[0];
+	return true;
+}
+
+bool UserNames::Resolve(ClientContext &context, Site &site, const FieldColumn &column, WrittenValue &value,
+                        string &mistake) {
+	const auto is_name = [](const WrittenValue::Part &part) {
+		return !part.null && !part.text.empty();
+	};
+	if (column.kind == FieldKind::USER) {
+		return !value.id.null || !is_name(value.name) || Find(context, site, value.name.text, value.id, mistake);
+	}
+	if (column.kind != FieldKind::USER_LIST || !value.ids_null || value.names_null ||
+	    !std::all_of(value.names.begin(), value.names.end(), is_name)) {
+		return true; // nothing to look up, or something that EncodeField refuses
+	}
+	std::vector<WrittenValue::Part> ids(value.names.size());
+	for (size_t i = 0; i < ids.size(); i++) {
+		if (!Find(context, site, value.names[i].text, ids[i], mistake)) {
+			return false;
+		}
+	}
+	value.ids = std::move(ids);
+	value.ids_null = false;
+	return true;
+}
+
 } // namespace jira
 } // namespace duckdb

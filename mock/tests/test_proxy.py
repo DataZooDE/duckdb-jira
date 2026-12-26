@@ -335,6 +335,15 @@ def test_the_list_of_projects_holds_the_test_project_alone(story):
     assert story.get(f"{API}/project/search", params={"startAt": "1"}).json()["values"] == []
 
 
+def test_the_list_of_projects_is_asked_for_the_test_project_and_names_the_login(story, sent):
+    """jira_sync ends a run if an answer does not name the user, so the header must be the site's own."""
+    sent.forget()
+    r = story.get(f"{API}/project/search")
+    assert r.status_code == 200
+    assert r.headers["X-AACCOUNTID"] == story.get(f"{API}/myself").headers["X-AACCOUNTID"]
+    assert sent()[0]["path"] == f"{API}/project/search" and SUP_ID in json.dumps(sent()[0])
+
+
 def test_a_page_that_is_no_json_is_not_passed_on(story, mock):
     mock.post("/faults", json=[{"path": f"{API}/myself", "html": "<html>secret page</html>"}])
     r = story.get(f"{API}/myself")

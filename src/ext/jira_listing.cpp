@@ -5,6 +5,7 @@
 #include "jira_page_cursor.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace duckdb {
 namespace jira {
@@ -162,7 +163,9 @@ struct IssueListing::State {
 	SearchPages pages;
 	const size_t max;
 	const BlockRule rule;
-	const MakeRange make;
+	const MakeRange make, make_beside;
+	std::vector<std::string> beside;
+	const std::unordered_set<std::string> not_from_pages;
 
 	void Cut(std::vector<Listed> &issues, std::vector<std::unique_ptr<PageSource>> &ranges) const {
 		// Nothing is known about the weight of the issues on the first page. Later the largest blocks go out, and
@@ -175,12 +178,30 @@ struct IssueListing::State {
 			ranges.push_back(make(std::move(block)));
 		}
 	}
+
+	void CutBeside(std::vector<std::unique_ptr<PageSource>> &ranges) {
+		for (size_t first = 0; first < beside.size(); first += rule.first) {
+			std::vector<Listed> block;
+			for (size_t i = first; i < std::min(first + rule.first, beside.size()); i++) {
+				block.push_back({beside[i], "", "", ""});
+			}
+			ranges.push_back(make_beside(std::move(block)));
+		}
+		beside.clear();
+	}
 };
 
 IssueListing::IssueListing(shared_ptr<Site> site, SearchRequest first, ProjectScope scope, BlockRule rule,
-                           MakeRange make) {
+                           MakeRange make, std::vector<std::string> beside, MakeRange make_beside) {
 	const auto max = first.max;
-	state.reset(new State {{std::move(site), std::move(first), std::move(scope), false}, max, rule, std::move(make)});
+	std::unordered_set<std::string> skip(beside.begin(), beside.end());
+	state.reset(new State {{std::move(site), std::move(first), std::move(scope), false},
+	                       max,
+	                       rule,
+	                       std::move(make),
+	                       std::move(make_beside),
+	                       std::move(beside),
+	                       std::move(skip)});
 }
 
 IssueListing::~IssueListing() = default;
@@ -194,11 +215,17 @@ PageStep IssueListing::Accept(Response &answer, std::vector<std::unique_ptr<Page
 	const auto step = state->pages.Accept(answer, page);
 	std::vector<Listed> issues;
 	for (size_t i = 0; i < page.ids.size(); i++) {
+		if (state->not_from_pages.count(page.ids[i])) {
+			continue;
+		}
 		const auto project = JsonMember(JsonMember(page.issues[i], "fields"), "project");
 		issues.push_back(
 		    {page.ids[i], JsonText(page.issues[i], "key"), JsonText(project, "id"), JsonText(project, "key")});
 	}
 	state->Cut(issues, ranges);
+	if (step == PageStep::DONE) {
+		state->CutBeside(ranges);
+	}
 	return step;
 }
 

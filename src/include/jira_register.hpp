@@ -13,10 +13,16 @@
 namespace duckdb {
 
 class ExtensionLoader;
+class TableCatalogEntry;
 
 namespace jira {
 
-//! A fixed table of the catalog besides issues.
+//! What the scan of such a table is bound to.
+struct FixedTableBind : public TableFunctionData {
+	optional_ptr<TableCatalogEntry> entry; //!< set by the catalog, for DuckDB
+};
+
+//! A fixed table of the catalog besides issues. `bind` makes a FixedTableBind.
 struct TableSpec {
 	string name;
 	vector<string> columns;
@@ -26,7 +32,8 @@ struct TableSpec {
 	vector<string> rich_text; //!< columns that are JSON documents with RICH_TEXT 'adf'
 
 	LogicalType TypeOf(idx_t column, RichText wanted) const {
-		const bool document = wanted == RichText::ADF && std::count(rich_text.begin(), rich_text.end(), columns[column]);
+		const bool document =
+		    wanted == RichText::ADF && std::count(rich_text.begin(), rich_text.end(), columns[column]);
 		return document ? LogicalType::JSON() : types[column];
 	}
 };
@@ -50,7 +57,9 @@ void RegisterConversionFailures(ExtensionLoader &loader); // 1B, jira_decode.cpp
 void RegisterRequest(ExtensionLoader &loader);            // 1F
 void RegisterTextFunctions(ExtensionLoader &loader);      // 1F
 void RegisterQuery(ExtensionLoader &loader);              // 2E: also jira_approximate_count
+void RegisterSync(ExtensionLoader &loader);               // jira_sync.cpp
 void RegisterOptimizer(ExtensionLoader &loader);          // 2B
+void RegisterLastCommit(ExtensionLoader &loader);         // jira_last_commit.cpp
 
 } // namespace jira
 } // namespace duckdb

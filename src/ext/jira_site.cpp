@@ -6,6 +6,7 @@
 #include "jira_metadata.hpp"
 #include "jira_names.hpp"
 #include "jira_retry.hpp"
+#include "jira_site_write.hpp"
 #include "jira_surrogates.hpp"
 
 #include "datazoo/http/httplib_transport.hpp"
@@ -34,6 +35,9 @@ namespace {
 constexpr const char *CANNOT = "Jira cannot be reached";
 constexpr const char *LIMITS = "Try again later; jira_max_retries is how often a request is repeated, "
                                "jira_max_retry_wait how long it may wait";
+constexpr std::chrono::seconds READ_TIMEOUT {60}; // without a byte
+//! 50 creates in one request took 17 s (J-120), and a change without an answer is one whose outcome nobody knows.
+constexpr std::chrono::seconds WRITE_TIMEOUT {180};
 constexpr std::chrono::minutes TRANSPORT_AGE {5}; // a changed trust store of the system is noticed then
 constexpr size_t MAX_TRANSPORTS = 16;
 
@@ -82,8 +86,8 @@ public:
 
 	//! Reading the trust store takes long, so one transport serves many requests. Throws std::invalid_argument for a CA
 	//! file without certificates.
-	std::shared_ptr<http::Transport> TransportOf(const string &ca_pem) {
-		const auto key = Hash({ca_pem});
+	std::shared_ptr<http::Transport> TransportOf(const string &ca_pem, std::chrono::seconds read_timeout) {
+		const auto key = Hash({ca_pem, std::to_string(read_timeout.count())});
 		const auto now = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> guard(lock);
 		for (auto it = transports.begin(); it != transports.end();) {
@@ -93,7 +97,8 @@ public:
 		if (found != transports.end()) {
 			return found->second.transport;
 		}
-		http::TransportConfig config; // its defaults: certificates are checked, 30 s to connect, 60 s without a byte
+		http::TransportConfig config; // its defaults: certificates are checked, 30 s to connect
+		config.read_timeout = read_timeout;
 		config.ca_pem = ca_pem;
 		config.user_agent = "duckdb-jira/" + JiraExtension().Version();
 		auto transport = std::make_shared<http::HttplibTransport>(config);
@@ -131,8 +136,14 @@ RetryLimits Limits(ClientContext &context) {
 	return limits;
 }
 
-std::shared_ptr<http::Transport> OpenTransport(ClientContext &context, const Origin &origin) {
+//! Whom to trust: the file that the user named, or the system's store if there is none.
+struct Trust {
 	string name, path, pem;
+};
+
+Trust ReadTrust(ClientContext &context, const Origin &origin) {
+	Trust trust;
+	auto &name = trust.name, &path = trust.path, &pem = trust.pem;
 	if (origin.Secure()) {
 		const auto setting = Setting(context, "jira_ca_cert_file");
 		name = "jira_ca_cert_file";
@@ -155,22 +166,26 @@ std::shared_ptr<http::Transport> OpenTransport(ClientContext &context, const Ori
 			throw InvalidInputException("jira: cannot use " + name + " '" + path + "': the file is empty");
 		}
 	}
+	return trust;
+}
+
+std::shared_ptr<http::Transport> TransportFor(const Trust &trust, std::chrono::seconds read_timeout) {
 	try {
-		return Wire::Get().TransportOf(pem);
+		return Wire::Get().TransportOf(trust.pem, read_timeout);
 	} catch (std::invalid_argument &e) {
-		throw InvalidInputException("jira: cannot use " + name + " '" + path + "': " + e.what());
+		throw InvalidInputException("jira: cannot use " + trust.name + " '" + trust.path + "': " + e.what());
 	}
+}
+
+std::shared_ptr<http::Transport> OpenTransport(ClientContext &context, const Origin &origin) {
+	return TransportFor(ReadTrust(context, origin), READ_TIMEOUT);
 }
 
 //! Fails at once if the site is known to want a longer pause than a request may wait.
 void CheckPause(const SiteTraffic &traffic, const RetryLimits &limits) {
-	const auto left = traffic.PauseLeft(std::chrono::steady_clock::now());
-	if (left > limits.max_wait_seconds) {
-		const auto seconds = std::to_string(left);
-		throw IOException("jira: the site asked for a pause, and " + seconds +
-		                  " seconds of it are left; jira_max_retry_wait allows " +
-		                  std::to_string(limits.max_wait_seconds) +
-		                  ". Try again later, or SET jira_max_retry_wait = " + seconds);
+	const auto mistake = PauseMistake(traffic, limits);
+	if (!mistake.empty()) {
+		throw IOException("jira: " + mistake);
 	}
 }
 
@@ -219,6 +234,7 @@ struct LoginState {
 	const std::shared_ptr<http::Redactor> redactor;
 	SiteNames names;
 	SiteColumns columns;
+	RecentIssues recent;
 
 	std::mutex lock; // for what follows; never held while a request is under way
 	bool known = false;
@@ -263,6 +279,16 @@ struct ScanParts {
 
 } // namespace
 
+string PauseMistake(const SiteTraffic &traffic, const RetryLimits &limits) {
+	const auto left = traffic.PauseLeft(std::chrono::steady_clock::now());
+	if (left <= limits.max_wait_seconds) {
+		return string();
+	}
+	const auto seconds = std::to_string(left);
+	return "the site asked for a pause, and " + seconds + " seconds of it are left; jira_max_retry_wait allows " +
+	       std::to_string(limits.max_wait_seconds) + ". Try again later, or SET jira_max_retry_wait = " + seconds;
+}
+
 struct Site::State {
 	Credentials credentials;
 	string identity;
@@ -303,6 +329,43 @@ SiteNames &Site::Names() {
 
 SiteColumns &Site::Columns() {
 	return state->login->columns;
+}
+
+RecentIssues &Site::Recent() {
+	return state->login->recent;
+}
+
+bool Site::SameLogin(const Site &other) const {
+	return state->identity == other.state->identity;
+}
+
+std::function<std::string(const std::string &)> Site::Redactor() const {
+	const auto redactor = state->login->redactor;
+	return [redactor](const std::string &text) {
+		return redactor->Redact(text);
+	};
+}
+
+CommitParts Site::ForCommit(ClientContext &context) const {
+	http::RequireExternalAccess(context, CANNOT); // before a CA file is read
+	const auto &origin = state->credentials.origin;
+	const auto limits = Limits(context);
+	const auto traffic = Wire::Get().TrafficOf(origin);
+	CheckPause(*traffic, limits);
+	const auto trust = ReadTrust(context, origin);
+	CommitParts parts {TransportFor(trust, READ_TIMEOUT),
+	                   TransportFor(trust, WRITE_TIMEOUT),
+	                   Wire::Get().pool,
+	                   traffic,
+	                   state->login->authenticator,
+	                   state->login->redactor,
+	                   limits,
+	                   string()};
+	std::lock_guard<std::mutex> guard(state->login->lock);
+	if (state->login->known) {
+		parts.account_id = state->login->me.account_id;
+	}
+	return parts;
 }
 
 Response Site::Ask(ClientContext &context, const Request &request_p) {
@@ -358,7 +421,7 @@ void Site::CheckAnswer(const Response &answer) const {
 	}
 }
 
-void Site::CheckAnswer(const Request &request, Response &answer) const {
+void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat) const {
 	const auto type = answer.Header("content-type");
 	if (type.empty() || type.find("json") != string::npos) { // a file that jira_request reads stays as it is
 		ReplaceHalfSurrogates(answer.body);
@@ -397,9 +460,9 @@ void Site::CheckAnswer(const Request &request, Response &answer) const {
 		advice = "Check SITE of secret '" + state->credentials.secret_name + "'";
 	} else if (error.kind == ErrorKind::FORBIDDEN) {
 		advice = "The user of secret '" + state->credentials.secret_name + "' may not do this";
-	} else if (error.kind == ErrorKind::RATE_LIMITED) {
+	} else if (error.kind == ErrorKind::RATE_LIMITED && may_repeat) {
 		advice = "The site limits the requests of this user" + asks + ". " + LIMITS;
-	} else if (error.kind == ErrorKind::TRANSIENT) {
+	} else if (error.kind == ErrorKind::TRANSIENT && may_repeat) {
 		advice = "The site is not available now" + asks + ". " + LIMITS;
 	}
 	auto text = FormatError(error, method, path);

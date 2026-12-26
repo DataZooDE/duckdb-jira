@@ -1,0 +1,122 @@
+# name: test/sql/mock/sync_concurrent.test
+# description: two runs on one target: one of them works, and the mirror is right
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+statement ok
+FROM mirror();
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+# --- E19: somebody else has the claim
+
+statement ok
+UPDATE lake._jira.sync_state SET running_since = now() - INTERVAL 2 HOURS, alive_at = now() - INTERVAL 1 HOUR, run_id = 'aaaabbbbccccdddd';
+
+statement error
+FROM mirror();
+----
+<REGEX>:.*jira_sync: another run on lake\.main\.issues is in progress \(run aaaabbbbccccdddd, since 20[0-9-]+ [0-9:]+\+00\)\. If it was killed, it is given up 3 hours after its last sign of life, or now: UPDATE lake\._jira\.sync_state SET running_since = NULL WHERE target = 'main\.issues'\n?
+
+# full := true does not take it either
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.issues', full := true);
+----
+is in progress (run aaaabbbbccccdddd, since 
+
+# its line frees it
+
+statement ok
+UPDATE lake._jira.sync_state SET running_since = NULL WHERE target = 'main.issues';
+
+query II
+SELECT mode, updated FROM mirror();
+----
+incremental	0
+
+# a sign of life that is 3 hours old counts for nothing
+
+statement ok
+UPDATE lake._jira.sync_state SET running_since = now() - INTERVAL 9 HOURS, alive_at = now() - INTERVAL 181 MINUTES, run_id = 'aaaabbbbccccdddd';
+
+query II
+SELECT mode, updated FROM mirror();
+----
+incremental	0
+
+# --- several at once, on one target and on others: at least one of them works, and none leaves a claim
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"edit": "SUP-2", "fields": {"summary": "At once"}}, {"delete": "SUP-3"}, {"add_issues": 3, "project": "DEV"}]');
+
+concurrentloop i 0 8
+
+statement maybe
+FROM mirror();
+----
+jira_sync: another run
+
+statement maybe
+CALL jira_sync('j', 'issues', target := 'lake.main.other', query := 'project = DEV');
+----
+jira_sync: another run
+
+statement ok
+CALL jira_sync('j', 'issues', target := 'lake.main.own_${i}', fields := ['summary']);
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.issues EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM j.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * EXCLUDE (parent, subtasks, issue_links) FROM (SELECT * FROM j.issues WHERE project.key = 'DEV') EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.other) UNION ALL (SELECT * EXCLUDE (parent, subtasks, issue_links) FROM lake.main.other EXCEPT ALL SELECT * EXCLUDE (parent, subtasks, issue_links) FROM (SELECT * FROM j.issues WHERE project.key = 'DEV')));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT id, key, updated, summary FROM j.issues EXCEPT FROM lake.main.own_7) UNION ALL (FROM lake.main.own_7 EXCEPT SELECT id, key, updated, summary FROM j.issues));
+----
+0
+
+query III
+SELECT count(*), count(running_since), count(DISTINCT target) FROM lake._jira.sync_state;
+----
+10	0	10
+
+query II
+SELECT count(*) FILTER (NOT committed), count(*) >= 9 FROM lake._jira.sync_runs WHERE target <> 'main.issues';
+----
+0	true

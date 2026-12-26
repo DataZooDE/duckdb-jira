@@ -97,6 +97,13 @@ string HostOf(const Origin &origin) {
 	return base.substr(base.find("://") + 3);
 }
 
+bool IsTestSite(ClientContext &context, const Origin &origin) {
+	Value allowed;
+	return IsLoopback(origin) &&
+	       duckdb_compat::TryGetContextSetting(context, "jira_allow_insecure_loopback", allowed) && !allowed.IsNull() &&
+	       BooleanValue::Get(allowed);
+}
+
 Credentials ReadSecret(ClientContext &context, const string &secret_name) {
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
 	const auto entry = SecretManager::Get(context).GetSecretByName(transaction, secret_name);
@@ -110,11 +117,7 @@ Credentials ReadSecret(ClientContext &context, const string &secret_name) {
 	credentials.email = Field(secret, "email");
 	credentials.token = Field(secret, "api_token");
 	credentials.origin = datazoo::http::ParseUrl(Field(secret, "site")).origin;
-	Value allowed;
-	if (!credentials.origin.Secure() &&
-	    !(IsLoopback(credentials.origin) &&
-	      duckdb_compat::TryGetContextSetting(context, "jira_allow_insecure_loopback", allowed) && !allowed.IsNull() &&
-	      BooleanValue::Get(allowed))) {
+	if (!credentials.origin.Secure() && !IsTestSite(context, credentials.origin)) {
 		throw InvalidInputException("jira: http:// on this computer needs SET jira_allow_insecure_loopback = true");
 	}
 	return credentials;

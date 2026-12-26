@@ -170,8 +170,8 @@ TEST_CASE("an issue that Jira could not deliver is not gone", "[answers]") {
 	CHECK(page.again == Texts {"4", "1", "5"});
 	CHECK(page.why == "Try again.");
 	CHECK(page.gone == 1);
-	REQUIRE(ReadFetchedPage(Answer({}, {R"({"id":"1","errorMessage":7})"}), {"1"}, Asked::IDS, EVERYWHERE, page,
-	                        error));
+	REQUIRE(
+	    ReadFetchedPage(Answer({}, {R"({"id":"1","errorMessage":7})"}), {"1"}, Asked::IDS, EVERYWHERE, page, error));
 	CHECK((page.again == Texts {"1"} && page.why == "Jira gave no reason"));
 	REQUIRE(ReadFetchedPage(Answer({}), {"1", "2"}, Asked::IDS, EVERYWHERE, page, error));
 	CHECK((page.issues.empty() && page.again.empty() && page.why.empty() && page.gone == 2));
@@ -193,6 +193,25 @@ TEST_CASE("a block of ids brings what was asked for, each once", "[answers]") {
 	CHECK((IdsOf(page) == Texts {"1"} && page.gone == 1));
 }
 
+TEST_CASE("a page names the ids that are missing", "[answers][unread]") {
+	FetchedPage page;
+	std::string error;
+	// not in either list, or of another project; in the order asked for, and each once
+	REQUIRE(ReadFetchedPage(Answer({Issue("1"), Issue("2", "HR-2", "10001")}, {Failed("4", "Try again.")}),
+	                        {"5", "4", "3", "2", "1", "3", "4"}, Asked::IDS, ONLY_DEV, page, error));
+	CHECK(page.unread == Texts {"5", "3", "2"});
+	CHECK(page.again == Texts {"4"}); // it is not gone, only late
+	REQUIRE(ReadFetchedPage(Answer({}), {"2", "1"}, Asked::IDS, EVERYWHERE, page, error));
+	CHECK(page.unread == Texts {"2", "1"});
+	REQUIRE(ReadFetchedPage(Answer({Issue("2"), Issue("1")}), {"1", "2"}, Asked::IDS, ONLY_DEV, page, error));
+	CHECK(page.unread.empty());
+	REQUIRE(ReadFetchedPage(Answer({}, {Failed("1", "x")}), {"1"}, Asked::IDS, EVERYWHERE, page, error));
+	CHECK(page.unread.empty());
+	// OLD-1 or NEW-7 led to it: nobody can tell which one is missing
+	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7")}), {"OLD-1", "NEW-7"}, Asked::KEYS, EVERYWHERE, page, error));
+	CHECK((page.unread.empty() && page.gone == 1));
+}
+
 TEST_CASE("a moved issue comes under its new key, and once", "[answers]") {
 	FetchedPage page;
 	std::string error;
@@ -204,8 +223,7 @@ TEST_CASE("a moved issue comes under its new key, and once", "[answers]") {
 	REQUIRE(ReadFetchedPage(Answer({Issue("7", "NEW-7")}, {Failed("7", "x"), Failed("8", "y"), Failed("8", "z")}),
 	                        {"OLD-1", "NEW-7", "DEV-8", "DEV-9"}, Asked::KEYS, EVERYWHERE, page, error));
 	CHECK((IdsOf(page) == Texts {"7"} && page.again == Texts {"8"} && page.why == "y" && page.gone == 2));
-	REQUIRE(
-	    ReadFetchedPage(Answer({}, {Failed("DEV-8", "y")}), {"dev-8"}, Asked::KEYS, EVERYWHERE, page, error));
+	REQUIRE(ReadFetchedPage(Answer({}, {Failed("DEV-8", "y")}), {"dev-8"}, Asked::KEYS, EVERYWHERE, page, error));
 	CHECK((page.again == Texts {"DEV-8"} && page.gone == 0));
 	CHECK(FetchError(Answer({Issue("1"), Issue("2")}), {"DEV-1"}, Asked::KEYS) ==
 	      "Jira's issue/bulkfetch: the answer names more issues than were asked for");
@@ -214,7 +232,8 @@ TEST_CASE("a moved issue comes under its new key, and once", "[answers]") {
 TEST_CASE("issues of other projects are dropped and counted", "[answers]") {
 	FetchedPage page;
 	std::string error;
-	REQUIRE(ReadFetchedPage(Answer({Issue("1"), Issue("2", "HR-2", "10001")}), {"1", "2", "3"}, Asked::IDS, ONLY_DEV, page, error));
+	REQUIRE(ReadFetchedPage(Answer({Issue("1"), Issue("2", "HR-2", "10001")}), {"1", "2", "3"}, Asked::IDS, ONLY_DEV,
+	                        page, error));
 	CHECK((IdsOf(page) == Texts {"1"} && page.outside == 1 && page.gone == 1));
 	const auto hr = Issue("2", "HR-2", "10001");
 	REQUIRE(ReadFetchedPage(Answer({hr, hr}), {"HR-2", "HR-1"}, Asked::KEYS, ONLY_DEV, page, error));
@@ -246,7 +265,8 @@ TEST_CASE("an issue can come without fields, but not with something else in thei
 			CHECK(ReadFetchedPage(std::string(body), asked, how, EVERYWHERE, page, error));
 			CHECK(IdsOf(page) == Texts {"1"});
 		}
-		for (auto fields : {R"(,"fields":null)", R"(,"fields":[])", R"(,"fields":"x")", R"(,"fields":{},"fields":{})"}) {
+		for (auto fields :
+		     {R"(,"fields":null)", R"(,"fields":[])", R"(,"fields":"x")", R"(,"fields":{},"fields":{})"}) {
 			INFO(fields);
 			const auto body = Answer({std::string(R"({"id":"1","key":"DEV-1")") + fields + "}"});
 			CHECK_FALSE(ReadFetchedPage(std::string(body), asked, how, EVERYWHERE, page, error));
@@ -312,7 +332,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 		for (int i = rng.Int(1, 60); i > 0; i--) {
 			distinct.insert(std::to_string(rng.Int(1, 200)));
 		}
-		Texts asked(distinct.begin(), distinct.end()), issues, errors, brought;
+		Texts asked(distinct.begin(), distinct.end()), issues, errors, brought, unread;
 		std::shuffle(asked.begin(), asked.end(), rng.gen);
 		std::set<std::string> again;
 		size_t gone = 0, outside = 0;
@@ -324,6 +344,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 				break;
 			case 1:
 				issues.push_back(Issue(id, "HR-" + id, "10001"));
+				unread.push_back(id);
 				outside++;
 				break;
 			case 2:
@@ -331,6 +352,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 				again.insert(id);
 				break;
 			default:
+				unread.push_back(id);
 				gone++;
 			}
 		}
@@ -344,6 +366,7 @@ TEST_CASE("each asked id ends in one place, in any order", "[answers][property]"
 		REQUIRE(page.again.size() == again.size());
 		REQUIRE(std::set<std::string>(page.again.begin(), page.again.end()) == again);
 		REQUIRE((page.gone == gone && page.outside == outside));
+		REQUIRE(page.unread == unread);
 
 		// Cut off anywhere, it is an error and never a shorter answer.
 		const auto cut = body.substr(0, static_cast<size_t>(rng.Int(0, static_cast<int>(body.size()) - 1)));
@@ -403,4 +426,20 @@ TEST_CASE("whatever arrives is read as a whole or is an error", "[answers][prope
 			}
 		}
 	}
+}
+
+TEST_CASE("two documents are compared, but not at any depth", "[json]") {
+	CHECK(SameJson(R"({"a":[1,"]"],"b":"\\"})", R"({ "b": "\\", "a": [1, "]"] })"));
+	CHECK_FALSE(SameJson(R"({"a":1})", R"({"a":2})"));
+	CHECK_FALSE(SameJson("", ""));
+	CHECK_FALSE(SameJson("{", "{"));
+	const auto nested = [](size_t depth) {
+		return std::string(depth, '[') + std::string(depth, ']');
+	};
+	CHECK(SameJson(nested(500), nested(500)));
+	CHECK_FALSE(SameJson(nested(501), nested(501)));
+	CHECK_FALSE(SameJson(nested(5000000), nested(5000000)));
+	// brackets in a text are no levels
+	const auto text = "\"" + std::string(1000, '[') + "\\\"" + std::string(1000, '{') + "\"";
+	CHECK(SameJson(text, text));
 }

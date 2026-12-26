@@ -205,7 +205,6 @@ struct Db {
 		}
 		Secret("j", between.Url());
 		Secret("direct", Env("JIRA_MOCK_URL"));
-		names_seconds_ahead = 0;
 	}
 	//! LIMIT and count(*) reach the scan, as in the extension.
 	void Hints() {

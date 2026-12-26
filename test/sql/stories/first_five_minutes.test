@@ -164,13 +164,6 @@ SELECT count(*) FROM j.issues WHERE status = 'Done';
 STRUCT
 
 # tries to change something: the ATTACH was read-only, and the one to copy keeps the limit to this project
-#= only slice 1-5
-statement error
-UPDATE j.issues SET summary = 'x' WHERE key = getvariable('one');
-----
-'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
-
-#= end
 #= from slice 6
 statement error
 UPDATE j.issues SET summary = 'x' WHERE key = getvariable('one');

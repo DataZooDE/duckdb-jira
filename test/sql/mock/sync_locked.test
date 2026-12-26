@@ -1,0 +1,43 @@
+# name: test/sql/mock/sync_locked.test
+# description: jira_sync where nobody may change a setting any more
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+SET lock_configuration = true;
+
+# a run copies the settings of the session to a connection of its own, which is a change too
+statement error
+SELECT mode FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+----
+Invalid Input Error: jira_sync does not run with lock_configuration = true: a run copies the settings of your session to a connection of its own. Run it before you lock
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE schema_name = '_jira';
+----
+0
+
+# reading goes on
+query I
+SELECT count(*) > 0 FROM j.issues;
+----
+true

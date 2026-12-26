@@ -18,7 +18,7 @@ measurement in [§13](#13-measurements-still-needed) that a decision waits for. 
 - Writes are staged and sent at COMMIT, one row per change in `jira_last_commit()`. A lost create is never repeated. Jira is asked not
   to send mails wherever it can be asked.
 - `jira_sync` mirrors by `updated` and finds deletes by comparing ids, because Jira has no feed of deletes for normal users.
-- The first release is read-only, with API tokens. Other logins, writes, the mirror and Data Center follow.
+- The first release reads, writes and keeps copies, with API tokens. Other logins and Data Center follow.
 
 ## 2. SQL surface
 
@@ -95,7 +95,7 @@ before `DEV-2` and `max(id)` can be wrong: the README says `ORDER BY created` or
 | `comments` | `id, issue_id, issue_key, project_key, author user, update_author user, body, created TIMESTAMPTZ, updated TIMESTAMPTZ, visibility STRUCT(type VARCHAR, value VARCHAR)` | insert | 4 |
 | `worklogs` | `id, issue_id, issue_key, project_key, author user, update_author user, comment, started TIMESTAMPTZ, time_spent_seconds BIGINT, created TIMESTAMPTZ, updated TIMESTAMPTZ` | insert | 4 |
 | `changelog` | `id, issue_id, issue_key, project_key, author user, created TIMESTAMPTZ, field_id, field, from_id, from_text, to_id, to_text` (one row per changed field) | – | 4 |
-| `links` | `id, issue_id, issue_key, project_key, type STRUCT(id, name), direction, relation, linked_issue_id, linked_issue_key` (one row per link and end; [design](statuses-and-links.md)) | – | after 4 |
+| `links` | `id, issue_id, issue_key, project_key, type STRUCT(id, name), direction, relation, linked_issue_id, linked_issue_key` (one row per link and end; [design](statuses-and-links.md)) | insert (writes.md, package 12) | after 4 |
 
 Everything else is `jira_request`. CREATE, ALTER and DROP are refused with ServiceNow's advice to use a local table.
 
@@ -137,6 +137,7 @@ API document (262 in the version of today) and compares which list each one is o
 | `jira_max_write_rows`, `jira_max_delete_rows` | `1000`, `100` | lower than ServiceNow's: 50 creates take 16 to 23 s, deletes are final |
 | `jira_notify_users` | `false` | `true`: Jira's normal mails for edits and worklogs too (§8) |
 | `jira_overwrite_formatting` | `false` | §8 |
+| `jira_transition` | empty | name or id of the transition to take where several lead to a status (§8) |
 | `jira_strict_writes`, `jira_ca_cert_file`, `jira_login_timeout`, `jira_login_browser_command`, `jira_telemetry_enabled`, `jira_allow_insecure_loopback` | as ServiceNow | |
 
 Left out of ServiceNow's list: page size, partition threshold, batch size (Jira's limits are fixed), aggregate pushdown.
@@ -323,6 +324,8 @@ README, and names the cases it can see: an unknown project in `PROJECTS`, a hidd
 
 ## 8. Writes
 
+[writes.md](writes.md) reviews this section, has the open cases, the texts, the packages and the tests, and holds where the two differ.
+
 As in ServiceNow: sinks stage per statement, COMMIT flushes in statement order, one request at a time; ROLLBACK sends nothing; a
 transaction does not see its own changes; `MERGE`, `ON CONFLICT`, `RETURNING`, `DELETE` without `WHERE` and changing one record twice in a statement are
 refused. Only named columns are sent; NULL clears. What differs:
@@ -330,11 +333,11 @@ refused. Only named columns are sent; NULL clears. What differs:
 | Change | Request | Notes |
 |---|---|---|
 | insert issues | `issue/bulk`, up to 50, time-out 180 s | one statement's rows in order, so the keys have that order; each issue with the marker below |
-| update | `PUT /issue/<id>?notifyUsers=false&returnIssue=true` *(doc, M-7)* | the returned issue is the `verification`; without M-7 it is read by `bulkfetch` |
-| update of `status` | `POST /issue/<id>/transitions` | a change of its own in the log (`op` = `transition`), after the other columns of the same row |
+| update | `PUT /issue/<id>?returnIssue=true`, with `notifyUsers=false` if the user may | the returned issue is the `verification` (J-48) |
+| update of `status` | `POST /issue/<id>/transitions` | a change of its own in the log (`op` = `transition`), after the other columns of the same row; `resolution` goes with it or, if it is not on the transition's screen, as an edit after it |
 | delete | `DELETE /issue/<id>` | sub-tasks of the same statement first; an issue with other sub-tasks is rejected by Jira |
-| insert comments | one request each | with the marker (M-5) |
-| insert worklogs | one request each, `notifyUsers=false` | with the marker (M-5) |
+| insert comments | one request each | with the marker (J-49). Not into a service desk: a customer could read it |
+| insert worklogs | one request each, `notifyUsers=false` if the user may | with the marker (J-49) |
 
 *Rejected:* Jira's bulk edit, bulk transition and bulk delete: they need the global right "bulk change", run in the background, take one value for
 all issues, and do not say which issue failed for what reason. *Rejected:* parallel PUTs; ServiceNow's maintainers chose
@@ -344,7 +347,7 @@ statement order, and the measurement belongs into the performance slice.
 transactions. *Rejected:* placeholder keys, a second kind of reference to learn and to get wrong.
 
 **The marker** (decided by the user). Every issue the extension creates carries a hidden issue property `duckdb-jira`:
-`{"commit": "<random UUID>", "row": 3}`. No name, no host, no SQL. It is there to find a create whose answer was lost, and Jira's screens do not show it.
+`{"commit": "<random UUID>", "row": 3}`, where `row` is `seq` of `jira_last_commit()`. No name, no host, no SQL. It is there to find a create whose answer was lost, and Jira's screens do not show it.
 The README documents it and how to remove it (`DELETE .../properties/duckdb-jira`). Comments and worklogs get the same, as a property of their own.
 
 **Values with several members.**
@@ -359,14 +362,14 @@ The README documents it and how to remove it (`DELETE .../properties/duckdb-jira
 field sent is compared; rich text as text, `labels` as a set. `different` names the fields.
 
 **Transitions.** While staging, the transitions of each issue are read (at COMMIT for an issue whose status was staged before).
-- One transition leads there: it is used. Columns set in the same statement that are on its screen (such as `resolution`) go with it.
+- One transition leads there: it is used. Columns set in the same statement that its screen requires go with it, and `resolution` if it is on the screen; everything else is an edit (writes.md, P-13).
 - None: an error that lists the statuses that can be reached. No path over several steps is taken: each step has its own rules and mails.
-- Several, or a required field is missing: an error with the names and ids of the transitions and the `jira_request` that chooses one.
+- Several: an error with their names and ids, unless `jira_transition` names one of them. A required field that neither the UPDATE nor the issue has: an error that names it.
 - `status` in an INSERT is refused: a new issue starts where its workflow starts.
 
 **What changed since staging.** Right before a transition, and before an edit of rich text, the issue is read again (`bulkfetch` does not lag). If its status or that text
-is not what staging saw, the row is `rejected` and nothing is sent for it (§12). "Already in that status: nothing to send, `applied`" is decided here too, not while
-staging. Other columns are sent as they are: a whole-value update such as `labels = [...]` replaces what a colleague added in between, which the README says.
+is not what staging saw, the row is `rejected` and nothing is sent for it (§12). An issue that is in the wanted status already needs no transition: staging accepts it, and here it is `applied` if that is still so.
+What an earlier change of the same COMMIT did is not a colleague's change. Other columns are sent as they are: a whole-value update such as `labels = [...]` replaces what a colleague added in between, which the README says.
 
 **Rich text.** Writing text over a document with lists, links or mentions would delete them. While staging, the present document is
 read; if it is more than plain paragraphs, the UPDATE is refused, unless `jira_overwrite_formatting` is on. `RICH_TEXT 'adf'` writes documents.
@@ -378,44 +381,42 @@ read; if it is more than plain paragraphs, the UPDATE is refused, unless `jira_o
 | edit of an issue, new worklog | sent with `notifyUsers=false`; `SET jira_notify_users = true` asks for Jira's normal mails |
 | new issue, comment, transition, delete | Jira has no silent way: sent, and Jira mails as the project's notification scheme says |
 
-`notifyUsers=false` needs the right to administer the project or Jira; without it "the request is ignored" *(doc)*, which can mean two things (M-6):
-- *Jira refuses the edit* with a clear answer: it is sent again without the parameter. Other edits of that project in this COMMIT go without it at once. A lost answer never
-  leads here; it goes to the table below.
-- *Jira says yes and does nothing:* the verification finds it. For users without the right (`/mypermissions`, once per project and COMMIT) `updated` is read
-  right before the edit. If it is the same afterwards and no field has the new value, the edit did not happen and is sent again without the parameter. If `updated` moved, somebody
-  changed something: the row is `different`, and nothing is sent twice.
+`notifyUsers=false` needs the right to administer the project or Jira; what happens without it is not measured (M-6). So `/mypermissions` is asked once per project and COMMIT: without the right, or if that is not
+known, the change is sent without the parameter from the start. Nothing is sent twice. An accepted edit after which no field has its new value and `updated` has not moved is `rejected`.
 
 `jira_last_commit().may_have_mailed` is `false` where it is certain that this change caused no mail: nothing was applied, or a silent edit or worklog was applied for a
-user who has the right. It is `true` where Jira was asked normally. It is NULL where nobody can know: the outcome is unknown, or M-6 has not settled the case.
+user who has the right. It is `true` where Jira was asked normally. It is NULL where nobody can know: the outcome is unknown.
 *Rejected:* a limit on mails and refusing changes that mail; the user wants the change made. The README has the table above.
 
-**Outcomes.** `applied`, `rejected`, `skipped`, `unknown`, and the COMMIT texts of ServiceNow (`writes.md` §5.4) with Jira's name. An error for
+**Outcomes.** `applied`, `rejected`, `skipped`, `unknown`, and the COMMIT texts of ServiceNow with Jira's name ([writes.md](writes.md), P-10). An error for
 one element of a bulk create belongs to its row; the others stay. A field that cannot be set hides further errors of that row (J-25).
 
 **After a lost answer:**
 
 | Lost | Sent again | Settled by |
 |---|---|---|
-| any request answered 429 | yes, it did not run | |
-| create | never | the marker: issues the user created since then are searched, with the property in the answer, for up to 30 s. Found is `applied`, not found stays `unknown` (search lags). Needs M-5 |
+| any request answered 429 | yes, it did not run; a delete, a transition and rich text only after a new look at the issue | |
+| create | never | the marker: issues the user created since then are searched, with the property in the answer, for up to 30 s. Found is `applied`, not found stays `unknown` (search lags), and the text names the commit id to look for |
 | update | no | reading the issue: every field sent has the value sent: `applied`; else `unknown` |
 | transition | no | the same, for the status *and* every field sent with it, such as `resolution` |
-| delete | no | reading the issue: gone is `applied`. In `issueErrors` is not gone, but `unknown` |
-| comment, worklog | no | the marker on the issue's own comments or worklogs. Until M-5: same author, text and time, without those known from before the request or from this COMMIT; exactly one left is `applied`, none or several are `unknown` |
+| delete | no | reading the issue: gone is `applied`, if the answer names our account and the project is still visible. In `issueErrors` is not gone, but `unknown` |
+| comment, worklog | no | the marker on the issue's own comments or worklogs |
 
 After a lost answer the flush stops; what follows is `skipped`. *Rejected:* recognising a create by its summary, which is not unique.
 
 **Reading your own writes.** The ids changed in the last 10 minutes are kept per site and login, for the whole DuckDB instance: a write goes
 through `jw`, the reading often through `j`. That includes creates, `unknown` changes as soon as their id is known, and issues named in the path of a writing `jira_request`. A scan
-(way C) adds them to its listing, and DuckDB's filter and `PROJECTS` decide; `bulkfetch` leaves out the deleted ones. That works for any number of issues. While ids are
-remembered, way B is not used, and `count(*)` asks `bulkfetch` which of them exist. Where DuckDB cannot check, in
+adds them to what it lists, and DuckDB's filter and `PROJECTS` decide; `bulkfetch` leaves out the deleted ones. That works for any number of issues. Way B and `count(*)` leave
+these ids out of their search and ask `bulkfetch` for them beside it. Where DuckDB cannot check, in
 `jira_query`, the newest 50 go into `reconcileIssues`, the same on every page (J-17, J-19); with more, the README says that a query can be behind.
 *Rejected:* `reconcileIssues` everywhere (50 is one batch) and waiting until the search has caught up (it can step back, J-34).
 
-**`jira_last_commit()`**: `seq, site, table_name, op, id, key, summary, status, verification, may_have_mailed, http_status, error_message, error_detail`. `seq`
-counts rows from 1 in the order they were staged, so a source table can be joined back to the new keys.
+**`jira_last_commit()`**: `commit_id, seq, site, table_name, op, id, key, summary, status, verification, may_have_mailed, http_status, error_message, error_detail`. `seq`
+counts the changes of the COMMIT from 1 in the order they were staged. After a single INSERT with ORDER BY that is the row, so a source table can be joined back to the new keys.
 
 ## 9. `jira_sync`
+
+**Replaced by [sync.md](sync.md)**, which names what was wrong here. Kept, as that document refers to it.
 
 `CALL jira_sync('j', 'issues', target := 'lake.main.issues', query := 'project = SUP', fields := ['summary', 'status'])`: ServiceNow's design
 (`mirror-governed-writes.md` §1: claim, one transaction, binding to site, user, query and fields, state in `_jira.sync_state` and
@@ -456,7 +457,7 @@ before slice 6; `nightly_mirror` then joins with the writes.
 | # | Addition | Why | Slice |
 |---|---|---|---|
 | L-1 | `Policy::judge` with `throttled = false`: a 429 that concerns one record only is waited for, but neither halves the governor's window nor pauses the site | `RateLimit-Reason: jira-per-issue-on-write`: only writes get it, so nothing uses it before. `RetryPolicy` must then not remember such a pause for the site either | 6 |
-| L-2 | `Request::read_timeout`, default the transport's | a create of 50 takes 16 to 23 s and gets 180 s; today there is one time-out per transport. A second transport would do too, but splits the pool | 6 |
+| L-2 | not needed | a write never uses the connection pool, so a second transport with 180 s splits nothing (writes.md, §3) | – |
 | L-3 | `PagedScan`: a range that starts with rows at hand | small results in one request (§5) | 8 |
 
 Slices 0 to 5 and 7 use the library as it is.
@@ -498,7 +499,7 @@ DuckDB adds its prefix (`Binder Error: `, `Failed to commit: `). `<...>` is fill
 | 3 | no site | `jira: SITE is required, for example SITE 'acme.atlassian.net'` |
 | 4 | `ATTACH ''` without a secret | `ATTACH needs the site or a secret: ATTACH 'acme.atlassian.net' AS j (TYPE jira), with a secret for it: CREATE SECRET (TYPE jira, SITE 'acme.atlassian.net', EMAIL '...', API_TOKEN '...')` |
 | 5 | wrong or expired token | `Jira 401 on GET /rest/api/3/myself: Client must be authenticated to access this resource. The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked` |
-| 6 | unknown or hidden project | `ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP`; with more than 10: `... The closest of the 214 it can see: SUP, SUPA, SUPPLY` |
+| 6 | unknown or hidden project | `ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP`; with more than 10: `... The closest of the 214 it can see: SUP, SUPA, SUPPLY`. Both end with `. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects` |
 | 7 | typo in JQL | `jira_query: Jira cannot read this JQL: Field 'prority' does not exist or you do not have permission to view it. A search would give a wrong result, without an error` |
 | 8 | a category as on the screen | `issues.status.category is 'new', 'indeterminate' or 'done', not 'Done'. Write status.category <> 'done'` (the user's operator; "To Do" gives `new`, "In Progress" `indeterminate`; the last sentence is left out for other words) |
 | 9 | NULL test on a list | `issues.labels is never NULL; write len(labels) = 0` (`IS NOT NULL`: `> 0`; for structs `len(components.id) = 0`) |
@@ -507,7 +508,7 @@ DuckDB adds its prefix (`Binder Error: `, `Failed to commit: `). `<...>` is fill
 | 12 | a path that can destroy | `jira_request: POST /rest/api/3/project/DEV/archive can delete or replace records, or is not known to be harmless. It needs a catalog with ALLOW_DELETE: ATTACH '<site>' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])` |
 | 13 | `DELETE` without `WHERE` | `DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that` |
 | 14 | status that cannot be reached | `SUP-7 cannot go from 'To Do' to 'Done' in one step. Its workflow allows now: 'In Progress'. Nothing was sent` |
-| 15 | several ways to a status | `2 transitions lead SUP-7 to 'Done': 'Close' (31), 'Reject' (41). Choose one: SELECT * FROM jira_request('jw', 'POST', '/rest/api/3/issue/SUP-7/transitions', body := '{"transition": {"id": "31"}}')` |
+| 15 | several ways to a status | `2 transitions lead SUP-7 to 'Done': 'Close' (31), 'Reject' (41). Nothing was sent. Choose one: SET jira_transition = 'Close', then run the UPDATE again` |
 | 16 | some rows rejected | `Jira rejected 1 of 4 changes; 3 were applied and stay applied (Jira has no rollback). First rejected: insert of row 3 ('Seal leaks above 8 bar'): Issue Type: Specify a valid issue type. See jira_last_commit()` |
 | 17 | user name that is not unique, or unknown | `UPDATE issues.assignee: no active user is named 'Nobody Of That Name'. Write {'id': '<account id>'}; the ids are in the table users` (or `2 active users are named ...`) |
 | 18 | formatting would be lost | `UPDATE issues.description: the text of DEV-4 has formatting (lists, links, mentions, ...) that plain text would delete. Nothing was staged. Attach with RICH_TEXT 'adf' to write the document, or SET jira_overwrite_formatting = true` |
@@ -516,7 +517,7 @@ DuckDB adds its prefix (`Binder Error: `, `Failed to commit: `). `<...>` is fill
 The ATTACH in 10 to 12 repeats every option of the present one (`PROJECTS`, `RICH_TEXT`) in this order: a copied line must not widen what the user had
 limited. 12 is about `jira_request`, which `PROJECTS` does not bind, but repeats it all the same.
 
-Also with fixed texts: `status` in an INSERT (`INSERT issues.status: a new issue starts in the first status of its workflow. Leave status out and
+The texts of COMMIT, of the caps and of values that cannot be written are in writes.md (P-10, P-21). Also with fixed texts: `status` in an INSERT (`INSERT issues.status: a new issue starts in the first status of its workflow. Leave status out and
 UPDATE it after COMMIT`), an unknown secret, the used-up quota, a lost answer, a wrong ATTACH option, a search with `warnings`, issues that Jira could not deliver, an id with another name (§8). DuckDB's own
 cast errors come before the extension is asked; the README explains them (§4).
 
@@ -552,10 +553,10 @@ On the test project, through `guard.py`. "First" is the slice that must not star
 | M-20 | 3 | Sprints of a team-managed board (`simple`) | `/board/<id>/sprint` with sprints switched on and off |
 | M-13 | 5 | Service account: Bearer at the gateway, `/_edge/tenant_info`, wrong token, scopes for the Agile API | `/myself`, `search/jql`, `/board` through the gateway |
 | M-14 | 5 | Browser login: PKCE, rotation, `localhost` as redirect, and the gateway's answer to an expired token: the library renews after a 401, not after a 403 | one login by hand, one refresh |
-| M-5 | 6 | The marker: properties of a create, of a comment and of a worklog; how long until a search shows the issue with it | `issue/bulk`, `/comment`, `/worklog` with `properties`; `search/jql` with `properties=["duckdb-jira"]` |
+| M-5 | 6 | The marker: answered by J-49 and J-120 | |
 | M-6 | 6 | `notifyUsers=false` without the right: refused (status, text), parameter ignored, or edit ignored? The same for a worklog. With the right: are there really no mails? | `PUT /issue/<id>?notifyUsers=false` as a normal user, then read |
-| M-7 | 6 | `returnIssue=true` | `PUT /issue/<id>?returnIssue=true`: status, body, are the values the stored ones |
-| M-10 | 6 | Transitions with required fields; `transition` inside a create; `sprint` as a number in an edit | `GET transitions?expand=transitions.fields`; `issue/bulk` with `transition` |
+| M-7 | 6 | `returnIssue=true`: answered by J-48 | |
+| M-10 | 6 | Transitions with fields, `sprint` as a number: answered by J-121, J-122 and J-125, but for a transition with a screen | writes.md, M-W9 |
 | M-15 | 6 | Hidden issues and fields; edit and delete without the right | second user: search, `bulkfetch`, `/field`, `PUT`, `DELETE` |
 | M-18 | 7 | A moved issue: id, `updated`, old key in JQL and `bulkfetch` | move by hand between two test projects |
 | M-25 | 7 | From 11 January 2027 `WAS` and `CHANGED` look back one year by default *(doc)*. Is an older range an error, a warning, or silently shorter? | `status CHANGED AFTER "2025-01-01"` |
@@ -564,14 +565,15 @@ On the test project, through `guard.py`. "First" is the slice that must not star
 
 If a measurement of slice 2 cannot be made in time, its filter is not sent, and the slice goes on. Only M-11 can change the design of a scan.
 The second user with few rights (M-6, M-15) is set up when writing is built. Until then the reading part of `limited_user` is "mock-verified, site open"; the read-only
-release does not wait for it.
+release does not wait for it. (Outdated: writing is built, and the first release includes it.)
 
 ## 14. Slices
 
 Each slice: story red, then unit, mock and live tests, both DuckDB lines, loadable in a stock CLI, sanitizers.
 
-**Stories grow.** A story file holds its final text from the start. Parts that need a later slice stand between the comment lines `#= from slice 3` (or
-`#= only slice 1-2`) and `#= end`. `scripts/story_slice.py` copies the stories without them for the slice named in `test/sql/SLICE`; `make test_stories` runs the copies. Whoever starts a slice raises the number, and the new parts are its
+**Stories grow.** A story file holds its final text from the start. Parts that need a slice stand between a comment line `#= from slice 3`,
+`#= needs slices 6 7` (both) or `#= only slice 1-2` (until slice 3 is there) and `#= end`. `test/sql/SLICE` lists the finished slices, in any set: `1 2 3 4 7` is the
+mirror without the writes. `scripts/story_slice.py` copies the stories without the parts of the others; `make test_stories` runs the copies. Whoever starts a slice adds its number, and the new parts are its
 first red. After slice 7 the marks go.
 
 | # | Slice | Stories | Unit and mock | Live |
@@ -580,12 +582,16 @@ first red. After slice 7 the marks go.
 | 1 | `api_token`, `jira_ping`, ATTACH, fields, `issues` (ways A and C), `jira_describe`, `jira_refresh_metadata`, `jira_adf_text`, `RICH_TEXT 'adf'` for reading, `jira_conversion_failures`, `jira_request` GET | `first_five_minutes`, `quality_engineer` | blocks, bitmap, decoding of each kind; revoked login, dropped, 429, missing and repeated ids, `issueErrors`, `warnings`, `PROJECTS` on every way | M-2, M-11, M-12 |
 | 2 | Filters, `jira_query`, way B, `jira_approximate_count` | `support_lead` | rows equal with pushdown on and off for random filters | M-3, M-4, M-16, M-21 to M-23 |
 | 3 | `projects`, `users`, `versions`, `components`, `boards`, `sprints` | `scrum_master`, `limited_user` (reading) | paging, boards without sprints, 403 | M-17, M-20 |
-| 4 | `comments`, `worklogs`, `changelog`; README as a test, community descriptor. **Read-only release** | `flow_analyst` | issues with more comments than fit; both changelogs | M-8, M-9, M-19 |
+| 4 | `comments`, `worklogs`, `changelog`; README as a test, community descriptor. **Read-only release** (not made: the first release includes writing) | `flow_analyst` | issues with more comments than fit; both changelogs | M-8, M-9, M-19 |
 | 5 | Spike S-2; `service_account`, `oauth_client_credentials`, `oauth_authorization_code`, `jira_login` | logins in `mock/e2e` with a stock CLI | OAuth endpoints of the mock; §11 | M-13, M-14 |
-| 6 | Writes, `jira_last_commit`, transitions, comments, worklogs, deletes, writing `jira_request`, `RICH_TEXT 'adf'` for writing | `team_writes`, `workflow_rules`, `bulk_import`, `limited_user` (writing) | flush as a pure state machine; workflows with no, one and several ways; both answers to a silent edit without the right; changes between staging and COMMIT; every row of the lost-answer table | M-5, M-6, M-7, M-10, M-15 |
+| 6 | Writes, `jira_last_commit`, transitions, comments, worklogs, links, deletes, writing `jira_request`, `RICH_TEXT 'adf'` for writing | `team_writes`, `workflow_rules`, `bulk_import`, `bulk_update`, `quality_engineer` and `limited_user` (writing) | flush as a pure state machine; workflows with no, one and several ways; both answers to a silent edit without the right; changes between staging and COMMIT; every row of the lost-answer table | M-5, M-6, M-7, M-10, M-15 |
 | 7 | `jira_sync` (may come before 6) | `mirror_a_project`, `nightly_mirror` (with 6) | lag, clock change, moved, deleted, guard, two runs at once, a change during a load longer than the overlap, lost permission, `issueErrors` for a missing id | M-9, M-18, M-25 |
 | 8 | Performance: first page with rows, block sizes, streams, parallel PUTs, Top-N if agreed; `docs/perf.md`; Claude Code skills | all, with async on and off | 100,000 and 1 million issues at 0, 50 and 200 ms | M-1, M-2, M-24 |
 | 9 | Data Center | stories against the mock's Data Center mode | REST v2 | open until there is a token |
+
+**Slice 5 comes right after the writes and `jira_sync`** (asked for on 2026-12-25): a user signs in with `CALL jira_login(...)` in the browser, and everything runs with that user's own rights, without an
+API token. It has to show, besides the table above: reading, writing and `jira_sync` with such a login; the scope for writing; a token that expires during a long scan, a COMMIT or a mirror run;
+and that a COMMIT whose token cannot be fetched says "not sent". As built, an exception while a token is fetched would be reported as a lost answer.
 
 **Data Center, prepared from slice 1:** one interface `SiteApi` builds requests; nothing else knows a path. Differences: REST v2; `/search` with
 `startAt` and `total`, without tokens or `bulkfetch`, so pages carry the fields and repeated ids are dropped; rich text is wiki text; a user's `id` is the user key; a wrong token is a
@@ -599,7 +605,7 @@ What the mock lacks, by the slice that needs it:
 | 2 | `statusCategory`, `openSprints()`, `/priority/search`, `/resolution/search`; `Compiler.resolve` must not know hidden projects (today `/jql/parse` accepts `project = HR` for the agent); a user language with translated names, and a name that is one status's translation and another's original |
 | 3 | a third board (`simple`), more projects and users than one page, `/users/search` without the right |
 | 4 | comments and worklogs in DEV (today only SUP has some, so `flow_analyst` would compare nothing with nothing); limits for comments inside an issue; paging of the bulk changelog |
-| 6 | `returnIssue`, `properties` in creates, comments, worklogs and searches; `/mypermissions`; three answers to `notifyUsers=false` without the right; workflows per issue type with no, one and several ways |
+| 6 | writes.md, §4 |
 | 5, 9 | gateway and OAuth; Data Center mode |
 
 ## 15. Work packages for slices 0 to 4
@@ -662,7 +668,7 @@ Built. What it leaves for later packages; the rest is in the code and in `docs/d
 - `test/sql/pending` holds finished tests that wait for a later slice.
 - **2D:** the rows of a search page are not checked against `PROJECTS`; way B does that itself.
 - **2E:** issues that are asked for again come last. A block is put into the listed order after its last request, not after each.
-- **Slice 6, before any write is allowed:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused.
+- **Slice 6, before any write is allowed** (`BodyMistake`, writes.md P-17)**:** `PUT issue/{key}` and a transition can carry `update.comment[{"remove": ...}]`, so `jira_request` could delete without `ALLOW_DELETE`. The body has to be read as well (`BodyRemoves`): `comment`, `worklog`, `issuelinks` and `attachment` allow only `add`. Until then a writable ATTACH is refused. (Done; a writable ATTACH is allowed.)
 - **Slice 6:** `DELETE ... RETURNING customfield_10035` (2.0.1) and `RETURNING rowid` (both lines) are internal errors of DuckDB while it plans; they need a refusal before that, with a test.
 - **Slice 6:** error texts 10 to 12 advise an ATTACH for writing, which is refused until then. So `WritingNotBuilt` says that this version cannot write. The final texts wait in `test/sql/pending` and, marked, in two stories.
 
@@ -709,5 +715,5 @@ What the mock offers and lacks:
 
 ## 16. Not built
 
-Attachments as bytes, versions, sprints and boards as writable tables, writing issue links, changing or deleting comments and worklogs, moving issues, Jira
-Service Management. `jira_request` reaches most of them.
+Attachments as bytes, versions, sprints and boards as writable tables, deleting issue links, changing or deleting comments and worklogs, moving issues, Jira
+Service Management. `jira_request` reaches most of them, but it sends JSON only: attachments cannot be uploaded.

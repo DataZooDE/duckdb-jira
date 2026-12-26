@@ -213,3 +213,44 @@ TEST_CASE("any JSON is read without a crash", "[adf][property]") {
 		CHECK(AdfToText(Doc(n), out));
 	}
 }
+
+TEST_CASE("plain text is what a text can replace without loss", "[adf]") {
+	const std::string hard_break = R"({"type":"hardBreak"})";
+	const std::string plain_text = R"({"type":"text","text":"a"})";
+	for (auto &plain :
+	     {std::string("null"), std::string(""), std::string("\"a text field\""), Doc(""), Doc(Para("a")),
+	      Doc(R"({"type":"paragraph"})"), Doc(Para("a") + "," + Para("b")),
+	      Doc(Node("paragraph", plain_text + "," + hard_break + "," + plain_text)),
+	      Doc(R"({"type":"paragraph","attrs":{"localId":"1"},"content":[{"type":"text","text":"a","marks":[]}]})"),
+	      Adf("a \"b\" \\ c\n\n\nd\n")}) {
+		INFO(plain);
+		CHECK(IsPlainText(plain));
+	}
+	for (auto &rich : {
+	         Doc(R"({"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"a"}]})"),
+	         Doc(Node("bulletList", Node("listItem", Para("a")))),
+	         Doc(Para("a") + R"(,{"type":"rule"})"),
+	         Doc(Node("paragraph", R"({"type":"text","text":"a","marks":[{"type":"strong"}]})")),
+	         Doc(Node(
+	             "paragraph",
+	             R"({"type":"text","text":"a","marks":[{"type":"link","attrs":{"href":"https://example.com"}}]})")),
+	         Doc(Node("paragraph", R"({"type":"mention","attrs":{"id":"5b","text":"@Ben"}})")),
+	         Doc(Node("paragraph", R"({"type":"emoji","attrs":{"shortName":":fire:"}})")),
+	         Doc(Node("paragraph", R"({"type":"inlineCard","attrs":{"url":"https://example.com"}})")),
+	         Doc(R"({"type":"paragraph","marks":[{"type":"alignment","attrs":{"align":"center"}}]})"),
+	         Doc(R"({"type":"paragraph","attrs":{"indent":1}})"),
+	         Doc(R"({"type":"mediaSingle","content":[{"type":"media","attrs":{"id":"x"}}]})"),
+	         Doc(Node("paragraph", Para("nested"))),
+	         Doc(R"({"type":"paragraph","content":"a"})"),
+	         Doc(R"("a")"),
+	         std::string(R"({"type":"doc","content":{}})"),
+	         std::string(R"({"type":"paragraph"})"),
+	         std::string("{}"),
+	         std::string("[]"),
+	         std::string("7"),
+	         std::string("{\"type\":\"doc\""),
+	     }) {
+		INFO(rich);
+		CHECK_FALSE(IsPlainText(rich));
+	}
+}

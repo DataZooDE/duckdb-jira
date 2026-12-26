@@ -1,0 +1,225 @@
+# name: test/sql/mock/write_links.test
+# description: INSERT INTO links: the direction as the table reads, sent at COMMIT, never twice
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT r->'body' AS body FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE (r->>'method') = 'POST' AND (r->>'path') LIKE '%/issueLink';
+
+statement ok
+CREATE MACRO links_of(k) AS TABLE
+SELECT issue_key, relation, linked_issue_key FROM jw.links WHERE issue_key = k;
+
+statement ok
+CREATE TABLE before AS SELECT issue_key, relation, linked_issue_key FROM jw.links;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- the outward and the inward phrase, and one that reads the same from both ends
+
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-3'), ('dev-4', 'Is Caused By', 'DEV-2'), ('DEV-6', 'relates to', 'SUP-1');
+----
+3
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM writes();
+----
+3
+
+query IIIIIII
+SELECT seq, table_name, op, key, status, verification, error_message FROM jira_last_commit() ORDER BY seq;
+----
+1	links	insert	DEV-4	applied	matched	NULL
+2	links	insert	DEV-4	applied	matched	NULL
+3	links	insert	DEV-6	applied	matched	NULL
+
+# from both ends
+query III
+SELECT issue_key, relation, linked_issue_key FROM jw.links EXCEPT SELECT * FROM before ORDER BY ALL;
+----
+DEV-2	causes	DEV-4
+DEV-3	is blocked by	DEV-4
+DEV-4	blocks	DEV-3
+DEV-4	is caused by	DEV-2
+DEV-6	relates to	SUP-1
+SUP-1	relates to	DEV-6
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-1', 'is blocked by', 'DEV-4');
+
+query III
+SELECT * FROM links_of('DEV-4') WHERE linked_issue_key = 'DEV-1';
+----
+DEV-4	blocks	DEV-1
+
+# --- a lost answer: sent once, settled by the links of the issue
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issueLink", "method": "POST", "drop": "after"}]');
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-5', 'duplicates', 'DEV-4');
+
+query III
+SELECT status, verification, id IS NOT NULL FROM jira_last_commit();
+----
+applied	matched	true
+
+query II
+SELECT (SELECT count(*) FROM writes()), (SELECT count(*) FROM links_of('DEV-5') WHERE relation = 'duplicates' AND linked_issue_key = 'DEV-4');
+----
+1	1
+
+# one that was there before is there, whatever became of the request: Jira makes no second one
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issueLink", "method": "POST", "drop": "before"}]');
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-5', 'duplicates', 'DEV-4');
+
+query III
+SELECT (SELECT count(*) FROM writes()), (SELECT status FROM jira_last_commit()), (SELECT verification FROM jira_last_commit());
+----
+1	applied	matched
+
+# --- what is refused
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'follows', 'DEV-6');
+----
+Invalid Input Error: INSERT links: no link type has the relation 'follows'. The relations of this site are: 'blocks', 'is blocked by', 'relates to', 'duplicates', 'is duplicated by', 'causes', 'is caused by'
+
+# two kinds of link with one phrase: nobody can know which is meant
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issueLinkType", "set": {"issueLinkTypes": [{"name": "Blocks", "outward": "blocks", "inward": "is blocked by"}, {"name": "Dependency", "outward": "needs", "inward": "blocks"}]}}]');
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+----
+Invalid Input Error: INSERT links: the relation 'blocks' is ambiguous: Blocks (outward) and Dependency (inward) have it. Make this link with jira_request
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issueLinkType", "set": {"issueLinkTypes": []}}]');
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+----
+IO Error: INSERT links: this site names no link types. Issue linking is switched off, or this login may not see them
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-4');
+----
+Invalid Input Error: INSERT links: DEV-4 cannot be linked to itself
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-999');
+----
+Invalid Input Error: INSERT links: issue 'DEV-999' does not exist, or secret 'j' may not see it
+
+statement error
+INSERT INTO jw.links (issue_key, linked_issue_key) VALUES ('DEV-4', 'DEV-6');
+----
+Binder Error: INSERT INTO links needs issue_key or issue_id, relation, and linked_issue_key or linked_issue_id; relation is missing
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', NULL);
+----
+Invalid Input Error: INSERT INTO links needs issue_key or issue_id, relation, and linked_issue_key or linked_issue_id; linked_issue_key is NULL in row 1
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key, direction) VALUES ('DEV-4', 'blocks', 'DEV-6', 'inward');
+----
+Binder Error: INSERT links.direction: cannot be written; INSERT INTO links takes issue_key or issue_id, relation, and linked_issue_key or linked_issue_id
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+# both ends change, so both must be among them
+statement error
+INSERT INTO dev.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'SUP-1');
+----
+Invalid Input Error: INSERT links: this catalog is attached with PROJECTS ['DEV'], and SUP-1 is not in them
+
+statement error
+UPDATE jw.links SET relation = 'blocks';
+----
+Binder Error: Jira links can only be inserted here. To change one, delete it and insert it anew: jira_request('<catalog>', 'DELETE', '/rest/api/3/issueLink/<id>'), in a catalog with ALLOW_DELETE
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# the other end leaves PROJECTS before COMMIT
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO dev.links (issue_key, relation, linked_issue_key) VALUES ('DEV-1', 'relates to', 'DEV-6');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-6", "to": "SUP"}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was not sent; none was applied. First: link of DEV-1: DEV-6 is now in project SUP. See jira_last_commit()
+
+query I
+SELECT count(*) FROM writes();
+----
+0

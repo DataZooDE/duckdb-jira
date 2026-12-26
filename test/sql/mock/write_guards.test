@@ -1,0 +1,555 @@
+# name: test/sql/mock/write_guards.test
+# description: what writes refuse before anything is sent: missing and read-only columns, DEFAULT VALUES, RETURNING, MERGE, projects, users, limits, deletes, formatting
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['SUP']);
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT * FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE (r->>'method') IN ('PUT', 'DELETE')
+   OR (r->>'method') = 'POST' AND (r->>'path') NOT LIKE '%fetch' AND (r->>'path') NOT LIKE '%/jql' AND (r->>'path') NOT LIKE '/__mock/%';
+
+# --- the columns that every new issue needs
+
+statement error
+INSERT INTO jw.issues (project, issue_type) VALUES ({'key': 'DEV'}, {'name': 'Task'});
+----
+Binder Error: INSERT INTO issues needs project, issue_type and summary; summary is missing
+
+statement error
+INSERT INTO jw.issues (summary) VALUES ('x');
+----
+Binder Error: INSERT INTO issues needs project, issue_type and summary; project and issue_type are missing
+
+statement error
+INSERT INTO jw.issues DEFAULT VALUES;
+----
+Binder Error: INSERT INTO issues needs project, issue_type and summary; project, issue_type and summary are missing
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'a'), (NULL, {'name': 'Task'}, 'b');
+----
+Invalid Input Error: INSERT INTO issues needs project, issue_type and summary; project is NULL in row 2
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, NULL, 'a');
+----
+Invalid Input Error: INSERT INTO issues needs project, issue_type and summary; issue_type is NULL in row 1
+
+# --- columns that an INSERT cannot set
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, status) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', {'name': 'Done'});
+----
+Binder Error: INSERT issues.status: a new issue starts in the first status of its workflow. Leave status out and UPDATE it after COMMIT
+
+statement error
+INSERT INTO jw.issues (key, project, issue_type, summary) VALUES ('DEV-1', {'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Binder Error: INSERT issues.key: Jira sets this column itself
+
+statement error
+INSERT INTO jw.issues (id, project, issue_type, summary) VALUES ('1', {'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Binder Error: INSERT issues.id: Jira sets this column itself
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, created) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x', now());
+----
+Binder Error: INSERT issues.created: Jira sets this column itself
+
+# every column of a SELECT * as well
+statement error
+INSERT INTO jw.issues SELECT * FROM jw.issues LIMIT 1;
+----
+Binder Error: INSERT issues.id: Jira sets this column itself
+
+# --- a priority is never NULL in Jira (J-130)
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary, priority) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'No priority', NULL);
+----
+Invalid Input Error: INSERT issues.priority: a new issue always gets a priority, so it cannot be NULL (row 1). Leave the column out for Jira's default, or name one, such as {'name': 'Medium'}
+
+# --- a project that is not there, not among PROJECTS, or named wrongly
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'NOSUCH'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: project 'NOSUCH' does not exist, or secret 'j' may not see it
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'id': '10001', 'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: the project with the key 'DEV' has the id 10000, not 10001
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'id': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: 'DEV' is not the id of a project
+
+statement error
+INSERT INTO sup.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: this catalog is attached with PROJECTS ['SUP'], and DEV is not among them
+
+statement error
+INSERT INTO sup.issues (project, issue_type, summary) VALUES ({'id': '10000'}, {'name': 'Task'}, 'x');
+----
+Invalid Input Error: INSERT issues.project: this catalog is attached with PROJECTS ['SUP'], and project 10000 is not among them
+
+# --- RETURNING, MERGE, ON CONFLICT
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x') RETURNING key;
+----
+Binder Error: RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
+
+statement error
+MERGE INTO jw.issues t USING (SELECT 'DEV-1' AS key) s ON t.key = s.key WHEN MATCHED THEN UPDATE SET summary = 'merged';
+----
+Binder Error: MERGE and ON CONFLICT are not supported on Jira. UPDATE the issues that exist (UPDATE ... FROM), then INSERT the others (WHERE NOT EXISTS ...)
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x') RETURNING *;
+----
+Binder Error: RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
+
+foreach what * key 1
+
+statement error
+UPDATE jw.issues SET summary = 'x' WHERE key = 'DEV-4' RETURNING ${what};
+----
+Binder Error: RETURNING is not supported on Jira. After COMMIT see jira_last_commit()
+
+endloop
+
+# (rowid is unknown to a DELETE of DuckDB 1.5)
+foreach what * key 1
+
+statement error
+DELETE FROM jd.issues WHERE key = 'DEV-4' RETURNING ${what};
+----
+Binder Error: RETURNING is not supported on Jira. After COMMIT see jira_last_commit()
+
+endloop
+
+# columns that DuckDB (1.5: always, 2.0: but for a DELETE) does not know after RETURNING; never an internal error
+statement error
+UPDATE jw.issues SET summary = 'x' RETURNING customfield_10016;
+----
+<REGEX>:Binder Error: (RETURNING is not supported on Jira\. After COMMIT see jira_last_commit\(\)|Referenced column "(customfield_10016|rowid)" not found in FROM clause).*
+
+statement error
+UPDATE jw.issues SET summary = 'x' RETURNING rowid;
+----
+<REGEX>:Binder Error: (RETURNING is not supported on Jira\. After COMMIT see jira_last_commit\(\)|Referenced column "(customfield_10016|rowid)" not found in FROM clause).*
+
+statement error
+DELETE FROM jd.issues WHERE true RETURNING customfield_10016;
+----
+<REGEX>:Binder Error: (RETURNING is not supported on Jira\. After COMMIT see jira_last_commit\(\)|Referenced column "(customfield_10016|rowid)" not found in FROM clause).*
+
+statement error
+MERGE INTO jw.issues t USING (SELECT 'DEV-1' AS key) s ON t.key = s.key WHEN MATCHED THEN DELETE RETURNING *;
+----
+Binder Error: MERGE and ON CONFLICT are not supported on Jira. UPDATE the issues that exist (UPDATE ... FROM), then INSERT the others (WHERE NOT EXISTS ...)
+
+# DuckDB finds that there is no key to conflict with before it asks us
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x') ON CONFLICT DO NOTHING;
+----
+<REGEX>:.*(MERGE and ON CONFLICT are not supported on Jira\. UPDATE the issues that exist \(UPDATE \.\.\. FROM\), then INSERT the others \(WHERE NOT EXISTS \.\.\.\)|There are no UNIQUE/PRIMARY KEY constraints).*
+
+# --- the most changes of a transaction, over all its statements
+
+statement ok
+SET jira_max_write_rows = 3;
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'DEV'}, {'name': 'Task'}, 'x' || i FROM range(5) t(i);
+----
+Invalid Input Error: This transaction would send 5 changes to Jira; jira_max_write_rows allows 3. Narrow the statement, or SET jira_max_write_rows = 5
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) SELECT {'key': 'DEV'}, {'name': 'Task'}, 'x' || i FROM range(3) t(i);
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'y');
+----
+Invalid Input Error: This transaction would send 4 changes to Jira; jira_max_write_rows allows 3. Narrow the statement, or SET jira_max_write_rows = 4
+
+statement ok
+ROLLBACK;
+
+# --- columns that an UPDATE cannot set
+
+statement error
+UPDATE jw.issues SET created = now() WHERE key = 'DEV-4';
+----
+Binder Error: UPDATE issues.created: Jira sets this column itself
+
+statement error
+UPDATE jw.issues SET key = 'DEV-400' WHERE key = 'DEV-4';
+----
+Binder Error: UPDATE issues.key: Jira sets this column itself
+
+statement error
+UPDATE jw.issues SET summary = 'x', id = 1 WHERE key = 'DEV-4';
+----
+Binder Error: UPDATE issues.id: Jira sets this column itself
+
+statement error
+UPDATE jw.issues SET project = {'key': 'SUP'} WHERE key = 'DEV-4';
+----
+Binder Error: UPDATE issues.project: moving an issue is not supported; move it in Jira
+
+# --- values that are refused, with nothing staged
+
+statement error
+UPDATE jw.issues SET assignee = {'name': NULL} WHERE key = 'DEV-4';
+----
+Invalid Input Error: UPDATE issues.assignee: the struct has neither id nor name (a subquery that finds nothing gives NULL). Check the lookup, or set assignee = NULL to clear the field
+
+statement error
+UPDATE jw.issues SET sprint = {'name': ['DEV Sprint 2']} WHERE key = 'DEV-4';
+----
+Invalid Input Error: UPDATE issues.sprint: write the id of one sprint, {'id': ['12']}; the ids are in the table sprints
+
+# --- users by name: one active user must show it
+
+statement error
+UPDATE jw.issues SET assignee = {'name': 'Former Colleague'} WHERE key = 'DEV-4';
+----
+Invalid Input Error: UPDATE issues.assignee: no active user is named 'Former Colleague'. Write {'id': '<account id>'}; the ids are in the table users
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"add_users": ["Sam Doe", "Sam Doe"]}');
+
+statement error
+UPDATE jw.issues SET assignee = {'name': 'Sam Doe'} WHERE key = 'DEV-4';
+----
+Invalid Input Error: UPDATE issues.assignee: 2 active users are named 'Sam Doe'. Write {'id': '<account id>'}; the ids are in the table users
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"browse_users": false}');
+
+statement error
+UPDATE jw.issues SET assignee = {'name': 'Priya Raman'} WHERE key = 'DEV-4';
+----
+Invalid Input Error: UPDATE issues.assignee: secret 'j' may not list the users, so 'Priya Raman' cannot be looked up. Write {'id': '<account id>'}; it is in assignee.id and reporter.id of the issues of that user
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"browse_users": true}');
+
+# --- only issues can be changed
+
+statement error
+UPDATE jw.comments SET created = now();
+----
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+statement error
+DELETE FROM jd.comments WHERE true;
+----
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+statement error
+UPDATE jw.worklogs SET created = now();
+----
+Binder Error: Jira worklogs can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/worklog/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+statement error
+DELETE FROM jd.worklogs WHERE true;
+----
+Binder Error: Jira worklogs can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/worklog/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+statement error
+DELETE FROM jd.projects WHERE true;
+----
+Binder Error: DELETE projects is not supported on an attached Jira site; change projects in Jira
+
+statement error
+DELETE FROM jd.users WHERE true;
+----
+Binder Error: DELETE users is not supported on an attached Jira site; change users in Jira
+
+statement error
+DELETE FROM jd.versions WHERE true;
+----
+Binder Error: DELETE versions is not supported on an attached Jira site; change versions in Jira
+
+statement error
+DELETE FROM jd.components WHERE true;
+----
+Binder Error: DELETE components is not supported on an attached Jira site; change components in Jira
+
+statement error
+DELETE FROM jd.boards WHERE true;
+----
+Binder Error: DELETE boards is not supported on an attached Jira site; change boards in Jira
+
+statement error
+DELETE FROM jd.sprints WHERE true;
+----
+Binder Error: DELETE sprints is not supported on an attached Jira site; change sprints in Jira
+
+statement error
+DELETE FROM jd.changelog WHERE true;
+----
+Binder Error: DELETE changelog is not supported on an attached Jira site; change changelog in Jira
+
+statement error
+UPDATE jw.projects SET name = 'x';
+----
+Binder Error: UPDATE projects is not supported on an attached Jira site; change projects in Jira
+
+# --- DELETE needs a catalog that allows it, and a WHERE of its own
+
+statement error
+DELETE FROM sup.issues WHERE key = 'SUP-1';
+----
+<REGEX>:.*Binder Error: 'sup' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS sup_delete \(TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS \['SUP'\]\).*
+
+statement error
+EXPLAIN DELETE FROM jw.issues WHERE key = 'SUP-1';
+----
+'jw' does not allow deletes
+
+statement error
+TRUNCATE jw.issues;
+----
+'jw' does not allow deletes
+
+statement ok
+CREATE TABLE done AS SELECT 'DEV-4' AS key;
+
+foreach mode enable disable
+
+statement ok
+PRAGMA ${mode}_optimizer;
+
+statement error
+DELETE FROM jd.issues;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+statement error
+TRUNCATE jd.issues;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+statement error
+EXPLAIN DELETE FROM jd.issues;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+statement error
+PREPARE d AS DELETE FROM jd.issues;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+statement error
+DELETE FROM jd.issues USING done;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+statement error
+DELETE FROM jd.issues USING (SELECT * FROM done WHERE key = 'DEV-4') d;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+statement error
+DELETE FROM jd.issues USING jd.issues other;
+----
+Binder Error: DELETE without WHERE would delete every issue you can see, and Jira cannot restore them; write WHERE true if you mean that
+
+endloop
+
+statement ok
+PRAGMA enable_optimizer;
+
+# --- the most deletes of a transaction, over all its statements
+
+statement ok
+SET jira_max_delete_rows = 3;
+
+statement error
+DELETE FROM jd.issues WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8', 'DEV-9');
+----
+Invalid Input Error: This transaction would delete 4 issues in Jira; jira_max_delete_rows allows 3. Narrow the WHERE clause, or SET jira_max_delete_rows = 4
+
+# WHERE true is said on purpose, and then the limit still holds
+statement error
+DELETE FROM jd.issues WHERE true;
+----
+<REGEX>:.*This transaction would delete [0-9]{2} issues in Jira; jira_max_delete_rows allows 3\. .*
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM jd.issues WHERE key IN ('DEV-6', 'DEV-7');
+----
+2
+
+statement error
+DELETE FROM jd.issues WHERE key IN ('DEV-8', 'DEV-9');
+----
+Invalid Input Error: This transaction would delete 4 issues in Jira; jira_max_delete_rows allows 3. Narrow the WHERE clause, or SET jira_max_delete_rows = 4
+
+statement ok
+ROLLBACK;
+
+# an issue that a join finds twice counts once
+statement ok
+BEGIN;
+
+query I
+DELETE FROM jd.issues USING range(5) r(i) WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8');
+----
+3
+
+statement ok
+ROLLBACK;
+
+# above both limits: to follow the advice must not end in the next error
+statement ok
+SET jira_max_delete_rows = 2;
+
+statement ok
+SET jira_max_write_rows = 3;
+
+statement error
+DELETE FROM jd.issues WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8', 'DEV-9');
+----
+Invalid Input Error: This transaction would delete 4 issues in Jira; jira_max_delete_rows allows 2. Narrow the WHERE clause, or SET jira_max_delete_rows = 4 and SET jira_max_write_rows = 4
+
+statement ok
+RESET jira_max_write_rows;
+
+statement ok
+RESET jira_max_delete_rows;
+
+# both limits hold for an UPDATE and a DELETE
+statement ok
+SET jira_max_write_rows = 3;
+
+statement ok
+BEGIN;
+
+query I
+UPDATE jw.issues SET due_date = NULL WHERE key IN ('DEV-6', 'DEV-7');
+----
+2
+
+statement error
+UPDATE jw.issues SET due_date = NULL WHERE key IN ('DEV-8', 'DEV-9');
+----
+Invalid Input Error: This transaction would send 4 changes to Jira; jira_max_write_rows allows 3. Narrow the statement, or SET jira_max_write_rows = 4
+
+statement ok
+ROLLBACK;
+
+statement error
+DELETE FROM jd.issues WHERE key IN ('DEV-6', 'DEV-7', 'DEV-8', 'DEV-9');
+----
+Invalid Input Error: This transaction would send 4 changes to Jira; jira_max_write_rows allows 3. Narrow the statement, or SET jira_max_write_rows = 4
+
+statement ok
+RESET jira_max_write_rows;
+
+# --- which of the two values is right?
+
+statement error
+UPDATE jw.issues SET due_date = DATE '2027-01-01' + i::INTEGER FROM range(2) r(i) WHERE key = 'DEV-7';
+----
+Invalid Input Error: UPDATE would change DEV-7 twice: make the join match one row per issue
+
+# --- formatting that plain text would lose
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-4", "fields": {"description": {"type": "doc", "version": 1, "content": [{"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "one"}]}]}]}]}}}');
+
+statement error
+UPDATE jw.issues SET description = 'plain' WHERE key IN ('DEV-4', 'DEV-6');
+----
+Invalid Input Error: UPDATE issues.description: the text of DEV-4 has formatting (lists, links, mentions, ...) that plain text would delete. Nothing was staged. Attach with RICH_TEXT 'adf' to write the document, or SET jira_overwrite_formatting = true
+
+# the text that is there already flattens it as well
+statement error
+UPDATE jw.issues SET description = description WHERE key = 'DEV-4';
+----
+UPDATE issues.description: the text of DEV-4 has formatting
+
+# --- issues outside PROJECTS are not found
+
+query I
+UPDATE sup.issues SET due_date = NULL WHERE key = 'DEV-4';
+----
+0
+
+# --- a read-only catalog
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement error
+UPDATE j.issues SET summary = 'x';
+----
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false)
+
+statement error
+DELETE FROM j.issues;
+----
+Binder Error: 'j' does not allow deletes. To delete issues, attach the site once more: ATTACH '${JIRA_MOCK_HOST}' AS j_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true)
+
+statement error
+UPDATE j.issues SET summary = 'x' RETURNING key;
+----
+Binder Error: RETURNING is not supported on Jira. After COMMIT see jira_last_commit()
+
+statement error
+DELETE FROM j.comments;
+----
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+statement error
+INSERT INTO j.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'x');
+----
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false)
+
+# --- nothing of all this reached Jira
+
+query I
+SELECT count(*) FROM writes();
+----
+0

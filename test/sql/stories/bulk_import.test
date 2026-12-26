@@ -86,14 +86,14 @@ SELECT count(*) FROM imported m JOIN j.issues i ON i.key = m.key JOIN defects d 
 ----
 3
 
-# only the rejected row again, corrected
+# only what is not in Jira again, corrected: a row that was skipped would be sent again too
 statement ok
 UPDATE defects SET type = 'Bug' WHERE defect = 'D-1003';
 
 statement ok
 INSERT INTO jw.issues (project, issue_type, summary, labels)
 SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': type}, title, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-bulk-import']
-FROM defects WHERE defect IN (SELECT defect FROM imported WHERE status = 'rejected');
+FROM defects WHERE defect IN (SELECT defect FROM imported WHERE status IN ('rejected', 'skipped'));
 
 # every defect is there exactly once
 query II

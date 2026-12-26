@@ -1,5 +1,5 @@
-// The table links. Jira lists no links for a site: the issues are listed first, and a block of issues brings all links of
-// each in the field issuelinks (J-53, J-67). A link is a row for each of its ends whose issue is read.
+// The table links. Jira lists no links for a site: the issues are listed first, and a block of issues brings all links
+// of each in the field issuelinks (J-53, J-67). A link is a row for each of its ends whose issue is read.
 #include "jira_register.hpp"
 
 #include "jira_decode.hpp"
@@ -75,7 +75,7 @@ struct Batch {
 
 // ------------------------------------------------------------------ reading a block of issues
 
-struct LinkBind : public TableFunctionData {
+struct LinkBind : public FixedTableBind {
 	IssueScanBind issues; //!< which ones are read
 };
 
@@ -84,7 +84,7 @@ struct Reading : public Fetching {
 	Reading(ClientContext &context, const shared_ptr<Site> &site, const LinkBind &bind, Asked asked,
 	        const vector<ColumnIndex> &indexes)
 	    : Fetching(site, bind.issues.attached.options.projects, asked), context(context) {
-		fields = {"project", "issuelinks"}; // the project also for project_key
+		fields = {"project", "issuelinks"};                          // the project also for project_key
 		rule = BlockRule {ISSUES_OF_ANY_FIELD, ISSUES_OF_ANY_FIELD}; // issuelinks allows no more (J-66)
 		std::unordered_set<idx_t> read;
 		for (auto &index : indexes) {
@@ -126,7 +126,8 @@ struct Reading : public Fetching {
 				vector.SetValue(at, Value(row.issue->project_key));
 				break;
 			case From::DIRECTION:
-				vector.SetValue(at, !known ? null : Value(link.direction == LinkDirection::OUTWARD ? "outward" : "inward"));
+				vector.SetValue(at,
+				                !known ? null : Value(link.direction == LinkDirection::OUTWARD ? "outward" : "inward"));
 				break;
 			case From::LINKED_ID:
 				vector.SetValue(at, !known ? null : Value(link.linked_id));
@@ -147,8 +148,8 @@ struct Reading : public Fetching {
 	}
 };
 
-//! The links of one block of issues: first the issues, then the proof of the login, if an answer lacked it. A field comes
-//! whole, and with its project: there is nothing to read after it.
+//! The links of one block of issues: first the issues, then the proof of the login, if an answer lacked it. A field
+//! comes whole, and with its project: there is nothing to read after it.
 class LinkBlock : public PageSource {
 public:
 	LinkBlock(shared_ptr<Reading> scan_p, std::vector<std::string> ids)
@@ -248,8 +249,8 @@ shared_ptr<const Metadata> ColumnsForFilters() {
 	return std::move(metadata);
 }
 
-//! What a filter on links says about the issue that shows them. Nothing follows from the other end, which PROJECTS or the
-//! login may not let us read, so it is never read in its place.
+//! What a filter on links says about the issue that shows them. Nothing follows from the other end, which PROJECTS or
+//! the login may not let us read, so it is never read in its place.
 Pred OfIssue(Pred pred) {
 	if (pred.op == PredOp::AND || pred.op == PredOp::OR) {
 		for (auto &child : pred.children) {
@@ -320,14 +321,16 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	const auto site = PresentSite(context, *bind.issues.attached.site); // the statement can be an old, prepared one
 	RequireLinking(context, *site, bind.issues.attached.options.rich_text);
 	const auto sent = SentNow(context, *site, bind.issues);
+	const auto unread = BeginUnread(context, sent);
 	if (sent.nothing) {
 		return std::move(state);
 	}
 	const auto scan = make_shared_ptr<Reading>(context, site, bind, sent.asked, input.column_indexes);
+	scan->unread = unread;
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
-	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids) {
+	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids, bool) {
 		return std::unique_ptr<PageSource>(new LinkBlock(scan, std::move(ids)));
 	});
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");

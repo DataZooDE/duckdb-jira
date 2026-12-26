@@ -1,0 +1,16 @@
+{
+  "name": "duckdb-jira",
+  "description": "Claude Code plugin for duckdb-jira: Jira Cloud in DuckDB with SQL.",
+  "owner": {
+    "name": "DataZoo GmbH",
+    "url": "https://github.com/DataZooDE"
+  },
+  "plugins": [
+    {
+      "name": "jira",
+      "source": "./plugins/jira",
+      "description": "Jira Cloud in DuckDB from SQL: skills for the jira extension: API token and ATTACH, queries with JQL pushdown, writes at COMMIT, and incremental mirrors with jira_sync.",
+      "keywords": ["duckdb", "jira", "jql", "sql", "data-engineering", "claude-code"]
+    }
+  ]
+}

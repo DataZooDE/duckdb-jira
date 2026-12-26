@@ -1,6 +1,6 @@
 # Releasing
 
-The first release is read-only. A release is a tag `vYYYY.MM.DD` on `main`; the date is chosen then.
+The first release reads, writes and keeps copies. A release is a tag `vYYYY.MM.DD` on `main`; the date is chosen then.
 
 ## Once, before the first release
 
@@ -13,6 +13,8 @@ The first release is read-only. A release is a tag `vYYYY.MM.DD` on `main`; the 
 
 - [ ] Set `JIRA_VERSION` in `src/ext/jira_extension.cpp` (it is `jira_version()`, the metadata of the built file and the
       telemetry) and `extension.version` in `docs/community/description.yml`. `make check_scripts` fails if they differ.
+- [ ] Give the Claude Code plugin the same version: `plugins/jira/.claude-plugin/plugin.json` and the frontmatter and text
+      of `plugins/jira/skills/*/SKILL.md`. `make test_skills` fails if the manifest or a frontmatter differ.
 - [ ] DuckDB versions are not set here: the build takes the tag of the `duckdb` submodule, the workflows name v2.0.1 and
       v1.5.6 (`scripts/check_duckdb_pin.sh`).
 
@@ -118,5 +120,14 @@ Say so in the release notes; none of it has been tried on a real site.
   against the mock only).
 - Archived projects.
 - Jira Data Center and Server: not supported.
+
+Of writing, in particular:
+
+- A user who does not administer the project: what Jira does with the request not to send mails (J-128), and a delete
+  that it refuses.
+- Workflows with screens, required fields or several ways to a status (J-140 to J-142).
+- Company-managed projects.
+- Comments in service desk projects (J-129); the extension refuses them.
+- Lost answers, and a 5xx to a write, and whether a 429 can follow a write that was made (J-144, J-145).
 
 What else was not seen on a real site is marked **not checked** in [assumptions.md](assumptions.md).

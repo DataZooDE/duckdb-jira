@@ -336,7 +336,7 @@ SELECT jira_mock('POST', '/__mock/reset');
 statement error
 INSERT INTO j.statuses (name) VALUES ('x');
 ----
-Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: INSERT INTO statuses is not supported on an attached Jira site; change statuses in Jira
 
 statement ok
 SELECT jira_mock('DELETE', '/__mock/requests');

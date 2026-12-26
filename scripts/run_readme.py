@@ -92,7 +92,7 @@ class Site:
     def __init__(self, home: str):
         url = os.environ["JIRA_MOCK_URL"]
         self.cli = [os.environ["CLI"], "-init", os.devnull, "-batch", "-unsigned"]
-        self.home = home
+        self.home, self.host = home, url.split("://")[1]
         # nothing of the caller's environment: its secrets, settings and agent mode would change what is shown
         self.env = {"PATH": os.environ["PATH"], "HOME": home, "TZ": "UTC", "JIRA_TOKEN": "mock-token",
                     "JIRA_MOCK_URL": url, "DATAZOO_DISABLE_TELEMETRY": "1", "DATAZOO_NO_BANNER": "1"}
@@ -166,7 +166,8 @@ def check_examples(site: Site, examples: list[dict]) -> None:
     for n, example in enumerate(examples):
         if example["kind"] == "error":
             r = site.run(setup(examples[:n]) + [example["sql"]], bail=False)
-            if flat(example["shown"]) not in flat(r.stderr):
+            said = r.stderr.replace(site.host, "acme.atlassian.net")  # an ATTACH to copy names the site
+            if flat(example["shown"]) not in flat(said):
                 raise Failure(f"line {example['line']}: another error than the page shows:\n{r.stderr or r.stdout}")
 
 

@@ -6,11 +6,13 @@
 // another login: a catalog asks PresentSite for each statement, and a Site whose secret has changed sends nothing more.
 #pragma once
 
+#include <functional>
 #include <memory>
 
 #include "datazoo/http_duckdb/paged_scan.hpp"
 #include "duckdb.hpp"
 
+#include "jira_recent.hpp"
 #include "jira_site_api.hpp"
 
 namespace duckdb {
@@ -19,8 +21,9 @@ namespace jira {
 using datazoo::http::PagedScanOptions;
 using datazoo::http::Response;
 
-class SiteNames;   // jira_names.hpp
-class SiteColumns; // jira_metadata.hpp
+class SiteNames;    // jira_names.hpp
+class SiteColumns;  // jira_metadata.hpp
+struct CommitParts; // jira_site_write.hpp
 
 struct Credentials {
 	std::string secret_name, provider, email, token;
@@ -64,7 +67,8 @@ public:
 	//! What Send checks, for the pages of a scan: an answer that is not 2xx, not JSON or for nobody throws. Nobody
 	//! reads a body before this: it replaces half characters in JSON (jira_surrogates.hpp), which would make all of it
 	//! unreadable.
-	void CheckAnswer(const Request &request, Response &answer) const;
+	//! `may_repeat` false: for a change that can have been made, so no advice to try again.
+	void CheckAnswer(const Request &request, Response &answer, bool may_repeat = true) const;
 	//! For PageSource::Failed: throws why there is no answer.
 	[[noreturn]] void NoAnswer(const Request &request, const datazoo::http::Outcome &outcome) const;
 
@@ -76,6 +80,17 @@ public:
 	SiteNames &Names();
 	//! The columns of its issues table, kept for MetadataOf; lives as long as the Site.
 	SiteColumns &Columns();
+	//! The issues that this login changed lately, through any catalog of the instance; lives as long as the Site.
+	RecentIssues &Recent();
+
+	//! The same user with the same token on the same site, whatever the names of the secrets. Two logins in one
+	//! transaction are an error: a COMMIT sends with one.
+	bool SameLogin(const Site &other) const;
+	//! Takes the login out of a text: for every text of the site after its JSON was decoded. May outlive the Site.
+	std::function<std::string(const std::string &)> Redactor() const;
+	//! For SiteWriter: everything a COMMIT reads outside of Jira. It asks for no secret, as no transaction is active
+	//! then. Throws if nothing can be sent.
+	CommitParts ForCommit(ClientContext &context) const;
 
 private:
 	std::unique_ptr<State> state;
@@ -85,6 +100,8 @@ private:
 Origin ParseSite(const string &text);
 //! What a user calls the site: its host, with a port only if it has one.
 string HostOf(const Origin &origin);
+//! On this computer, and jira_allow_insecure_loopback is on.
+bool IsTestSite(ClientContext &context, const Origin &origin);
 //! The secret as it is now.
 Credentials ReadSecret(ClientContext &context, const string &secret_name);
 shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name);

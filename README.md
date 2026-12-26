@@ -1,5 +1,5 @@
 <h1 align="center">DuckDB Jira</h1>
-<p align="center"><strong>Query Jira Cloud with SQL</strong></p>
+<p align="center"><strong>Query and change Jira Cloud with SQL</strong></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSL%201.1-blue.svg" alt="License: BSL 1.1"></a>
@@ -9,7 +9,8 @@
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
 boards, sprints, statuses, comments, worklogs, links and the history of changes are tables. You filter, join and aggregate them with
-DuckDB, and filters are sent to Jira where that cannot lose rows.
+DuckDB, and filters are sent to Jira where that cannot lose rows. You change issues with `INSERT`, `UPDATE` and `DELETE`,
+and `jira_sync` keeps a copy of issues and what belongs to them in your own database.
 
 ## Quick start
 
@@ -65,9 +66,48 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 
 `status.category` is `new`, `indeterminate` (in progress) or `done`, in every language.
 
+## Change issues
+
+An `ATTACH` is read-only until it says `READ_ONLY false`. This one writes to the project `DEV` only:
+
+<!-- runs -->
+```sql
+ATTACH 'acme.atlassian.net' AS w (TYPE jira, PROJECTS ['DEV'], READ_ONLY false);
+BEGIN;
+UPDATE w.issues SET due_date = DATE '2026-03-31' WHERE key = 'DEV-4';
+COMMIT;
+```
+
+`jira_last_commit()` says what became of each change:
+
+```sql
+SELECT key, status, verification, error_message FROM jira_last_commit();
+```
+
+```text
+┌───────┬─────────┬──────────────┬───────────────┐
+│  key  │ status  │ verification │ error_message │
+├───────┼─────────┼──────────────┼───────────────┤
+│ DEV-4 │ applied │ matched      │ NULL          │
+└───────┴─────────┴──────────────┴───────────────┘
+```
+
+Nothing is sent before `COMMIT`, and `ROLLBACK` drops it. What Jira took cannot be rolled back. New issues, deletes,
+comments and the values of each column: [writing](docs/reference.md#writing).
+
+## Claude Code plugin
+
+The repository is also a plugin marketplace for [Claude Code](https://claude.com/claude-code):
+
+```text
+/plugin marketplace add DataZooDE/duckdb-jira
+/plugin install jira@duckdb-jira
+```
+
+It adds four skills: connecting, querying, writing and mirroring. Their SQL and names are tested against the extension.
+
 ## What it does not do yet
 
-- **It only reads.** There is no `INSERT`, `UPDATE` or `DELETE`, and every `ATTACH` is read-only.
 - **Jira Cloud only**, not Jira Server or Data Center.
 - **API token only**, no OAuth or service account.
 - **No ready-made download.** It is not in any extension repository; you build it.
@@ -77,26 +117,39 @@ The data here is invented: a pump maker with the projects `DEV` and `SUP`.
 **Read**
 - Every field of your site is a column of `issues`, custom fields under their labels (`story_points`)
 - Filters run in Jira where that cannot lose rows, and `EXPLAIN` shows the JQL
-- Your own JQL with `jira_query`; any reading call of the REST API with `jira_request`
+- Your own JQL with `jira_query`; the rest of the REST API with `jira_request`
 - Large results are read in parallel, and the extension waits when Jira asks it to
+
+**Write**
+- `INSERT`, `UPDATE` and `DELETE` of issues, a new status included; `INSERT` of comments, worklogs and links
+- An `ATTACH` is read-only until you say `READ_ONLY false`; deleting needs `ALLOW_DELETE true` too
+- Nothing is sent before `COMMIT`, and `jira_last_commit()` says what became of each change. Jira has no rollback: what it
+  took stays ([writing](docs/reference.md#writing))
+
+**Keep a copy**
+- `jira_sync` brings a table of any attached DuckDB database, also a DuckLake, up to date: it reads what changed, removes
+  what was deleted, and stops before a mass deletion ([guide](docs/mirror.md))
 
 **History**
 - `changelog` has one row for each changed field, for time in status and other flow questions
 - Comments, worklogs and the links between issues are tables
 
 **Safety**
-- Read-only; the token is redacted in `duckdb_secrets()` and goes only to the site of the secret, over `https`
+- Read-only until an `ATTACH` says `READ_ONLY false`; the token is redacted in `duckdb_secrets()` and is sent only to the
+  site of the secret, over `https`
 - A value that does not fit its column is read as NULL and listed by `jira_conversion_failures()`
 
 **Tested**
 - DuckDB 2.0.1 and 1.5.6
-- Every test runs against a mock Jira, four user stories also on a real Jira Cloud site; what the mock takes for granted
+- Every test runs against a mock Jira; ten of the 13 user stories also ran on a real Jira Cloud site. What the mock takes
+  for granted
   is in [docs/assumptions.md](docs/assumptions.md)
 - The SQL examples of this page and the guides run as tests
 
 ## Contents
 
-[Quick start](#quick-start), [Install](#install), [Connect](#connect), [Examples](#examples), [Guides](#guides),
+[Quick start](#quick-start), [Change issues](#change-issues), [Claude Code plugin](#claude-code-plugin),
+[Install](#install), [Connect](#connect), [Examples](#examples), [Guides](#guides),
 [Limits](#limits), [Build and test](#build-and-test), [Telemetry](#telemetry), [License](#license)
 
 ## Install
@@ -235,7 +288,8 @@ from a support project to development and back.
 | [Tables](docs/tables.md) | the tables, the columns of `issues`, ids, lists and structs, rich text |
 | [Filters and JQL](docs/filters.md) | what is sent to Jira, how to read less, `jira_query` |
 | [History, comments and worklogs](docs/history.md) | changelog, time in status, comments, worklogs |
-| [Reference](docs/reference.md) | functions, settings, logging, limits |
+| [Keep a copy up to date](docs/mirror.md) | `jira_sync`, the nightly script, what counts as deleted |
+| [Reference](docs/reference.md) | functions, writing, settings, logging, limits |
 | [Errors](docs/errors.md) | error texts and what to do |
 
 For work on the extension: [architecture](docs/architecture.md), [design](docs/design/duckdb-layer.md),
@@ -247,6 +301,7 @@ For work on the extension: [architecture](docs/architecture.md), [design](docs/d
 - **A scan is not a snapshot**, and Jira's search lags behind its data: a filter sent to Jira can miss an issue that was
   just changed.
 - Comments, worklogs, links and history cost requests in proportion to the issues read: filter by project or issue.
+- A copy made by `jira_sync` holds what its login may see, without Jira's rights.
 
 The full list is in [the reference](docs/reference.md#limits).
 

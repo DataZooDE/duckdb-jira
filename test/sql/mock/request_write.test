@@ -1,0 +1,391 @@
+# name: test/sql/mock/request_write.test
+# description: jira_request() through catalogs that may write or delete: what each sends, and what is said without an answer
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+statement ok
+CREATE MACRO sent(m, p) AS TABLE
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE (r->>'method') = m AND (r->>'path') = p;
+
+# --- what a catalog does not send, with the ATTACH to copy
+
+statement error
+SELECT * FROM jira_request('j', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "x"}]}]}}');
+----
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS j_write (TYPE jira, SECRET j, READ_ONLY false)
+
+statement error
+SELECT * FROM jira_request('jw', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+Binder Error: 'jw' does not allow deletes. To delete issues, attach the site once more: ATTACH '${JIRA_MOCK_HOST}' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])
+
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+Binder Error: jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless. It needs a catalog with ALLOW_DELETE: ATTACH '${JIRA_MOCK_HOST}' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])
+
+# a body cannot delete, also not with a key given twice
+
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-2', body := '{"update": {"comment": [{"remove": {"id": "1"}}]}}');
+----
+Binder Error: jira_request: PUT /rest/api/3/issue/DEV-2: update.comment may only add: anything else removes or replaces what is there. It needs a catalog with ALLOW_DELETE: ATTACH '${JIRA_MOCK_HOST}' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])
+
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-2', body := '{"update": {}, "update": {"comment": [{"remove": {"id": "1"}}]}}');
+----
+Binder Error: jira_request: PUT /rest/api/3/issue/DEV-2: the body names 'update' twice, and Jira may read the other one. It needs a catalog with ALLOW_DELETE: ATTACH '${JIRA_MOCK_HOST}' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])
+
+statement error
+SELECT * FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-2', body := '{"fields": {"issuelinks": []}}');
+----
+Binder Error: jira_request: PUT /rest/api/3/issue/DEV-2: fields.issuelinks replaces what is there; add with update.issuelinks. It needs a catalog with ALLOW_DELETE: ATTACH '${JIRA_MOCK_HOST}' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV'])
+
+# none of these arrived
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE r->>'method' IN ('PUT', 'DELETE') OR (r->>'path') LIKE '%/comment';
+----
+0
+
+# the line of the error, copied
+
+statement ok
+ATTACH '${JIRA_MOCK_HOST}' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['DEV']);
+
+# --- a change is sent at once; ROLLBACK does not take it back
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+query III
+SELECT http_status, map_contains(headers, 'content-type'), body->>'$.id' IS NOT NULL FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "sent by jira_request"}]}]}}');
+----
+201	true	true
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(body->'$.comments', '["json"]')) AS c FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-2/comment'))
+WHERE jira_adf_text(c->'$.body') = 'sent by jira_request';
+----
+1
+
+# --- EXPLAIN and PREPARE send nothing; each EXECUTE sends once
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+EXPLAIN SELECT * FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "explained"}]}]}}');
+----
+physical_plan	<REGEX>:.*POST /rest/api/3/issue.*
+
+statement ok
+PREPARE twice AS SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "prepared"}]}]}}');
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+0
+
+query I
+EXECUTE twice;
+----
+201
+
+query I
+EXECUTE twice;
+----
+201
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+2
+
+# a prepared statement asks the catalog again when it runs
+
+statement ok
+DETACH jw;
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j);
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+EXECUTE twice;
+----
+Binder Error: 'jw' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS jw_write (TYPE jira, SECRET j, READ_ONLY false)
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+0
+
+statement ok
+DETACH jw;
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+# --- the issue that was changed is seen at once, although the search lags
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"index_lag": 600}');
+
+query I
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-3', body := '{"fields": {"labels": ["by-request"]}}');
+----
+204
+
+query I
+SELECT key FROM jw.issues WHERE list_contains(labels, 'by-request');
+----
+DEV-3
+
+# --- an answer that is lost: not sent again, and the change may have been made
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-4", "method": "PUT", "drop": "after"}]');
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-4', body := '{"fields": {"labels": ["lost-answer"]}}');
+----
+IO Error: Jira did not answer PUT /rest/api/3/issue/DEV-4: the answer of 127.0.0.1 ends in the middle. The change may have been made: look before you run it again
+
+query I
+SELECT * FROM sent('PUT', '/rest/api/3/issue/DEV-4');
+----
+1
+
+query I
+SELECT key FROM jw.issues WHERE list_contains(labels, 'lost-answer');
+----
+DEV-4
+
+# --- answers that leave it open
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-5", "method": "PUT", "status": 503, "after": true, "message": "Down"}]');
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-5', body := '{"fields": {"labels": ["after-503"]}}');
+----
+IO Error: Jira 503 on PUT /rest/api/3/issue/DEV-5: Down. The change may have been made: look before you run it again
+
+query I
+SELECT * FROM sent('PUT', '/rest/api/3/issue/DEV-5');
+----
+1
+
+query I
+SELECT key FROM jw.issues WHERE list_contains(labels, 'after-503');
+----
+DEV-5
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-5", "method": "PUT", "status": 408, "after": true, "message": "Slow"}]');
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-5', body := '{"fields": {"labels": ["after-408"]}}');
+----
+IO Error: Jira 408 on PUT /rest/api/3/issue/DEV-5: Slow. The change may have been made: look before you run it again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-5", "method": "PUT", "html": "<html>proxy</html>", "status": 200, "after": true}]');
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-5', body := '{"fields": {"labels": ["after-html"]}}');
+----
+IO Error: Jira 200 on PUT /rest/api/3/issue/DEV-5: expected JSON, got HTML (a wrong site address, a login page or a proxy?). Check SITE of secret 'j'. The change may have been made: look before you run it again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-2/comment", "method": "POST", "cut": 20}]');
+
+statement error
+SELECT * FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "cut"}]}]}}');
+----
+IO Error: Jira answered POST /rest/api/3/issue/DEV-2/comment with JSON that cannot be read: it may have been cut off on the way. The change may have been made: look before you run it again
+
+# --- what Jira refused was not made: its words, and no more
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+SELECT * FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{}');
+----
+IO Error: Jira 400 on POST /rest/api/3/issue/DEV-2/comment: comment: The field value is not valid Atlassian Document Format (ADF) content.
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/NOPE-1', body := '{"fields": {"labels": ["x"]}}');
+----
+IO Error: Jira 404 on PUT /rest/api/3/issue/NOPE-1: Issue does not exist or you do not have permission to see it.
+
+statement ok
+SET jira_max_retries = 0;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-6", "method": "PUT", "status": 429}]');
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-6', body := '{"fields": {"labels": ["limited"]}}');
+----
+IO Error: Jira 429 on PUT /rest/api/3/issue/DEV-6: Mock fault. The site limits the requests of this user and asks for a pause of 1 seconds. Try again later; jira_max_retries is how often a request is repeated, jira_max_retry_wait how long it may wait
+
+statement ok
+RESET jira_max_retries;
+
+# --- a plan never sends a call twice: not for a scan that is restarted or copied
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query II
+WITH RECURSIVE r(i, status) AS (SELECT 0, 0 UNION ALL
+  SELECT r.i + 1, q.http_status FROM r, jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "recursive"}]}]}}') q WHERE r.i < 3)
+SELECT count(*), max(status) FROM r;
+----
+4	201
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+1
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+WITH w AS (SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "copied"}]}]}}'))
+SELECT * FROM (SELECT * FROM w UNION ALL SELECT * FROM w) LIMIT 5;
+----
+201
+201
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+1
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+WITH w AS NOT MATERIALIZED (SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "not_materialized"}]}]}}'))
+SELECT * FROM (SELECT * FROM w UNION ALL SELECT * FROM w) LIMIT 5;
+----
+201
+201
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+1
+
+# two calls written are two calls, also if they say the same
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "again"}]}]}}')
+UNION ALL SELECT http_status FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "again"}]}]}}');
+----
+201
+201
+
+query I
+SELECT * FROM sent('POST', '/rest/api/3/issue/DEV-2/comment');
+----
+2
+
+# --- a catalog that may delete
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+query I
+SELECT http_status FROM jira_request('jw_delete', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+204
+
+statement error
+SELECT * FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*Jira 404 on GET /rest/api/3/issue/DEV-1.*
+
+# and a scan goes on, although the issue that is remembered is gone
+
+query I
+SELECT count(*) FROM jw.issues WHERE key = 'DEV-1';
+----
+0
+
+statement ok
+SELECT count(*) FROM jw.issues;
+
+# --- a login that Jira no longer takes: nothing was changed
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-2", "method": "PUT", "revoke": true}]');
+
+statement error
+SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-2', body := '{"fields": {"labels": ["revoked"]}}');
+----
+IO Error: Jira 404 on PUT /rest/api/3/issue/DEV-2: Issue does not exist or you do not have permission to see it. The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- no external access: nothing is sent
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT * FROM jira_request('jw', 'POST', '/rest/api/3/issue/DEV-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "never"}]}]}}');
+----
+Permission Error: Jira cannot be reached: enable_external_access is false in this session

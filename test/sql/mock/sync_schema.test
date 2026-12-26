@@ -1,0 +1,326 @@
+# name: test/sql/mock/sync_schema.test
+# description: fields that come, go, are renamed or change their type
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	81	81	0	0	0	0	0	NULL
+
+# --- P-8: a renamed label does not rename the column, and a new field with that name gets its number
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"rename_field": "customfield_10038", "name": "Coolant"}, {"edit": "SUP-2", "fields": {"customfield_10038": "Glykol"}}]');
+
+query III
+SELECT mode, updated, note FROM mirror();
+----
+incremental	1	NULL
+
+query III
+SELECT kuehlmittel_typ, (SELECT coolant FROM j.issues WHERE key = 'SUP-2'), (SELECT count(*) FROM (DESCRIBE lake.main.issues) WHERE column_name = 'coolant') FROM lake.main.issues WHERE key = 'SUP-2';
+----
+Glykol	Glykol	0
+
+# two fields swap their labels
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"rename_field": "customfield_10016", "name": "Old points"}, {"rename_field": "customfield_10042", "name": "Story Points"}, {"edit": "DEV-4", "fields": {"customfield_10016": 13}}]');
+
+query II
+SELECT updated, note FROM mirror();
+----
+1	NULL
+
+query I
+SELECT count(*) FROM lake.main.issues m JOIN j.issues i USING (id) WHERE m.story_points IS DISTINCT FROM i.old_points OR m.old_points IS DISTINCT FROM i.story_points;
+----
+0
+
+query I
+SELECT story_points FROM lake.main.issues WHERE key = 'DEV-4';
+----
+13.0
+
+# while they are read: the run fails, as the values of one could be stored as those of the other
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept AS FROM lake.main.issues;
+
+statement ok
+CREATE OR REPLACE TABLE memory.main.kept_state AS SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s;
+
+statement ok
+SET jira_metadata_ttl = 0;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-4", "fields": {"customfield_10016": 14}}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/field", "skip": 1, "do": [{"rename_field": "customfield_10016", "name": "Story Points"}, {"rename_field": "customfield_10042", "name": "Old points"}]}]');
+
+statement error
+FROM mirror();
+----
+jira_sync: fields were renamed in Jira while they were read. Run the statement again
+
+query I
+SELECT count(*) FROM ((FROM lake.main.issues EXCEPT ALL FROM memory.main.kept) UNION ALL (FROM memory.main.kept EXCEPT ALL FROM lake.main.issues));
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT s.*, (SELECT count(*) FROM lake._jira.sync_issues) AS issues, (SELECT count(*) FROM lake._jira.sync_issues WHERE read_again) AS again FROM lake._jira.sync_state s) EXCEPT FROM memory.main.kept_state);
+----
+0
+
+statement ok
+RESET jira_metadata_ttl;
+
+query II
+SELECT updated, note FROM mirror();
+----
+1	NULL
+
+query I
+SELECT story_points FROM lake.main.issues WHERE key = 'DEV-4';
+----
+14.0
+
+# --- P-22: a field that is hidden keeps its values, also in a refresh
+
+statement ok
+CREATE TABLE memory.main.causes AS SELECT id, root_cause FROM lake.main.issues;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"hide_field": "customfield_10037"}');
+
+query IIIIIIIII
+FROM mirror();
+----
+incremental	2	0	0	2	0	0	0	root_cause is not in Jira any more, or hidden: the column keeps its values
+
+query I
+SELECT note FROM mirror();
+----
+root_cause is not in Jira any more, or hidden: the column keeps its values
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "SUP-3", "fields": {"summary": "Read without its cause"}}');
+
+query III
+SELECT mode, updated, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+----
+refresh	1	root_cause is not in Jira any more, or hidden: the column keeps its values
+
+query II
+SELECT count(root_cause) > 0, (SELECT count(*) FROM (SELECT id, root_cause FROM lake.main.issues EXCEPT FROM memory.main.causes)) FROM lake.main.issues;
+----
+true	0
+
+# another field takes its name
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"rename_field": "customfield_10038", "name": "Root cause"}');
+
+query I
+SELECT note FROM mirror();
+----
+root_cause is not in Jira any more, or hidden: the column keeps its values, though another field is called root_cause now (kuehlmittel_typ in this mirror)
+
+# it comes back: every row is filled
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"rename_field": "customfield_10038", "name": "Coolant"}, {"show_field": "customfield_10037"}, {"edit_silently": "SUP-9", "fields": {"customfield_10037": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Found meanwhile"}]}]}}}]');
+
+query III
+SELECT mode, updated, note FROM mirror();
+----
+refresh	1	added root_cause: everything was read again
+
+query I
+SELECT root_cause FROM lake.main.issues WHERE key = 'SUP-9';
+----
+Found meanwhile
+
+# --- a new field
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+DROP TABLE IF EXISTS lake.main.issues;
+
+statement ok
+DROP SCHEMA IF EXISTS lake._jira CASCADE;
+
+statement ok
+CREATE OR REPLACE MACRO mirror() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"hide_field": "customfield_10036"}');
+
+query IIIIIIIII
+FROM mirror();
+----
+full	81	81	0	0	0	0	0	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"show_field": "customfield_10036"}');
+
+query IIII
+SELECT mode, rows_read, updated > 0, note LIKE 'added severity%: everything was read again' FROM mirror();
+----
+refresh	81	true	true
+
+query I
+SELECT count(*) FROM lake.main.issues m JOIN j.issues i USING (id) WHERE list_sort([m.severity.name, m.severity_10036::VARCHAR]) IS DISTINCT FROM list_sort([i.severity_10035.name, i.severity_10036::VARCHAR]);
+----
+0
+
+# --- fields := [...] knows the old name
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE OR REPLACE MACRO few() AS TABLE SELECT mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, note FROM jira_sync('j', 'issues', target := 'lake.main.some', fields := ['kuehlmittel_typ', 'story_points']);
+
+query IIIIIIIII
+FROM few();
+----
+full	81	81	0	0	0	0	0	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"rename_field": "customfield_10038", "name": "Coolant"}, {"edit": "SUP-2", "fields": {"customfield_10038": "R-600a"}}]');
+
+query III
+SELECT mode, updated, note FROM few();
+----
+incremental	1	NULL
+
+query I
+SELECT kuehlmittel_typ FROM lake.main.some WHERE key = 'SUP-2';
+----
+R-600a
+
+statement error
+CALL jira_sync('j', 'issues', target := 'lake.main.other', fields := ['kuehlmittel_typ']);
+----
+jira_sync: issues has no column 'kuehlmittel_typ'
+
+# --- E27: a column that somebody dropped
+
+statement ok
+ALTER TABLE lake.main.some DROP COLUMN story_points;
+
+statement error
+FROM few();
+----
+jira_sync: lake.main.some has no column 'story_points' any more; full := true loads it anew
+
+query II
+SELECT committed, error FROM lake._jira.sync_runs WHERE target = 'main.some' ORDER BY finished DESC LIMIT 1;
+----
+false	jira_sync: lake.main.some has no column 'story_points' any more; full := true loads it anew
+
+# a refresh fills it
+
+query III
+SELECT mode, updated > 0, note FROM jira_sync('j', 'issues', target := 'lake.main.some', fields := ['kuehlmittel_typ', 'story_points'], refresh_every := INTERVAL 0 SECONDS);
+----
+refresh	true	NULL
+
+query I
+SELECT count(*) FROM (SELECT id, story_points FROM j.issues EXCEPT SELECT id, story_points FROM lake.main.some);
+----
+0
+
+# --- E18: a changed type; the state is changed instead, as the mock cannot
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = replace(columns, 'DOUBLE', 'VARCHAR') WHERE target = 'main.some';
+
+statement error
+FROM few();
+----
+jira_sync: issues.story_points is DOUBLE in Jira now, VARCHAR in lake.main.some; full := true loads it anew
+
+query II
+SELECT mode, inserted FROM jira_sync('j', 'issues', target := 'lake.main.some', fields := ['coolant', 'story_points'], full := true);
+----
+full	81
+
+# --- the state is data: a type in it is never run as SQL. Whoever can write into a shared lake would else run statements
+# in the session of whoever mirrors, with its files and secrets
+
+statement ok
+CREATE OR REPLACE MACRO refreshed() AS TABLE SELECT mode, note FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+
+statement ok
+CREATE TABLE before AS SELECT columns FROM lake._jira.sync_state WHERE target = 'main.issues';
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR; CREATE TABLE lake.main.planted (a INTEGER); --"}]' WHERE target = 'main.issues';
+
+statement error
+FROM refreshed();
+----
+Invalid Input Error: jira_sync: the state of lake.main.issues in lake._jira.sync_state cannot be read; it was changed, or written by another version of this extension
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR); CREATE TABLE lake.main.planted (a INTEGER"}]' WHERE target = 'main.issues';
+
+statement error
+FROM refreshed();
+----
+Invalid Input Error: jira_sync: the state of lake.main.issues in lake._jira.sync_state cannot be read; it was changed, or written by another version of this extension
+
+# what follows a type in a column definition is left out
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR, b INTEGER"}]' WHERE target = 'main.issues';
+
+query I
+SELECT mode FROM refreshed();
+----
+refresh
+
+statement ok
+UPDATE lake._jira.sync_state SET columns = (SELECT columns[:-2] FROM before) || ',{"name":"x","field_id":"customfield_999999","type":"VARCHAR DEFAULT (error(''planted''))"}]' WHERE target = 'main.issues';
+
+query I
+SELECT mode FROM refreshed();
+----
+refresh
+
+query II
+SELECT (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'planted'), (SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = 'issues' AND column_name = 'b');
+----
+0	0

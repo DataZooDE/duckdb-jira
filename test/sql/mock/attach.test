@@ -65,21 +65,49 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS NULL);
 ----
 NULL is not supported
 
-# writing is not built yet: no catalog claims that it can
-statement error
-ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY false);
-----
-Binder Error: ATTACH: writing to Jira is not built yet, so a site can only be attached read-only. Leave out READ_ONLY false and ALLOW_DELETE
+# a site that is not one for tests can be attached for writing too: it is asked who logs in, which fails here
+statement ok
+CREATE SECRET tunnel (TYPE jira, SITE 'https://${JIRA_MOCK_HOST}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+SET jira_allow_insecure_loopback = false;
+
+statement ok
+SET jira_max_retries = 0;
 
 statement error
-ATTACH '' AS j (TYPE jira, SECRET j, READ_WRITE);
+ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_ONLY false);
 ----
-writing to Jira is not built yet
+<REGEX>:IO Error: Jira did not answer GET /rest/api/3/myself: no secure connection to .*: the TLS handshake failed\..*
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_WRITE);
+----
+<REGEX>:IO Error: Jira did not answer GET /rest/api/3/myself: no secure connection to .*: the TLS handshake failed\..*
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET tunnel, READ_ONLY false, ALLOW_DELETE true);
+----
+<REGEX>:IO Error: Jira did not answer GET /rest/api/3/myself: no secure connection to .*: the TLS handshake failed\..*
+
+statement ok
+RESET jira_max_retries;
+
+statement ok
+DROP SECRET tunnel;
+
+statement ok
+SET jira_allow_insecure_loopback = true;
 
 statement error
 ATTACH '' AS j (TYPE jira, SECRET j, ALLOW_DELETE true);
 ----
-writing to Jira is not built yet
+Binder Error: ATTACH: ALLOW_DELETE needs READ_ONLY false
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET j, READ_ONLY, ALLOW_DELETE true);
+----
+Binder Error: ATTACH: ALLOW_DELETE needs READ_ONLY false
 
 # a path that is not the secret's site: the login must not go somewhere else than the statement says
 statement error
@@ -182,7 +210,7 @@ DETACH p;
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV', 'SUPP']);
 ----
-Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. Projects it can see: DEV, HR, SUP. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 # hidden from this user is as unknown as a typo
 statement ok
@@ -191,7 +219,7 @@ CREATE SECRET agent (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'agent@example.co
 statement error
 ATTACH '' AS p (TYPE jira, SECRET agent, PROJECTS ['HR']);
 ----
-Binder Error: ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects it can see: DEV, SUP
+Binder Error: ATTACH: project 'HR' does not exist, or secret 'agent' may not see it. Projects it can see: DEV, SUP. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 # short pages that are not the last one
 statement ok
@@ -213,7 +241,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/searc
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['DEV']);
 ----
-Binder Error: ATTACH: project 'DEV' does not exist, or secret 'j' may not see it. Projects it can see: none
+Binder Error: ATTACH: project 'DEV' does not exist, or secret 'j' may not see it. Projects it can see: none. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
@@ -250,7 +278,7 @@ SELECT jira_mock('POST', '/__mock/change', '[{"add_projects": 300}, {"add_projec
 statement error
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['SUPP']);
 ----
-Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. The closest of the 305 it can see: SUP, SUPPLY, SUPA
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'j' may not see it. The closest of the 305 it can see: SUP, SUPPLY, SUPA. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 
 statement ok
 ATTACH '' AS p (TYPE jira, SECRET j, PROJECTS ['P300']);
@@ -261,7 +289,7 @@ DETACH p;
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');
 
-# --- writing: no advice that would end in the next error (slice 6 has test/sql/pending/attach_write.test)
+# --- writing to a read-only ATTACH: the statement to copy keeps every limit of this one
 
 statement ok
 CREATE SECRET "my secret" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
@@ -272,7 +300,28 @@ ATTACH '' AS "my jira" (TYPE jira, SECRET "my secret", PROJECTS ['SUP', 'DEV'], 
 statement error
 INSERT INTO "my jira".issues (summary) VALUES ('x');
 ----
-Binder Error: 'my jira' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: 'my jira' is attached read-only. To change issues, attach the site once more for writing: ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf')
+
+statement ok
+ATTACH '${JIRA_MOCK_HOST}' AS "my jira_write" (TYPE jira, SECRET "my secret", READ_ONLY false, PROJECTS ['SUP', 'DEV'], RICH_TEXT 'adf');
+
+statement error
+SELECT * FROM jira_request('my jira', 'POST', '/rest/api/3/issue', body := '{}');
+----
+<REGEX>:.*'my jira' is attached read-only\. To change issues, attach the site once more for writing: ATTACH .* AS "my jira_write" .*
+
+statement error
+SELECT * FROM jira_request('my jira', 'DELETE', '/rest/api/3/issue/DEV-1');
+----
+<REGEX>:.*'my jira' does not allow deletes\. To delete issues, attach the site once more: ATTACH '[^']+' AS "my jira_delete" \(TYPE jira, SECRET "my secret", READ_ONLY false, ALLOW_DELETE true, PROJECTS \['SUP', 'DEV'\], RICH_TEXT 'adf'\).*
+
+statement error
+SELECT * FROM jira_request('my jira', 'PUT', '/rest/api/3/issue/archive', body := '{"issueIdsOrKeys": []}');
+----
+<REGEX>:.*jira_request: PUT /rest/api/3/issue/archive can delete or replace records, or is not known to be harmless\. It needs a catalog with ALLOW_DELETE: ATTACH '[^']+' AS "my jira_delete" .*
+
+statement ok
+DETACH "my jira_write";
 
 statement ok
 DETACH "my jira";
@@ -288,6 +337,65 @@ query I
 SELECT DISTINCT project.key FROM j.issues;
 ----
 DEV
+
+# --- attached for writing
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_WRITE, ALLOW_DELETE true, PROJECTS ['DEV']);
+
+query II
+SELECT database_name, readonly FROM duckdb_databases() WHERE type = 'jira' ORDER BY ALL;
+----
+j	true
+jd	false
+jw	false
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+foreach catalog jw jd
+
+statement error
+INSERT INTO ${catalog}.projects (key) VALUES ('NEW');
+----
+Binder Error: INSERT INTO projects is not supported on an attached Jira site; change projects in Jira
+
+statement error
+CREATE TABLE ${catalog}.mine (a INTEGER);
+----
+Not implemented Error: CREATE TABLE is not supported on an attached Jira site. To keep a result, create it in a local database, for example: CREATE TABLE memory.main.my_copy AS SELECT ...
+
+statement error
+CREATE SCHEMA ${catalog}.mine;
+----
+Not implemented Error: CREATE SCHEMA is not supported on an attached Jira site; change the data model in Jira
+
+statement error
+DROP TABLE ${catalog}.issues;
+----
+Not implemented Error: DROP is not supported on an attached Jira site; change the data model in Jira
+
+statement error
+ALTER TABLE ${catalog}.issues ADD COLUMN a INTEGER;
+----
+Not implemented Error: ALTER is not supported on an attached Jira site; change the data model in Jira
+
+endloop
+
+# nothing but what reads was sent
+query I
+SELECT count(*) FROM asked() WHERE (r->>'method') <> 'GET' AND (r->>'path') NOT IN ('/rest/api/3/issue/bulkfetch', '/rest/api/3/search/jql');
+----
+0
+
+statement ok
+DETACH jw;
+
+statement ok
+DETACH jd;
 
 # --- CREATE, ALTER and DROP
 

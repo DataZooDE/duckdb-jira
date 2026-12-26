@@ -51,6 +51,8 @@ CASES = [
                                            'JQL: labels = "leak" AND project IN (10000)', "<!-- plan -->")
      + result("SELECT 1 AS a;", one("2")), "another result", False),
     ("a wrong result", result("SELECT 1 AS a;", one("2")), "another result", False),
+    ("an error that names the site", result("DELETE FROM j.issues WHERE key = 'DEV-1';", "Binder Error: 'j' does not allow "
+     "deletes. To delete issues, attach the site once more: ATTACH 'acme.atlassian.net' AS j_delete"), "", True),
     ("a wrong error", result("SELECT key FROM j.issues WHERE labels IS NULL;", "Binder Error: something else"),
      "another error", False),
     ("an error that does not come", result("SELECT 1 AS a;", "Binder Error: " + NEVER_NULL), "another error", False),

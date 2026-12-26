@@ -44,19 +44,20 @@ def register(app: Flask, site) -> None:
     tokens: dict[str, Position] = {}
 
     def source(reconcile: list[int]) -> str:
-        """What search knows: the lagging copy, but the present state of the issues to reconcile."""
+        """What search knows: the lagging copy without the unlisted issues, but the present state of those to reconcile."""
         store.catch_up()
-        if not reconcile:
+        if not reconcile and not store.unlisted:
             return "searchable"
-        ids = ", ".join(str(int(i)) for i in reconcile)
-        return f"(FROM searchable WHERE id NOT IN ({ids}) UNION ALL FROM issue WHERE id IN ({ids}))"
+        ids = ", ".join(str(int(i)) for i in reconcile) or "NULL"
+        without = ", ".join(str(i) for i in sorted({*store.unlisted, *map(int, reconcile)}))
+        return f"(FROM searchable WHERE id NOT IN ({without}) UNION ALL FROM issue WHERE id IN ({ids}))"
 
     def rows(query: Query, table: str) -> list[dict[str, Any]]:
         c: Compiled = Compiler(store, g.user, table).compile(query)
         serious = [p.message for p in c.problems if not p.usual]
         if g.strict and serious:
             raise ApiError(400, *("mock strict mode: " + m for m in serious))
-        return store.rows(f"SELECT * FROM {table} WHERE {store.visible(g.user)} AND {c.where} ORDER BY {c.order}", c.params)
+        return store.rows(f"SELECT * FROM {table} WHERE {store.visible(g.user)} AND {store.searched()} AND {c.where} ORDER BY {c.order}", c.params)
 
     def body() -> dict[str, Any]:
         if request.method == "POST":

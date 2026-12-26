@@ -13,7 +13,10 @@ from . import changes
 from .auth import Logins
 from .errors import error
 from .faults import Faults
+from .fields import BY_ID
+from .notify import ANSWERS
 from .render import TRANSLATIONS
+from .store import set_clock
 
 
 @dataclass
@@ -27,8 +30,12 @@ class Control:
     hidden_ends: str = "left_out"  # a link to an issue that the user cannot see; or "bare", "shown" (J-65, not measured)
     multi_valued: frozenset[str] = frozenset()  # more fields that limit a bulkfetch to 100 issues (J-66)
     linking: bool = True  # issue linking is switched on (J-71)
+    required_in_transition: dict[str, list[str]] = field(default_factory=dict)  # transition id: fields it requires (J-142)
     max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
+    open_projects: frozenset[str] = frozenset()  # everybody browses and changes these, also with a wrong token (J-149)
+    silent_without_right: str = "parameter_ignored"  # notifyUsers=false of who may not ask for it (J-128); see notify.py
     log: list[dict[str, Any]] = field(default_factory=list)
+    mails: list[dict[str, str]] = field(default_factory=list)  # what Jira would have mailed about
     faults: Faults = field(default_factory=Faults)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -57,12 +64,25 @@ def register(app: Flask, site) -> None:
         for name, value in body.items():
             if name == "index_lag":
                 site.store.index_lag = float(value)
+            elif name == "clock_offset":
+                set_clock(float(value))
             elif name == "locale":
                 if value not in TRANSLATIONS:
                     return error(400, f"the mock speaks {' and '.join(TRANSLATIONS)}, not '{value}'")
                 site.control.locale = value
             elif name in ("browse_users", "linking"):
                 setattr(site.control, name, bool(value))
+            elif name == "required_in_transition":
+                unknown = sorted({f for fields in value.values() for f in fields if f not in BY_ID})
+                if unknown:
+                    return error(400, f"unknown field '{unknown[0]}'")
+                site.control.required_in_transition = value
+            elif name == "open_projects":
+                site.control.open_projects = frozenset(value)
+            elif name == "silent_without_right":
+                if value not in ANSWERS:
+                    return error(400, f"silent_without_right is refused, parameter_ignored or edit_ignored, not '{value}'")
+                site.control.silent_without_right = value
             elif name == "multi_valued":
                 site.control.multi_valued = frozenset(value)
             elif name == "hidden_ends":
@@ -87,6 +107,17 @@ def register(app: Flask, site) -> None:
         """Replaces the faults that are still waiting."""
         site.control.faults = Faults(request.get_json())
         return jsonify({"ok": True})
+
+    @app.get("/__mock/attachments")
+    def attachments() -> Response:
+        rows = site.store.rows("SELECT a.id, i.key, a.filename FROM attachment a JOIN issue i ON i.id = a.issue_id ORDER BY a.id")
+        return jsonify([{"id": str(r["id"]), "issue": r["key"], "filename": r["filename"]} for r in rows])
+
+    @app.route("/__mock/mails", methods=["GET", "DELETE"])
+    def mails() -> Response:
+        if request.method == "DELETE":
+            site.control.mails.clear()
+        return jsonify(site.control.mails)
 
     @app.route("/__mock/requests", methods=["GET", "DELETE"])
     def requests() -> Response:

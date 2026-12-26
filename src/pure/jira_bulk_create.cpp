@@ -1,8 +1,11 @@
 #include "jira_bulk_create.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <set>
 
 #include "jira_error_json.hpp"
+#include "jira_ids.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -11,10 +14,26 @@ namespace jira {
 
 namespace {
 
-std::vector<CreateResult> AllRows(size_t rows, CreateOutcome outcome, const std::string &message) {
+//! The statuses with which Jira says that it did not make a change.
+bool RefusesWith(int http_status) {
+	switch (http_status) {
+	case 400:
+	case 403:
+	case 404:
+	case 409:
+	case 413:
+	case 422:
+		return true;
+	default:
+		return false;
+	}
+}
+
+std::vector<CreateResult> AllRows(size_t rows, CreateOutcome outcome, int http_status, const std::string &message) {
 	CreateResult result;
 	result.outcome = outcome;
 	result.message = message;
+	result.http_status = http_status;
 	return std::vector<CreateResult>(rows, result);
 }
 
@@ -33,14 +52,16 @@ bool ReadFailures(yyjson_val *errors, const FieldLabels &labels, std::vector<Cre
 		JiraError error;
 		error.http_status = static_cast<int>(yyjson_get_int(JsonMember(entry, "status")));
 		ReadErrorCollection(JsonMember(entry, "elementErrors"), error);
-		results[row].outcome = error.http_status >= 500 ? CreateOutcome::UNKNOWN : CreateOutcome::REJECTED;
+		results[row].outcome = RefusesWith(error.http_status) ? CreateOutcome::REJECTED : CreateOutcome::UNKNOWN;
 		results[row].message = DescribeError(error, labels);
+		results[row].http_status = error.http_status;
 	}
 	return true;
 }
 
 //! Gives the created issues to the rows that did not fail, in order; false if there are more or fewer of them.
 bool ReadCreated(yyjson_val *issues, const std::vector<bool> &failed, std::vector<CreateResult> &results) {
+	std::set<uint64_t> seen;
 	size_t row = 0;
 	size_t i, n;
 	yyjson_val *issue;
@@ -49,7 +70,8 @@ bool ReadCreated(yyjson_val *issues, const std::vector<bool> &failed, std::vecto
 			row++;
 		}
 		const auto id = JsonText(issue, "id"), key = JsonText(issue, "key");
-		if (row == failed.size() || id.empty() || key.empty()) {
+		uint64_t number;
+		if (row == failed.size() || key.empty() || !ParseIssueId(id, number) || !seen.insert(number).second) {
 			return false;
 		}
 		results[row].outcome = CreateOutcome::CREATED;
@@ -62,6 +84,18 @@ bool ReadCreated(yyjson_val *issues, const std::vector<bool> &failed, std::vecto
 
 } // namespace
 
+bool IsRefusal(int http_status, const std::string &body) {
+	if (!RefusesWith(http_status)) {
+		return false;
+	}
+	auto doc = ReadJson(body);
+	JiraError error;
+	if (yyjson_is_obj(JsonRoot(doc))) {
+		ReadErrorCollection(JsonRoot(doc), error);
+	}
+	return !error.messages.empty() || !error.fields.empty();
+}
+
 std::vector<RowRange> CreateBatches(size_t rows) {
 	std::vector<RowRange> batches;
 	for (size_t first = 0; first < rows; first += MAX_BULK_CREATE) {
@@ -73,24 +107,22 @@ std::vector<RowRange> CreateBatches(size_t rows) {
 std::vector<CreateResult> ParseBulkCreate(size_t rows, int http_status, const std::string &body,
                                           const FieldLabels &labels) {
 	if (http_status == 0) {
-		return AllRows(rows, CreateOutcome::UNKNOWN, "no answer arrived");
-	}
-	const auto error = [&] {
-		return DescribeError(ParseError(http_status, body), labels);
-	};
-	if (http_status >= 500) {
-		return AllRows(rows, CreateOutcome::UNKNOWN, error());
+		return AllRows(rows, CreateOutcome::UNKNOWN, http_status, "no answer arrived");
 	}
 	auto doc = ReadJson(body);
 	auto errors = JsonMember(JsonRoot(doc), "errors");
-	if (http_status >= 400 && !yyjson_is_arr(errors)) { // the request as a whole was refused
-		return AllRows(rows, CreateOutcome::REJECTED, error());
+	const bool created = http_status == 200 || http_status == 201;
+	if (!created && !(RefusesWith(http_status) && yyjson_is_arr(errors))) { // not one answer per row
+		return AllRows(rows, IsRefusal(http_status, body) ? CreateOutcome::REJECTED : CreateOutcome::UNKNOWN,
+		               http_status, DescribeError(ParseError(http_status, body), labels));
 	}
-	std::vector<CreateResult> results(rows);
+	CreateResult any;
+	any.http_status = http_status;
+	std::vector<CreateResult> results(rows, any);
 	std::vector<bool> failed(rows, false);
 	if (!ReadFailures(errors, labels, results, failed) ||
 	    !ReadCreated(JsonMember(JsonRoot(doc), "issues"), failed, results)) {
-		return AllRows(rows, CreateOutcome::UNKNOWN, "the answer does not name one result per row");
+		return AllRows(rows, CreateOutcome::UNKNOWN, http_status, "the answer does not name one result per row");
 	}
 	return results;
 }

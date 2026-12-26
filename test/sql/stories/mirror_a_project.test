@@ -28,9 +28,10 @@ ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
 statement ok
 ATTACH ':memory:' AS lake;
 
-# without a query: everything the ATTACH shows, and nothing of other projects
+# without a query: everything the ATTACH shows, and nothing of other projects. count(*) alone would count the ids of Jira's
+# search, which lists an issue for some seconds after it was deleted
 query II
-SELECT mode, inserted = (SELECT count(*) FROM j.issues) FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['project', 'summary', 'status', 'labels']);
+SELECT mode, inserted = (SELECT count(summary) FROM j.issues) FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['project', 'summary', 'status', 'labels']);
 ----
 full	true
 

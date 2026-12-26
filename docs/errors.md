@@ -38,7 +38,7 @@ ATTACH '' AS k (TYPE jira, SECRET acme, PROJECTS ['SUPP']);
 ```
 
 ```text
-Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'acme' may not see it. Projects it can see: DEV, HR, SUP
+Binder Error: ATTACH: project 'SUPP' does not exist, or secret 'acme' may not see it. Projects it can see: DEV, HR, SUP. If it was deleted, leave it out of PROJECTS; a mirror then asks for accept_missing_projects
 ```
 
 A typo in JQL:
@@ -88,8 +88,23 @@ UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-1';
 ```
 
 ```text
-Binder Error: 'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+Binder Error: 'j' is attached read-only. To change issues, attach the site once more for writing: ATTACH 'acme.atlassian.net' AS j_write (TYPE jira, SECRET acme, READ_ONLY false, PROJECTS ['DEV', 'SUP'])
 ```
+
+Other errors of writing. Those about a `COMMIT` leave what was applied; `jira_last_commit()` says what became of each
+change.
+
+| Message contains | What to do |
+|---|---|
+| `The outcome of`, `unknown` | look in Jira before you run it again; new issues: [find them by the commit id](reference.md#writing) |
+| `Jira rejected`, `not sent` | read `error_message` in `jira_last_commit()`, correct it, and send only the `rejected` and `skipped` rows again |
+| `The change may have been made` | a `jira_request` without a sure answer: look in Jira before you run it again |
+| `does not allow deletes` | `ATTACH` once more with `ALLOW_DELETE true`, as the message shows |
+| `DELETE without WHERE` | add a `WHERE`; `WHERE true` if you mean every issue |
+| `transitions lead` | choose one: `SET jira_transition = '...'`, run the `UPDATE` again, then `RESET jira_transition` |
+| `has formatting` | attach with `RICH_TEXT 'adf'` to write the document, or `SET jira_overwrite_formatting = true` to lose the formatting |
+| `jira_max_write_rows allows`, `jira_max_delete_rows allows` | narrow the statement, or raise the settings that the message names |
+| `never deletes sub-tasks by itself` | name the sub-tasks in the same `DELETE` |
 
 Keeping a result: create it in your own database.
 
@@ -114,6 +129,21 @@ Other messages:
 | `no field 'issuelinks'` | issue linking is switched off on the site, or your user may not see it; `links` has nothing to read |
 | `Jira's links of issue`, `Jira's link ... of issue` | Jira's answer could lose a link: run it again, and report it if it stays |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
+
+Errors of `jira_sync` begin with `jira_sync: `. When it refuses or fails, the copy is as it was
+([keep a copy](mirror.md)):
+
+| Message contains | What to do |
+|---|---|
+| `are gone from Jira` | look in Jira and at your user's rights; if the issues were deleted, run once with the `max_delete` or `accept_empty` of the message |
+| `does not see project`, `which is not in PROJECTS any more` | [projects that vanish](mirror.md#projects-that-vanish): restore the project or right, or `accept_missing_projects` |
+| `another run on`, `has taken over` | wait; after a killed run see [a run that was killed](mirror.md#a-run-that-was-killed) |
+| `exists and is not a mirror` | choose another target, or drop the table yourself |
+| `mirrors`, `, not` | the copy was made with other options: use another target, or `full := true` |
+| `Jira cannot read this JQL` | correct `query`; a field or sprint that it names may be gone |
+
+If `ATTACH` says that a project of `PROJECTS` does not exist, take it out of `PROJECTS`; a copy that had it then asks for
+`accept_missing_projects`.
 
 A sandboxed session sends nothing to Jira. DuckDB does not let you turn this back on in the same session:
 

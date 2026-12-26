@@ -779,7 +779,7 @@ body	VARCHAR
 statement error
 INSERT INTO j.comments (issue_key, body) VALUES ('DEV-1', 'x');
 ----
-'j' is attached read-only: writing to Jira is not built yet, so this version cannot change issues
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
 
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');

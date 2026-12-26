@@ -1,0 +1,62 @@
+# name: test/sql/mock/write_lost_create.test
+# description: the answer to a create is lost, and the search does not know the issues yet: unknown, and the query of the README finds them later
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['SUP']);
+
+# longer than COMMIT looks for them (30 s, which this test takes)
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"index_lag": 40}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulk", "method": "POST", "drop": "after"}]');
+
+statement error
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'SUP'}, {'name': 'Task'}, 'Lost one'), ({'key': 'SUP'}, {'name': 'Task'}, 'Lost two');
+----
+<REGEX>:.*The outcome of 2 changes is unknown \(.*\)\. They may exist in Jira: do not run them again before you have looked for commit [0-9a-f-]{36}\. See jira_last_commit\(\).*
+
+query III
+SELECT list(DISTINCT status), count(key), count(DISTINCT commit_id) FROM jira_last_commit();
+----
+[unknown]	0	1
+
+# sent once
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE json_extract_string(r, '$.path') = '/rest/api/3/issue/bulk';
+----
+1
+
+# --- later the search has caught up
+sleep 15 seconds
+
+statement ok
+SET VARIABLE lost = (SELECT any_value(commit_id) FROM jira_last_commit());
+
+query III
+SELECT i->>'$.key' LIKE 'SUP-%', i->>'$.fields.summary', i->>'$.properties."duckdb-jira".row' AS seq
+FROM (SELECT unnest(from_json(body->'$.issues', '["json"]')) AS i
+      FROM jira_request('jw', 'POST', '/rest/api/3/search/jql', body := '{"jql": "creator = currentUser() AND created >= \"-60m\" ORDER BY created DESC",
+        "fields": ["summary"], "properties": ["duckdb-jira"], "maxResults": 100}'))
+WHERE i->>'$.properties."duckdb-jira".commit' = getvariable('lost')
+ORDER BY seq;
+----
+true	Lost one	1
+true	Lost two	2

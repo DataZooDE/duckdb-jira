@@ -28,9 +28,9 @@ class FieldWriter:
         self.store, self.user = store, user
         self.past_sprints = past_sprints  # a control call may set a list: an issue keeps the sprints it was in
 
-    def prepare(self, fields: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    def prepare(self, fields: dict[str, Any], also: tuple[str, ...] = ()) -> tuple[dict[str, Any], dict[str, str]]:
         """Stored values and errors by field id. Observed: a field that cannot be set hides all other errors."""
-        unknown = [name for name in fields if name not in BY_ID or not BY_ID[name].screen]
+        unknown = [name for name in fields if name not in BY_ID or not (BY_ID[name].screen or name in also)]
         if unknown:
             return {}, {n: f"Field '{n}' cannot be set. It is not on the appropriate screen, or unknown." for n in unknown}
         values, errors = {}, {}
@@ -74,7 +74,7 @@ class FieldWriter:
                 if self.past_sprints and isinstance(value, list):
                     return [int(v) for v in value]
                 if isinstance(value, bool) or not isinstance(value, (int, float)):  # one number, though it reads as a list
-                    self._fail("Number value expected as the Sprint id.")
+                    self._fail("The Sprint (id) must be a number")
                 return [int(value)]
             case "user":
                 return self._user(value)

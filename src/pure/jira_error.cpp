@@ -121,8 +121,12 @@ std::string DescribeError(const JiraError &error, const FieldLabels &labels) {
 		if (said) {
 			continue;
 		}
+		// Jira's screens name its own fields as the label does; only a custom field needs its id
 		auto label = labels.find(f.first);
-		const auto name = label == labels.end() ? f.first : label->second + " (" + f.first + ")";
+		const bool custom = f.first.compare(0, 12, "customfield_") == 0;
+		const auto name = label == labels.end() ? f.first
+		                  : custom              ? label->second + " (" + f.first + ")"
+		                                        : label->second;
 		out += (out.empty() ? "" : " ") + name + ": " + f.second;
 	}
 	return out.empty() ? "status " + std::to_string(error.http_status) + " without a message" : out;

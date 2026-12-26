@@ -35,7 +35,7 @@ jobs:
   build-2-0:
     name: DuckDB 2.0.1, SQL, stories, README, stock CLI
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -44,11 +44,14 @@ jobs:
         with:
           cache-key: release
       - run: make test_duckdb JOBS=4
+        env:
+          # two thirds of the time of the tests inside DuckDB; run locally (`make site_test`) before a feature is done
+          TESTS: "~[faults]~[commit_faults]~[lost]"
 
   build-1-5:
     name: DuckDB 1.5.6, unit, SQL, stories, README, stock CLI
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -61,3 +64,4 @@ jobs:
         env:
           TEST_TARGETS: unit_test test_duckdb
           JOBS: 4
+          TESTS: "~[faults]~[commit_faults]~[lost]" # see above

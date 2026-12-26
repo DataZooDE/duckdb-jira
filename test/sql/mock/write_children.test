@@ -1,0 +1,373 @@
+# name: test/sql/mock/write_children.test
+# description: INSERT INTO comments and worklogs: sent at COMMIT, never to a customer, never outside PROJECTS, never twice
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->'body' AS body FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE method = 'POST' AND (path LIKE '%/comment' OR path LIKE '%/worklog' OR path LIKE '%/issueLink') OR method IN ('PUT', 'DELETE');
+
+# --- nothing before COMMIT, nothing after ROLLBACK
+
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-1', 'Dropped'), ('DEV-4', 'Dropped too');
+----
+2
+
+query I
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-4', 600);
+----
+1
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- COMMIT sends one request for each, in their order
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.comments (issue_key, body) VALUES ('dev-1', 'First' || chr(10) || chr(10) || 'Second'), ('DEV-4', 'Seals replaced');
+
+statement ok
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds, started, comment) VALUES ('DEV-4', 5400, TIMESTAMPTZ '2026-03-02 08:30:00+00', 'On site');
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+statement ok
+COMMIT;
+
+query I
+SELECT regexp_extract(path, '[a-z]+$') FROM writes();
+----
+comment
+comment
+worklog
+
+query IIIIIIII
+SELECT seq, table_name, op, key, status, verification, id IS NOT NULL, error_message FROM jira_last_commit() ORDER BY seq;
+----
+1	comments	insert	DEV-1	applied	matched	true	NULL
+2	comments	insert	DEV-4	applied	matched	true	NULL
+3	worklogs	insert	DEV-4	applied	matched	true	NULL
+
+query II
+SELECT c.issue_key, c.body = 'First' || chr(10) || chr(10) || 'Second' FROM jira_last_commit() l JOIN jw.comments c ON c.id = l.id AND c.issue_key = l.key WHERE l.table_name = 'comments' ORDER BY seq;
+----
+DEV-1	true
+DEV-4	false
+
+query IIII
+SELECT time_spent_seconds, started = TIMESTAMPTZ '2026-03-02 08:30:00+00', comment, issue_key FROM jw.worklogs WHERE issue_key = 'DEV-4';
+----
+5400	true	On site	DEV-4
+
+# the issue by its id, and rows that come from a local table
+statement ok
+CREATE TABLE notes AS SELECT id, 'Note of ' || key AS note FROM jw.issues WHERE key IN ('DEV-2', 'DEV-6');
+
+query I
+INSERT INTO jw.comments (issue_id, body) SELECT id, note FROM notes;
+----
+2
+
+query I
+SELECT count(*) FROM jw.comments WHERE body IN ('Note of DEV-2', 'Note of DEV-6') AND body = 'Note of ' || issue_key;
+----
+2
+
+# --- a lost answer: sent once, found by the marker
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-4/comment", "method": "POST", "drop": "after"}]');
+
+statement ok
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-4', 'Lost answer');
+
+query III
+SELECT status, verification, id IS NOT NULL FROM jira_last_commit();
+----
+applied	matched	true
+
+query II
+SELECT (SELECT count(*) FROM writes()), (SELECT count(*) FROM jw.comments WHERE body = 'Lost answer');
+----
+1	1
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-4/worklog", "method": "POST", "drop": "before"}]');
+
+statement error
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-4', 120);
+----
+The outcome of 1 change is unknown
+
+query III
+SELECT (SELECT count(*) FROM writes()), (SELECT count(*) FROM jw.worklogs WHERE time_spent_seconds = 120), (SELECT status FROM jira_last_commit());
+----
+1	0	unknown
+
+# --- a comment that a customer can see
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"project_type": "SUP", "type": "service_desk"}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-1', 'fine'), ('SUP-2', 'for us only');
+----
+Invalid Input Error: INSERT comments: SUP-2 is in a service desk, where a new comment is shown to the customer. Nothing was staged. To write an internal one: SELECT * FROM jira_request('jw', 'POST', '/rest/api/3/issue/SUP-2/comment', body := '{"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "..."}]}]}, "properties": [{"key": "sd.public.comment", "value": {"internal": true}}]}')
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# a kind of project that nobody has heard of can have customers too
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"project_type": "SUP", "type": "customer_service"}]');
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('SUP-2', 'for us only');
+----
+Invalid Input Error: INSERT comments: SUP-2 is in a project of the type 'customer_service', where a new comment may be shown to a customer. Nothing was staged. To write an internal one: SELECT * FROM jira_request('jw'
+
+# nor one whose kind Jira does not say
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/", "set": {"projectTypeKey": null}}]');
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('SUP-2', 'for us only');
+----
+Invalid Input Error: INSERT comments: SUP-2 is in a project of the type that Jira does not name, where a new comment may be shown to a customer. Nothing was staged. To write an internal one: SELECT * FROM jira_request('jw'
+
+# a worklog is not shown to a customer
+statement ok
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('SUP-2', 60);
+
+# the issue moves to a service desk between the statement and COMMIT
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"project_type": "SUP", "type": "service_desk"}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-2', 'Internal thoughts');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-2", "to": "SUP"}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was not sent; none was applied. First: comment on DEV-2: DEV-2 is now in project SUP, where a new comment may be shown to a customer: run the statement again. See jira_last_commit()
+
+query II
+SELECT (SELECT count(*) FROM writes()), (SELECT status FROM jira_last_commit());
+----
+0	rejected
+
+# --- PROJECTS
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+statement error
+INSERT INTO dev.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-1', 60), ('SUP-1', 60);
+----
+Invalid Input Error: INSERT worklogs: this catalog is attached with PROJECTS ['DEV'], and SUP-1 is not in them
+
+statement error
+INSERT INTO dev.comments (issue_key, body) VALUES ('SUP-1', 'x');
+----
+Invalid Input Error: INSERT comments: this catalog is attached with PROJECTS ['DEV'], and SUP-1 is not in them
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO dev.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-6', 60);
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-6", "to": "SUP"}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was not sent; none was applied. First: worklog on DEV-6: DEV-6 is now in project SUP. See jira_last_commit()
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- what is refused
+
+statement error
+INSERT INTO jw.comments (issue_key) VALUES ('DEV-1');
+----
+Binder Error: INSERT INTO comments needs issue_key or issue_id, and body; body is missing
+
+statement error
+INSERT INTO jw.comments (body) VALUES ('x');
+----
+Binder Error: INSERT INTO comments needs issue_key or issue_id, and body; issue_key is missing
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-1', 'a'), ('DEV-1', NULL);
+----
+Invalid Input Error: INSERT INTO comments needs issue_key or issue_id, and body; body is NULL in row 2
+
+statement error
+INSERT INTO jw.worklogs (issue_key) VALUES ('DEV-1');
+----
+Binder Error: INSERT INTO worklogs needs issue_key or issue_id, and time_spent_seconds; time_spent_seconds is missing
+
+statement error
+INSERT INTO jw.comments (issue_key, body, visibility) VALUES ('DEV-1', 'x', {'type': 'role', 'value': 'Developers'});
+----
+Binder Error: INSERT comments.visibility: cannot be written; INSERT INTO comments takes issue_key or issue_id, and body
+
+statement error
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds, author) VALUES ('DEV-1', 60, NULL);
+----
+Binder Error: INSERT worklogs.author: cannot be written; INSERT INTO worklogs takes issue_key or issue_id, time_spent_seconds, started and comment
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-999', 'x');
+----
+Invalid Input Error: INSERT comments: issue 'DEV-999' does not exist, or secret 'j' may not see it
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('the pump', 'x');
+----
+Invalid Input Error: INSERT comments: 'the pump' is not the key of an issue
+
+statement ok
+SET VARIABLE other = (SELECT id FROM jw.issues WHERE key = 'DEV-4');
+
+statement error
+INSERT INTO jw.comments (issue_key, issue_id, body) VALUES ('DEV-1', getvariable('other'), 'x');
+----
+Invalid Input Error: INSERT comments: issue_key 'DEV-1' and issue_id '10004' name two different issues
+
+statement error
+INSERT INTO jw.comments (issue_id, body) VALUES ('DEV-1', 'x');
+----
+Invalid Input Error: INSERT comments: 'DEV-1' is not the id of an issue
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-1', 'x') RETURNING id;
+----
+Binder Error: RETURNING is not supported on Jira: the keys are known after COMMIT. Read them with SELECT key FROM jira_last_commit()
+
+statement error
+UPDATE jw.comments SET body = 'y';
+----
+Binder Error: Jira comments can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/comment/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+statement error
+DELETE FROM jw.worklogs WHERE issue_key = 'DEV-1';
+----
+Binder Error: Jira worklogs can only be inserted here. Change one with jira_request: PUT /rest/api/3/issue/<key>/worklog/<id>, or DELETE it there in a catalog with ALLOW_DELETE
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- documents, if the catalog shows them
+
+statement ok
+ATTACH '' AS docs (TYPE jira, SECRET j, READ_ONLY false, RICH_TEXT 'adf');
+
+statement ok
+INSERT INTO docs.comments (issue_key, body) VALUES ('DEV-4', '{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "bold", "marks": [{"type": "strong"}]}]}]}');
+
+query I
+SELECT verification FROM jira_last_commit();
+----
+matched
+
+statement error
+INSERT INTO docs.comments (issue_key, body) VALUES ('DEV-4', '"plain"');
+----
+Invalid Input Error: INSERT comments.body: the value is not an Atlassian document ({"type": "doc", ...})
+
+# --- what is beyond the limit is not even looked up
+
+statement ok
+SET jira_max_write_rows = 2;
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-1', 'One'), ('DEV-4', 'Two'), ('DEV-99999', 'Three');
+----
+Invalid Input Error: This transaction would send 3 changes to Jira; jira_max_write_rows allows 2. Narrow the statement, or SET jira_max_write_rows = 3
+
+statement ok
+RESET jira_max_write_rows;
+
+# --- a failed login is not taken for a project without a type
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/", "status": 401}]');
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-4', 'Late');
+----
+<REGEX>:.*Jira 401 .*

@@ -24,13 +24,20 @@ The login is the e-mail address of your Atlassian account and an API token. To m
 3. Name it, choose an expiry date and copy it. Atlassian shows it only once.
 
 Do not type the token into the CLI: the CLI saves its history. Set the environment variable `JIRA_TOKEN` before you start
-DuckDB and read it with `getenv`, a function of the CLI. In Python, read `os.environ['JIRA_TOKEN']` and put it into the
-statement, doubling any single quote.
+DuckDB and read it with `getenv`, a function of the CLI. In Python, pass it as a parameter, so that it
+is not in the text of the statement:
+
+```text
+con.execute("CREATE SECRET acme (TYPE jira, SITE 'acme', EMAIL 'you@example.com', API_TOKEN ?)", [os.environ["JIRA_TOKEN"]])
+```
 
 ## The secret
 
 `SITE` takes a name (`acme`), a host or an `https://` address, without a path. The secret `acme` of the block above is all
 that is needed. `CREATE OR REPLACE SECRET` replaces one, for example with a new token.
+
+A secret lasts as long as the DuckDB process. `CREATE PERSISTENT SECRET` writes the token **unencrypted** to disk: prefer a
+secret for each session, read with `getenv`.
 
 `jira_ping` checks the login:
 
@@ -55,13 +62,16 @@ SELECT ok, user_name, time_zone FROM jira_ping('acme');
 | Option | Default | Meaning |
 |---|---|---|
 | `SECRET` | found by the host | the secret to use; needed if several fit |
-| `READ_ONLY` | `true` | `false` is an error in this version |
-| `ALLOW_DELETE` | `false` | `true` is an error in this version |
+| `READ_ONLY` | `true` | `false` allows [writing](reference.md#writing) |
+| `ALLOW_DELETE` | `false` | `true` allows `DELETE` too, together with `READ_ONLY false` |
 | `PROJECTS` | all you can see | a list of project keys; an unknown one is an error |
 | `RICH_TEXT` | `'text'` | `'adf'`: rich text columns are JSON documents |
 
 `PROJECTS` keeps scans small. It limits every table except `users`, and `jira_query` and `jira_approximate_count`. It
 does not limit `jira_request`. It is a guard rail, not a permission. An archived project cannot be named in it.
+
+It limits `INSERT`, `UPDATE` and `DELETE` too, and an issue that left these projects before `COMMIT` is not changed. One
+exception: a `parent` may lie outside of `PROJECTS`. Its key or id is sent as written, and the parent itself is not checked.
 
 ## Proxies and certificates
 

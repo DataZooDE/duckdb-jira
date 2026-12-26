@@ -1,0 +1,232 @@
+# name: test/sql/mock/write_outcomes.test
+# description: an answer of Jira that cannot be used, while the rows of comments, worklogs and links are staged and at COMMIT
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+statement ok
+CREATE MACRO writes() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE method IN ('PUT', 'DELETE') OR method = 'POST' AND path NOT LIKE '%fetch' AND path NOT LIKE '%/jql' AND path NOT LIKE '/__mock/%';
+
+# --- the issue of a new comment, worklog or link cannot be read: nothing is staged
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["DEV-4"], "message": "The issue is being moved.", "times": 99}]');
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-4', 'x');
+----
+IO Error: Jira could not deliver issue 10004: The issue is being moved. Nothing was staged; run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {}}]}}]');
+
+statement error
+INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-4', 'x');
+----
+IO Error: Jira's issue/bulkfetch: issue 10004 came without its project
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["DEV-4"], "message": "The issue is being moved.", "times": 99}]');
+
+statement error
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-4', 60);
+----
+IO Error: Jira could not deliver issue 10004: The issue is being moved. Nothing was staged; run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {}}]}}]');
+
+statement error
+INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-4', 60);
+----
+IO Error: Jira's issue/bulkfetch: issue 10004 came without its project
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "issue_errors": ["DEV-4"], "message": "The issue is being moved.", "times": 99}]');
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-6', 'blocks', 'DEV-4');
+----
+IO Error: Jira could not deliver issue 10004: The issue is being moved. Nothing was staged; run the statement again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {}}, {"id": "10006", "key": "DEV-6", "fields": {"project": {"id": "10000", "key": "DEV"}}}]}}]');
+
+statement error
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-6', 'blocks', 'DEV-4');
+----
+IO Error: Jira's issue/bulkfetch: issue 10004 came without its project
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- at COMMIT: the links of an issue cannot be read, or the other end has no project
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {"project": {"id": "10000", "key": "DEV"}, "updated": "u", "issuelinks": "many"}}, {"id": "10006", "key": "DEV-6", "fields": {"issuelinks": []}}]}}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was skipped (not sent); none was applied. First skipped: link of DEV-4: Jira could not read DEV-4: its links cannot be read. See jira_last_commit()
+
+query II
+SELECT status, error_message FROM jira_last_commit() ORDER BY seq;
+----
+skipped	not sent: Jira could not read DEV-4: its links cannot be read
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {"project": {"id": "10000", "key": "DEV"}, "updated": "u", "issuelinks": []}}, {"id": "10006", "key": "DEV-6", "fields": {"issuelinks": []}}]}}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was skipped (not sent); none was applied. First skipped: link of DEV-4: Jira could not read DEV-4: the answer does not say in which project DEV-6 is. See jira_last_commit()
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query I
+SELECT count(*) FROM writes();
+----
+0
+
+# --- the link was made, but Jira does not show it
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {"project": {"id": "10000", "key": "DEV"}, "updated": "u", "issuelinks": []}}]}}]');
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT status, verification, id, error_message FROM jira_last_commit() ORDER BY seq;
+----
+applied	different	NULL	Jira does not show the link on DEV-4
+
+statement ok
+SET jira_strict_writes = true;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-7');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "set": {"issues": [{"id": "10004", "key": "DEV-4", "fields": {"project": {"id": "10000", "key": "DEV"}, "updated": "u", "issuelinks": []}}]}}]');
+
+statement error
+COMMIT;
+----
+Jira stored 1 of 1 changes differently than sent; it stays applied, do not run it again. See jira_last_commit()
+
+# --- a link, and a DELETE of its other end in the same COMMIT
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Goes first'), ({'key': 'DEV'}, {'name': 'Task'}, 'Goes last');
+
+statement ok
+COMMIT;
+
+statement ok
+SET VARIABLE first = (SELECT key FROM jira_last_commit() WHERE seq = 1);
+
+statement ok
+SET VARIABLE last = (SELECT key FROM jira_last_commit() WHERE seq = 2);
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM jw.issues WHERE key = getvariable('first');
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) SELECT 'DEV-4', 'blocks', getvariable('first');
+
+statement error
+COMMIT;
+----
+<REGEX>:.*1 of 2 changes was not sent; 1 was applied and stays applied \(Jira has no rollback\)\. First: link of DEV-4: this COMMIT has deleted DEV-[0-9]+ already\. See jira_last_commit\(\).*
+
+query I
+SELECT string_agg(method, ' ') FROM writes();
+----
+DELETE
+
+# the other way round both are made, and the link went with the issue: also a strict COMMIT has nothing to complain about
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.links (issue_key, relation, linked_issue_key) SELECT 'DEV-4', 'blocks', getvariable('last');
+
+statement ok
+DELETE FROM jw.issues WHERE key = getvariable('last');
+
+statement ok
+COMMIT;
+
+query III
+SELECT op, status, verification FROM jira_last_commit() ORDER BY seq;
+----
+insert	applied	unverifiable
+delete	applied	NULL
+
+query I
+SELECT error_message = 'not read back: this COMMIT has deleted ' || getvariable('last') FROM jira_last_commit() WHERE seq = 1;
+----
+true
+
+statement ok
+RESET jira_strict_writes;

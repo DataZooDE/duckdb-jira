@@ -292,7 +292,7 @@ TEST_CASE("rich text is its text, or the document", "[decode]") {
 	CHECK(Fits(doc, FieldKind::RICH_TEXT, RichText::ADF) == "'" + doc + "'");
 	CHECK(Fits(R"("h1. wiki")", FieldKind::RICH_TEXT) == "'h1. wiki'");
 	CHECK(Fits(R"("h1. wiki")", FieldKind::RICH_TEXT, RichText::ADF) == R"('"h1. wiki"')");
-	CHECK(Fits(R"({"type":"doc","content":[]})", FieldKind::RICH_TEXT) == "''");
+	CHECK(Fits(R"({"type":"doc","content":[]})", FieldKind::RICH_TEXT) == "NULL"); // cleared by an edit (J-131)
 	for (auto rich : {RichText::TEXT, RichText::ADF}) {
 		for (auto bad : {"1", "true", "[]", "{}", R"({"type": "paragraph"})"}) {
 			DoesNotFit(bad, FieldKind::RICH_TEXT, rich);

@@ -81,7 +81,7 @@ class Renderer:
         p = self.lookup("project", id_)
         team = self.lookup("status", id_, "project_id") is not None  # it made a status of its own
         return {"self": f"{self.base}/project/{id_}", "id": str(id_), "key": p["key"], "name": p["name"],
-                "projectTypeKey": "software", "simplified": team, "style": "next-gen" if team else "classic"}
+                "projectTypeKey": p["type"] or "software", "simplified": team, "style": "next-gen" if team else "classic"}
 
     def named(self, table: str, id_: int | None) -> dict[str, Any] | None:
         """status, priority, resolution, issuetype, version, component."""
@@ -189,7 +189,12 @@ class Renderer:
     def issue(self, row: dict[str, Any], wanted: list[str] | None = None) -> dict[str, Any]:
         """wanted: field ids; None for all of them."""
         fields = {f.id: self.value(f, row) for f in FIELDS
-                  if f.id != "issuekey" and (wanted is None or f.id in wanted) and (self.linking or f.id != "issuelinks")}
+                  if f.id != "issuekey" and (wanted is None or f.id in wanted) and f.id not in self.store.hidden_fields and (self.linking or f.id != "issuelinks")}
+        # not a field of /field: it comes when it is named, and with *all for an archived issue (J-151)
+        archived = self.store.archived_issues.get(row["id"])
+        if wanted is None or "archiveddate" in wanted or (archived and "*all" in wanted):
+            if archived or (wanted is not None and "archiveddate" in wanted):
+                fields["archiveddate"] = self.time(archived)
         if fields.get("parent", 0) is None:
             del fields["parent"]  # J-31: an issue without a parent has no such member
         out = {"expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields", "id": str(row["id"]),
@@ -233,9 +238,11 @@ def wanted_fields(names: list[str]) -> list[str]:
     if "*navigable" in plus:
         chosen |= set(every) - {"comment", "worklog"}
     minus = {n[1:] for n in names if n.startswith("-")}
-    return [f for f in every if f in chosen - minus]
+    extra = ["*all"] if "*all" in plus or not plus else []
+    extra += ["archiveddate"] if "archiveddate" in plus else []
+    return [f for f in every if f in chosen - minus] + extra
 
 
 def unknown_fields(names: list[str]) -> list[str]:
     names = [n.strip().lstrip("-") for item in names for n in item.split(",") if n.strip()]
-    return [n for n in names if n not in BY_ID and n not in ("*all", "*navigable", "id", "key")]
+    return [n for n in names if n not in BY_ID and n not in ("*all", "*navigable", "id", "key", "archiveddate")]

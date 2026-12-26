@@ -36,6 +36,8 @@ struct SentFilters {
 	Asked asked = Asked::IDS;
 	vector<string> conditions; // complete JQL terms; PROJECTS is added by the scan
 	vector<string> unsent;     // SQL of what DuckDB checks alone
+	//! Ids that this login changed lately, newest first: a search can still miss them. Filled when a scan starts.
+	vector<string> recent;
 	std::chrono::steady_clock::time_point at;
 };
 
@@ -50,6 +52,11 @@ struct IssueScanBind : public TableFunctionData {
 	idx_t limit = DConstants::INVALID_INDEX; // a hint
 	bool filtered = false;                   // DuckDB may drop rows of the scan before it counts them for LIMIT
 	bool counts = false;                     // a hint: no column is read
+
+	//! The user's JQL says which issues and in which order, and DuckDB cannot check that.
+	bool HasOwnJql() const {
+		return !jql.where.empty() || keep_order;
+	}
 };
 
 unique_ptr<IssueScanBind> BindIssues(ClientContext &context, const Attached &attached);
@@ -71,8 +78,17 @@ SentFilters SentNow(ClientContext &context, Site &site, const IssueScanBind &bin
 //! What EXPLAIN shows of the JQL.
 string DescribeJql(const IssueScanBind &bind);
 
-using MakeBlock = std::function<std::unique_ptr<datazoo::http::PageSource>(std::vector<std::string> ids_or_keys)>;
-//! The issues that `sent` names, or else those that a search lists, in blocks of scan.rule.
+//! The ids of Site::Recent(), newest first. A key among them is looked up, which costs a request.
+vector<string> ChangedLately(ClientContext &context, Site &site);
+//! Of those, the ones that a search takes to show as they are now (J-17).
+std::vector<std::string> ToReconcile(const vector<string> &recent);
+//! `listed`: the ids are those of a search, else named by a filter or changed lately: then some may be no issue.
+using MakeBlock =
+    std::function<std::unique_ptr<datazoo::http::PageSource>(std::vector<std::string> ids_or_keys, bool listed)>;
+//! For scan.unread, before anything is read: null if nobody listens (jira_unread.hpp).
+shared_ptr<UnreadScan> BeginUnread(ClientContext &context, const SentFilters &sent);
+//! The issues that `sent` names, or else those that a search lists, in blocks of scan.rule. To a search of the
+//! extension's own the recent ones are added, as DuckDB checks all filters again; the user's JQL reconciles them.
 void ReadBlocks(PagedScanOptions &options, const Fetching &scan, const IssueScanBind &bind, const SentFilters &sent,
                 const MakeBlock &make);
 //! What a scan reads is known from its bind data alone, and DuckDB copies plans, and on 1.5 compares them, by writing

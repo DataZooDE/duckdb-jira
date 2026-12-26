@@ -50,6 +50,9 @@ def main() -> int:
     version = re.search(r'JIRA_VERSION = "([^"]+)"', read("src/ext/jira_extension.cpp"))[1]
     expect("extension.version", value(description, "version"), version)
 
+    short = value(description, "description")
+    expect("extension.description says read-only without 'by default'", "read-only" in short and "read-only by default" not in short, False)
+
     # The guides show these tables and functions; both lists are checked against the extension by the README's runner.
     text = block(description, "extended_description")
     names = {"Tables": ["issues"] + [code(row[0])[0] for row in listed["check: columns"]],

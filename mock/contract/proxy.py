@@ -418,15 +418,17 @@ class Proxy:
 
     def _projects(self, params: dict[str, str], login: str | None) -> Answer:
         """The list of projects, with the test project alone: the others are content of the site."""
-        r = self._upstream("GET", f"{API}/project/{self.guard.project_id}", {}, None, login)
+        r = self._upstream("GET", f"{API}/project/search", {"id": self.guard.project_id}, None, login)
         if r.status_code != 200:
             return self._answer("GET", "", {}, None, r)
         start, size = max(0, int(params.get("startAt", 0))), max(0, int(params.get("maxResults", 50)))
         asked = (params.get("keys", self.project).split(","), params.get("id", self.guard.project_id).split(","))
-        project = {k: v for k, v in r.json().items() if k in PROJECT_MEMBERS}
-        values = [project] if self.project in asked[0] and self.guard.project_id in asked[1] else []
+        found = [{k: v for k, v in p.items() if k in PROJECT_MEMBERS} for p in r.json()["values"]
+                 if str(p.get("id")) == self.guard.project_id]
+        values = found if self.project in asked[0] and self.guard.project_id in asked[1] else []
         page = {"startAt": start, "maxResults": size, "total": len(values), "isLast": True, "values": values[start:][:size]}
-        return Answer(200, json.dumps(self._clean(page)).encode())
+        headers = {k: v for k, v in r.headers.items() if PASSED_ON.fullmatch(k.lower())}
+        return Answer(200, json.dumps(self._clean(page)).encode(), headers)
 
     def _clean(self, value: Any) -> Any:
         """Without addresses and pictures of people, what belongs to other projects, and the address of the site."""

@@ -252,7 +252,7 @@ private:
 
 // ------------------------------------------------------------------ reading a block of issues
 
-struct ChildBind : public TableFunctionData {
+struct ChildBind : public FixedTableBind {
 	const ChildTable *table = nullptr;
 	IssueScanBind issues; //!< which ones are read
 };
@@ -559,14 +559,16 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	auto state = make_uniq<ChildState>();
 	const auto site = PresentSite(context, *bind.issues.attached.site); // the statement can be an old, prepared one
 	const auto sent = SentNow(context, *site, bind.issues);
+	const auto unread = BeginUnread(context, sent);
 	if (sent.nothing) {
 		return std::move(state);
 	}
 	const auto scan = make_shared_ptr<Reading>(context, site, bind, sent.asked, input.column_indexes);
+	scan->unread = scan->projects->unread = unread;
 	auto options = site->ScanOptions(context);
 	site->Me(context); // LoginProof compares with it
 	GiveUpHeavyBlocks(options.policy);
-	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids) {
+	ReadBlocks(options, *scan, bind.issues, sent, [scan](std::vector<std::string> ids, bool) {
 		return std::unique_ptr<PageSource>(new ChildBlock(scan, std::move(ids)));
 	});
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");

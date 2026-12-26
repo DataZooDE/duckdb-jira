@@ -116,7 +116,7 @@ What the code has to do (1D):
 - Table filters differ between the lines, virtual or not: 2.0 wraps `IN` and `OR` as optional filters; a struct member
   arrives as `struct_extract` on 2.0 and `struct_extract_at` on 1.5.6.
 - `DELETE ... RETURNING` is refused anyway (design §8), but a virtual column in it, on 1.5.6 only `rowid`, fails while DuckDB plans,
-  before `PlanDelete` is called. A clean refusal needs an earlier check; none was tried.
+  before `PlanDelete` is called. `CheckWrites` refuses it right after binding ("Writes").
 - Not tried: `late_materialization` (leave it off), a real Jira scan.
 
 ## A user's own JQL, and an empty answer
@@ -175,8 +175,8 @@ The search answer can also carry `warnings`, among them that the result was cut 
   TABLES` in one catalog must not depend on another site that is slow or gone. It shows the columns as they were read last.
 - **A changed list of columns makes a new table entry**; the old one stays until DETACH, because a query may still use it.
 - **`ATTACH OR REPLACE` always replaces.** DuckDB would keep the old catalog if it saw no difference, and with it the old `PROJECTS`.
-- **Every ATTACH is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
-  a write say so and give no ATTACH to copy: it would only lead to the next error.
+- **Every ATTACH of a real site is read-only for now**, and asking for more is an error, not a silent downgrade. Until writing is built (slice 6), the errors for
+  a write say so and give no ATTACH to copy: it would only lead to the next error. (This was so until commit a46acae: a real site can now be attached for writing; read-only stays the default.)
 - **A path that is no site is not repeated in the error**: it can hold a login (`https://user:token@host`). DuckDB 1.5 itself
   repeats it if it begins with `https://` and httpfs is not loaded: it fails before the extension is asked, and we cannot change that.
 - **What DuckDB does by default for its own tables must be overridden.** `CREATE INDEX` is planned before DuckDB looks whether the
@@ -200,12 +200,71 @@ The search answer can also carry `warnings`, among them that the result was cut 
   order. If that does not give exactly one result per row, the outcome of all rows is unknown.
 - If the connection breaks after a create was sent, it is unknown whether the issues exist. Creates are never repeated.
 - Mails (decided by the user, 2026-12-23): never by default, but no change is refused because of them. Edits and worklogs ask
-  Jira for silence (`notifyUsers=false`); if Jira clearly refuses that for lack of a right, or accepts the edit and does not make it, it is sent without. Creates, comments, transitions and
+  Jira for silence (`notifyUsers=false`) if the user may administer the project; otherwise, or if that is not known, they are sent without it from the start, so that nothing is sent twice. Creates, comments, transitions and
   deletes have no silent way and are sent. There is no limit on their number.
-- Marker (decided by the user, 2026-12-23): every created issue has a hidden property with a random commit id and its row number, no personal data,
+- Marker (decided by the user, 2026-12-23): every created issue has a hidden property with a random commit id and its number in that COMMIT, no personal data,
   so that a create whose answer was lost can be found again.
+- **What is not certain is `unknown`**, and only an answer that names our account is about the row (J-124). The rules, the reviews' findings and what was not taken from
+  them are in [design/writes.md](design/writes.md).
+- **A COMMIT reads secret, settings and CA file never or once** (`SiteWriter`): DuckDB has no transaction then, and what fails before the
+  first request is surely "nothing was sent". Changes have a transport of their own that waits 180 s. However a request is marked, a change is never repeated
+  after a lost answer.
+- **Who we are is fixed when the COMMIT begins**, from the `/myself` of the staging; only if nobody asked, the COMMIT's own `/myself` says it. Otherwise an answer for
+  somebody else could make his answers count as ours. Where a proxy cuts the header, only the text of `/myself` proves the login.
+- **Bodies of a COMMIT keep the e-mail address**, as it can be a value that is compared; the token is taken out of them. Every text for a
+  user is redacted after its JSON was decoded.
+- **A `resolution` that a transition does not take follows as an edit** (J-122). Refusing it, or dropping it, was rejected.
+- **A comment into a service desk is refused** until its behaviour is measured: it could reach a customer.
+- **`jira_transition`** chooses among several ways to a status. It is never used where one way exists, so that it cannot send an issue somewhere else.
 - POST and PUT can delete, merge and archive too. So `jira_request` sends them without `ALLOW_DELETE` only to paths on a list
   of harmless ones; a list of forbidden words would miss what Jira adds.
+- **A writable ATTACH works only for an address of this computer, with `jira_allow_insecure_loopback`**, until the last package: `main` publishes binaries,
+  and half of the writes would be worse than none. What is not built says "not supported yet", in a real site's ATTACH as before. (Over since commit a46acae.)
+- **A COMMIT ends its transaction on every path.** DuckDB takes a failed COMMIT for rolled back and does not call `RollbackTransaction`; what stayed in the
+  manager would leak. The error is of type IO: an internal or fatal one would invalidate the database, and what Jira refuses is neither.
+- **The log is emptied before the first request**, so no failure can leave the outcomes of the COMMIT before as if they were of this one. A
+  transaction that only read, and ROLLBACK, leave it.
+- **After the first Ctrl-C only another Ctrl-C counts.** The interrupt is taken back (`ClearInterrupt`), or the second could not be told from the first. The time of
+  `max_execution_time` stays over, so it cancels but does not end the looking for lost changes; that ends after 30 s.
+- **A cancelled COMMIT can be reported as DuckDB's own `Interrupted!`**: if a worker thread runs it, DuckDB's main thread can see the interrupt first. It waits for the COMMIT to
+  end all the same, so `jira_last_commit()` holds the truth. We cannot change that text.
+- **After a statement that failed, COMMIT sends nothing.** DuckDB 2.0 takes it for a ROLLBACK and reports success; the log is then still that of the COMMIT before.
+- **A request that looks for a lost change ends with those 30 s** (`Step::until`). A search that hangs would otherwise keep the user for its own time-out.
+- **A request that cannot be built counts as not sent**, not as an exception that ends the COMMIT: nothing of it is out, and the flush knows what to do without an answer.
+- **An INSERT needs `project`, `issue_type` and `summary` by name, and no NULL in them**: Jira would refuse each row, after a request for 50 of them.
+- **The project of a new issue is looked up while staging**, though Jira takes a key: `PROJECTS` is made of ids, and a create whose answer is lost is searched for in its
+  project. So an unknown project is an error of the statement, and nothing is sent. One request, and only if the list is not known yet.
+- **The limit on rows counts what it does not keep**: rows beyond `jira_max_write_rows` are not made into changes, but the error names their number, so that it can
+  be copied into the SET. It counts all statements of the transaction, like the 256 MB.
+- **Two logins in one transaction are an error of the second statement**: a COMMIT sends with one login, and a silent choice would write in the wrong name.
+- **What needs no data is refused right after binding** (`CheckWrites`, a `post_bind_function`): writing at all, the table, `RETURNING`, `ALLOW_DELETE`, the `WHERE` of a DELETE.
+  When `PlanDelete` runs, the optimizer has folded `WHERE true` away, and `RETURNING` has failed inside DuckDB. *Rejected:* `pre_optimize_function`, as `PRAGMA disable_optimizer` turns it off.
+- **A DELETE's own `WHERE` is the filter directly below it.** One inside a `USING` restricts nothing of the issues.
+- **The fixed tables name themselves in their scans**, or DuckDB answers every UPDATE and DELETE of them with "Can only update base table". They have no `rowid`.
+- **UPDATE and DELETE look at their issues once more by id before they stage them**: 100 in a request, for key, summary and project. The scan can be minutes old, and it may have come from
+  the search, which lags. One that is gone, or has left `PROJECTS`, fails the statement and nothing is staged.
+- **A DELETE stays with the issues as its scan read them.** `updated` is read with them and compared twice, at that look and at the start of COMMIT; an issue that somebody changed might
+  not match the `WHERE` any more. For an UPDATE the last one wins, as decided, except for rich text.
+- **`updated` is compared before the first change of a COMMIT**, for all its deletes: deleting an issue can touch others, and its own UPDATE before the DELETE is no reason to keep it.
+- **An UPDATE of rich text reads the old text with the scan** and compares it with the document: the new text may be made of the old one. Only then does the guard ask whether there is formatting, so it judges
+  the text that the statement saw. NULL needs no `jira_overwrite_formatting`, as it says that the text shall go.
+- **Sub-tasks of a DELETE go before the others**; `deleteSubtasks` is never sent. A parent with sub-tasks that the statement did not name is refused by Jira and stays.
+- **An issue that a join brings twice** fails an UPDATE, also with twice the same value, and counts once in a DELETE.
+- **Names of users are looked up in the whole list, per statement**, not in a cache: a colleague may have left. A name that two active accounts show is refused.
+- **`{'id': '2', 'name': 'Low'}` that disagree are sent by the id**; the log says `different`. Comparing them while staging needs the list of each field.
+  A `status` is the exception: its transition names both, so there it is an error of the statement.
+- **The look at the issues of an UPDATE brings their transitions too** if it sets `status`, so a status costs no request more, except one for each way that has a screen.
+- **The old status is read with the scan** and compared at that look: the `WHERE` may have asked for it. At COMMIT it is compared again.
+- **An issue that an earlier statement of the transaction moves gets its transition at COMMIT**: what is open to it after that move cannot be asked before. If nothing is, that row fails
+  in the COMMIT, after others were sent.
+- **`status` counts as a change of its own in `jira_max_write_rows`**, so the error names rows and changes. For rows beyond the limit the number is an estimate, two if other columns are set.
+
+- **A document without content reads as NULL** (`RICH_TEXT 'text'`): an edit to NULL leaves one behind (J-131), and `SET description = NULL` must then be found by `IS NULL`. With `'adf'` it is shown as it is.
+- **NULL for the priority of a new issue is refused while staging**: Jira answers 400 (J-130). It is not left out silently, as the issue would get a default that nobody wrote.
+- **Every 429 counts as "not done"** and is sent again, also the one for too many writes to one issue. *Rejected* (review, 2026-12-25): taking that one for `unknown`, as Atlassian's
+  documentation does not say that nothing happened. A hundred comments on one issue would then end in a COMMIT that stopped, for a case that nobody has seen; 429 means "not accepted" everywhere else.
+- **Documents nested deeper than 500 levels are not compared** but count as different: yyjson compares by calling itself, and a hostile document would end the process.
+- **`parent` may lie outside of `PROJECTS`**: it is sent as written, and only the new issue's own project is checked. Documented instead of checked, as looking it up costs a request for each.
 
 ## Mock
 
@@ -316,6 +375,27 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`contains(<list>, column)` is read as `IN`:** DuckDB 1.5 plans `issue_id IN getvariable('ids')` so, and every issue would be read. `NOT contains` is
   `NOT IN` only if the list has a value; a NULL in it equals nothing. With an empty list of ids or keys no issue is read.
 
+## New comments, worklogs and links (packages 11 and 12 of the writes)
+
+- **A comment only where no customer can be.** It is staged only for projects of the type `software` or `business`;
+  `service_desk`, every other type and a type that cannot be read are refused. A list of the forbidden would let a new kind
+  of project through.
+- **A comment is sent right after a look at its issue**, like a delete: an issue that is in another project than the
+  statement saw is not commented (`rejected`, `not sent: ...`). This costs one read per comment.
+- **A link needs both ends inside `PROJECTS`**, while staging and at COMMIT: it changes both issues.
+- **A relation that reads the same from both ends** (`relates to`) is taken as the outward phrase. One phrase of two types,
+  or of both directions, is refused.
+- **A link is looked up right before and read back after it.** `POST /issueLink` answers 201 without a body (J-160). A lost one is
+  `applied` if it is there now, also if it was there before: Jira makes no second one, so the site is as the statement wanted it.
+- **A link whose issue the same COMMIT deletes afterwards is not read back**: `applied`, `unverifiable`, with the reason. The link went with
+  the issue, so its absence is no difference, and a strict COMMIT must not fail for it.
+- **A 401 (JSON) to a bulk create skips its rows** ("no longer accepts the login"), as for every other change. They were `unknown`, though a 401
+  creates nothing.
+- **A column that cannot be written is refused**, such as the `visibility` of a comment: dropped silently, the comment would
+  be open to more readers than the statement said.
+- **UPDATE and DELETE of the three tables** reach the catalog because their scans name their table entry (`FixedTableBind`);
+  before, DuckDB refused them in its own words.
+
 ## Changelog (package 4B)
 
 - **A block of up to 1000 issues is paged by token.** A change is kept once (by issue and change id), so a change that a new one pushed to the next page is not
@@ -329,6 +409,67 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - **`field_id` is sent only if the site lists every value of the filter as a field.** What Jira does with another id is not known; a refusal would make an error
   of a filter that finds nothing. So `issuekey` is filtered by DuckDB alone. A filter without a value (an empty list) reads nothing.
 - **A heavy page of changes is not asked for in smaller ones** (`maxResults` is not sent): an answer over the size limit is an error.
+
+## What a scan did not get (package S9 of `jira_sync`)
+
+- **A report per query, not a set per connection.** A connection of our own listens (`UnreadIssues::Listen`); DuckDB's `QueryBegin` starts a new report, and `Take()` hands out the one
+  of the last query, once. So whoever forgets to take it, or runs another statement in between, gets one that is empty *and not complete*, never that of another query.
+- **`complete` is said, not assumed.** Only if the query succeeded, and every scan of it asked by id and handed out its last row. After a LIMIT that stopped it, an error or an interrupt some blocks were never
+  asked for, and an empty set would read as "nothing is missing".
+- **Not complete either:** a scan by key, as an issue can come under another key than the one asked for; one that a search alone answers; and a changelog of listed issues.
+- **`issueErrors` are not in it:** such an issue is asked for again, and if it never comes, the query fails with its id.
+- **The changelog says nothing about `changelog/bulkfetch`** (J-79). By id, `issue/bulkfetch` comes first and shows what is missing; an issue that only the changelog left out looks like
+  one without changes. `jira_sync` has to compare with the history that it has.
+- **Rows of an issue in the report can have come:** its list of comments has several pages, and it went between two of them.
+- **Users pay nothing:** without a listener a scan looks once whether there is one, and its blocks and listing are the ones from before. With one they are wrapped.
+
+## Own writes are seen at once (package 6 of the writes)
+
+- **Ids are added to what a search lists, DuckDB decides.** It checks every filter of the five tables again, so a wrong candidate costs a fetch and no wrong row. The one thing it cannot
+  check is the user's JQL in `jira_query` (and `jira_approximate_count`): there nothing is added.
+- **No search page brings a remembered issue.** The listing leaves it out and gives it a block of its own at the end, the same in `ReadBlocks` for all five tables. So none comes twice, what was deleted
+  or left `PROJECTS` is dropped by `issue/bulkfetch`, and `count(*)` counts it only if it is there. The rows of those issues therefore come last.
+- **`LIMIT` and `count(*)` keep their search** and read the remembered issues beside it. *Rejected:* listing everything while ids are remembered: after one `INSERT`, every `LIMIT 10` would read the whole project.
+- **`jira_query` with a condition or `ORDER BY` sends the newest 50 as `reconcileIssues`**, on every page (J-17, J-19). Older changes can be missing or out of place until the search has caught up.
+  Without both it means all issues, and is read as the table is. *Rejected:* adding ids and dropping the order, and one search per 50 ids.
+- **`jira_approximate_count` counts the ids of a search while ids are remembered**, as the estimate takes no `reconcileIssues`: a request per 5000 issues instead of one. With more than 50 it can be behind.
+- **In `changelog` a remembered issue is fetched before its changes are asked for**, as for one that a filter names: what `changelog/bulkfetch` does with an issue that is gone is not known (J-79).
+- **A remembered key** (`jira_request` knows only the path) is looked up with `issue/bulkfetch` at the start of each scan that needs it, 100 at a time.
+- **Nobody else pays:** with nothing remembered the requests are those from before. A scan by id or key, and one that no row can match, do not ask what is remembered.
+- **For the report of what did not come** the added ids are asked ids: a remembered issue that was deleted is in it.
+- *Not known:* that a real site reconciles an issue that its search has never listed, and sorts it by its present values. The mock does both.
+
+## A changing `jira_request` is sent once (package 13 of the writes)
+
+- **It uses `SiteWriter`,** as a COMMIT does: a connection of its own, 180 s for the answer, and no second send after a lost one. It sends at once, outside the transaction.
+- **The function cannot be serialized.** DuckDB copies plans that way (a CTE used twice was sent twice) and merges two identical calls that way. Now each call written is sent once per execution, and such a CTE stays materialized.
+  *Rejected:* a guard by the text of the call, which would drop the second of two comments that the user wrote.
+- **A scan that is started again is answered from the first,** by the number of the query (a recursive CTE sent 4 times before).
+- **What is open is said, and then no advice to try again:** "the site is not available, try again later" beside "look before you run it again" would contradict itself.
+- **On a site that cannot be attached for writing yet, no ATTACH is offered:** it would end in the next error. The texts stay those of before. (Over since commit a46acae: every site can be attached for writing.)
+
+## DuckLake, cancelling and the guide of `jira_sync` (packages S10 to S12)
+
+- **A signal and a closed sandbox are tested through a stock CLI** (`mock/e2e/test_sync.py`): DuckDB's test runner can send
+  neither.
+- **Two mirrors at once in one DuckLake need two processes**, as one CLI runs one statement at a time. A DuckLake whose
+  catalog is a DuckDB file takes one process only, so `scripts/stock_ducklake.sh` uses a SQLite catalog. It also checks
+  that the pairs overlapped, as two runs one after the other would show nothing.
+- **The extensions are copied** from the ones that this machine has installed; only CI, which has none, downloads them.
+- **The guide is tested in two parts.** Its examples run as a page like all others. Its messages that need something to
+  happen in Jira, the consents that they name and the nightly script, run twice, are in `scripts/test_mirror_guide.py`,
+  as a page only reads from the mock.
+- **The guard of the real site allows no edit or deletion of a comment or worklog and no removal of a link.** The contract
+  tests of J-72 and of that half of J-73 therefore run on the mock alone; on a site they were measured by hand. Allowing
+  these requests for records of the run would be a change to the guard that somebody has to agree to.
+
+## The state of a mirror is data (security review, 2026-12-25)
+
+- **A type in `_jira.sync_state` is read by DuckDB's own parser and written in its words** before it becomes part of an `ALTER TABLE`. Whoever may write into a shared lake could
+  else run statements in the session of whoever mirrors. What is no type makes the state unreadable, which is an error.
+- **A conflict is told by its text, but never in our own refusals or in an error about the catalog**: a table can be named `conflicts`.
+- **A claim is given back if the thread for the signs of life cannot start**; else the target would be blocked for 3 hours.
+- **`lock_configuration = true` stops `jira_sync` before the first request.** A run copies the session's settings to a connection of its own, and DuckDB takes that for a change.
 
 ## Contract suite on a real site
 
@@ -353,3 +494,12 @@ The search answer can also carry `warnings`, among them that the result was cut 
   extension-ci-tools' matrix: what is published is what was loaded.
 - **GitHub's own runners**, which cost a public repository nothing.
 - **No wasm** (datazoo-http has no Emscripten build) and **no MinGW** (vcpkg's OpenSSL port is fragile there).
+
+## Claude Code plugin
+
+| Decision | Reason |
+|---|---|
+| The plugin (`plugins/jira`) holds skills only: no hooks, MCP servers or scripts. | A plugin runs on users' machines with their API token at hand; text is all an assistant needs to write correct SQL. |
+| The skills are checked by `make test_skills`: names against the build, a Rules block, a deny-list, and their SQL against the mock; quoted refusals run as `-- refused: <text>` blocks. | A wrong name in a skill becomes wrong SQL on a user's machine. |
+| The skills describe writing as it is with a real site attached writable, which is open since commit a46acae. The marketplace serves the default branch, so `main` shows them as soon as they are merged. | One text for one state; a second version for the closed state would be thrown away. |
+| No counterpart of `servicenow-platform`. | `jira_query` and `jira_request` are covered by jira-query and jira-write. |

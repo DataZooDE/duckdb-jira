@@ -29,6 +29,22 @@ public:
 		change = std::move(changer);
 	}
 
+	//! What comes instead of the mock's answer.
+	struct Fault {
+		bool carried_out = false; //!< the mock got the request all the same
+		bool drop = false;        //!< the connection closes
+		int status = 200;
+		std::string body;
+		std::string type = "application/json";
+		std::string retry_after;
+	};
+	//! Asked before each request, on the thread of its connection; true: `fault` it is. From now on, for all requests.
+	using Breaker = std::function<bool(const std::string &method, const std::string &path, Fault &fault)>;
+	void Break(Breaker breaker_p) {
+		std::lock_guard<std::mutex> guard(lock);
+		breaker = std::move(breaker_p);
+	}
+
 	explicit Between(const std::string &mock_p) : mock(mock_p) {
 		server.new_task_queue = [] {
 			return new jira_test_httplib::ThreadPool(64); // a kept connection holds a thread
@@ -38,6 +54,8 @@ public:
 		};
 		server.Get(".*", forward);
 		server.Post(".*", forward);
+		server.Put(".*", forward);
+		server.Delete(".*", forward);
 		port = server.bind_to_any_port("127.0.0.1");
 		runner = std::thread([this] { server.listen_after_bind(); });
 		server.wait_until_ready();
@@ -51,16 +69,52 @@ public:
 	}
 
 private:
+	static void Drop(Response &response) {
+		response.set_content_provider(4096, "application/json",
+		                              [](size_t, size_t, jira_test_httplib::DataSink &) { return false; });
+	}
+
 	void Forward(const jira_test_httplib::Request &request, Response &response) {
+		Breaker asked;
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			asked = breaker;
+		}
+		Fault fault;
+		const bool broken = asked && asked(request.method, request.path, fault);
+		if (!broken || fault.carried_out) {
+			Pass(request, response);
+		}
+		if (!broken) {
+			return;
+		}
+		if (fault.drop) {
+			Drop(response);
+			return;
+		}
+		response.status = fault.status;
+		response.set_content(fault.body, fault.type);
+		if (!fault.retry_after.empty()) {
+			response.set_header("Retry-After", fault.retry_after);
+		}
+		std::lock_guard<std::mutex> guard(lock);
+		if (!response.has_header("X-AACCOUNTID") && !account.empty()) { // Jira names the user in refusals, too
+			response.set_header("X-AACCOUNTID", account);
+		}
+	}
+
+	void Pass(const jira_test_httplib::Request &request, Response &response) {
 		jira_test_httplib::Client client(mock);
 		client.set_read_timeout(std::chrono::seconds(100));
-		const jira_test_httplib::Headers headers {{"Authorization", request.get_header_value("Authorization")}};
-		const auto answer = request.method == "GET"
-		                        ? client.Get(request.target, headers)
-		                        : client.Post(request.target, headers, request.body, "application/json");
+		jira_test_httplib::Request sent;
+		sent.method = request.method;
+		sent.path = request.target;
+		sent.headers = {{"Authorization", request.get_header_value("Authorization")},
+		                {"Content-Type", "application/json"}};
+		sent.body = request.body;
+		const auto answer = client.send(sent);
 		if (!answer) { // the mock dropped the connection: so do we
-			response.set_content_provider(4096, "application/json",
-			                              [](size_t, size_t, jira_test_httplib::DataSink &) { return false; });
+			Drop(response);
 			return;
 		}
 		response.status = answer->status;
@@ -72,6 +126,9 @@ private:
 		}
 		response.set_content(answer->body, answer->get_header_value("Content-Type"));
 		std::lock_guard<std::mutex> guard(lock);
+		if (answer->has_header("X-AACCOUNTID")) {
+			account = answer->get_header_value("X-AACCOUNTID");
+		}
 		const auto n = seen[request.path]++;
 		if (change) {
 			change(request.path, n, response);
@@ -85,4 +142,6 @@ private:
 	std::mutex lock;
 	std::map<std::string, int> seen;
 	Changer change;
+	Breaker breaker;
+	std::string account; //!< whom the mock named last
 };
