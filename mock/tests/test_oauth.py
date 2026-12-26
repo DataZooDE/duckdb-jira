@@ -185,7 +185,16 @@ def test_without_offline_access_there_is_no_refresh_token(web):
 @pytest.mark.assumption("J-189")
 def test_the_client_proves_itself(web):
     r = exchange(web, code_of(web), client_secret="wrong")
-    assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+    assert r.status_code == 401 and r.json()["error"] == "access_denied"
+
+
+@pytest.mark.assumption("J-189")
+def test_a_good_refresh_token_with_a_wrong_client_secret(web, mock):
+    first = login(mock)
+    r = web.post("/oauth/token", json={"client_id": "mock-app", "client_secret": "wrong", "grant_type": "refresh_token",
+                                       "refresh_token": first["refresh_token"]})
+    assert r.status_code == 401 and r.json()["error"] == "access_denied"
+    assert refresh(web, first["refresh_token"]).status_code == 200
 
 
 @pytest.mark.assumption("J-172")
@@ -238,14 +247,14 @@ def test_a_used_refresh_token_works_within_the_leeway(web, mock):
 
 
 @pytest.mark.assumption("J-174")
-def test_a_used_refresh_token_ends_the_login_after_the_leeway(web, mock):
+def test_a_used_refresh_token_is_refused_after_the_leeway_and_the_login_goes_on(web, mock):
     first = login(mock)
     newer = refresh(web, first["refresh_token"]).json()
     later(mock, 601)
     r = refresh(web, first["refresh_token"])
-    assert r.status_code == 403 and r.json()["error"] == "invalid_grant"
-    assert refresh(web, newer["refresh_token"]).status_code == 403
-    assert myself(web, newer["access_token"]).status_code == 401
+    assert r.status_code == 403 and r.json()["error"] == "unauthorized_client"
+    assert myself(web, newer["access_token"]).status_code == 200
+    assert refresh(web, newer["refresh_token"]).status_code == 200
 
 
 @pytest.mark.assumption("J-175")

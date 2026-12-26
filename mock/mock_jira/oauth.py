@@ -163,20 +163,19 @@ class OAuth:
             return out
 
     def knows(self, refresh_token: str) -> bool:
+        """False: it never was one, or it was used longer ago than the leeway. Atlassian says the same of both."""
         with self.lock:
-            return refresh_token in self.refresh_tokens
+            used = next((l.refresh[refresh_token] for l in self.logins if refresh_token in l.refresh and not l.ended), None)
+            late = used is not None and now() - used > dt.timedelta(seconds=self.settings.leeway)
+            return refresh_token in self.refresh_tokens and not late
 
     def refreshed(self, token: str) -> dict[str, Any] | None:
-        """The new tokens, or None: unknown, revoked, or used too long ago, which ends the login."""
+        """The new tokens, or None: the login has ended."""
         with self.lock:
             login = next((l for l in self.logins if token in l.refresh and not l.ended), None)
             if login is None:
                 return None
-            used = login.refresh[token]
-            if used is not None and now() - used > dt.timedelta(seconds=self.settings.leeway):
-                login.ended = True
-                return None
-            login.refresh[token] = used or now()
+            login.refresh[token] = login.refresh[token] or now()
             if self.settings.refresh_ends_access:
                 login.access.clear()
             return self.tokens(login, True)
@@ -266,7 +265,7 @@ def refused(settings: Settings) -> Response:
 
 
 def unknown_refresh() -> Response:
-    """A refresh token that never was one (J-175); one that has ended is an invalid_grant."""
+    """A refresh token that OAuth.knows() does not know (J-174, J-175); one of a login that has ended is an invalid_grant."""
     return refusal(403, "unauthorized_client", "refresh_token is invalid")
 
 
@@ -385,6 +384,8 @@ def register(app: Flask, site) -> None:
                 return refusal(403, "invalid_grant", "Unknown or invalid refresh token.")
             if grant == "refresh_token" and not oauth().knows(sent.get("refresh_token", "")):
                 return unknown_refresh()
+            if grant != "client_credentials":
+                return refusal(401, "access_denied", "Unauthorized")  # J-189
             return refusal(401, "invalid_client", "Client authentication failed.")
         if grant == "client_credentials":
             return jsonify(oauth().service_token())

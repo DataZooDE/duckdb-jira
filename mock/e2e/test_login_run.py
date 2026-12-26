@@ -16,7 +16,7 @@ def test_the_long_run(server, tmp_path):  # noqa: F811
     browser.chmod(0o755)
     port = free_port()
     server.register(port)
-    server.configure(oauth={"token_ttl": 65, "leeway": 5, "missing_token": "text"})
+    server.configure(oauth={"token_ttl": 65, "leeway": 5})
     code = f"""if 1:
         import sys
         sys.path.insert(0, {str(CONTRACT)!r})
@@ -29,7 +29,9 @@ def test_the_long_run(server, tmp_path):  # noqa: F811
                           env=os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "DISPLAY": ":0"})
     print(done.stdout)
     assert done.returncode == 0
-    assert "a token that has ended: 401, text 'Client must be authenticated" in done.stdout
+    assert "a token that has ended: 401, JSON with code, message, text 'Unauthorized'" in done.stdout
     assert "two refreshes at the same moment: 200" in done.stdout
-    assert "the first refresh token now: 403, JSON with error, error_description, error invalid_grant" in done.stdout
+    assert "the first refresh token now: 403, JSON with error, error_description, error unauthorized_client" in done.stdout
+    assert "error access_denied" in done.stdout
+    assert "the newest one after that: 200" in done.stdout
     assert "0 step(s) failed" in done.stdout

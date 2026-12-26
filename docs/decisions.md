@@ -193,7 +193,7 @@ Tested against a simulated Atlassian only.
 | Decision | Reason |
 |---|---|
 | ATTACH before the first `jira_login` is an error that names the call. In the ServiceNow extension it works, and the first query fails. | ATTACH asks for the user, the fields and the projects here, and all three need a login. |
-| No refresh token is sent while the secret's file cannot be written. | A renewal that is never stored leaves a used token in the file. Its next use, after Atlassian's 10 minutes, ends the login for all processes. |
+| No refresh token is sent while the secret's file cannot be written. | A renewal that is never stored leaves a used token in the file. After Atlassian's 10 minutes nobody can renew with it, and the user has to sign in again. |
 | A change that was answered 401 is sent again only if the answer is JSON in Jira's or the gateway's form. | With a page of a proxy nobody knows what Jira saw, so the change stays `unknown`, as for every other page. |
 | Which of two stored tokens is newer is decided by "was it already sent from here?", not by "is it the one this renewal started from?". | An old token that another process writes back would otherwise be taken over. |
 | Each user or company makes its own OAuth app. | An app of ours would need our client secret in a public binary. |

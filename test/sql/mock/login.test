@@ -297,7 +297,7 @@ CREATE SECRET forgot (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA
 statement error
 CALL jira_login('forgot');
 ----
-<REGEX>:IO Error: jira_login: Atlassian refused the login \(invalid_client: Client authentication failed\)\. Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret 'forgot'\n?
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(access_denied: Unauthorized\)\. Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret 'forgot'\n?
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "drop": "after"}]');

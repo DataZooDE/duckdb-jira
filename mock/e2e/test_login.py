@@ -516,7 +516,7 @@ def test_killed_and_not_used_again_within_ten_minutes(server, computer):
     server.unwatched()
     server.later(601)
     assert computer.error(ATTACH).endswith(
-        "jira: the login of secret 'me' has expired or was revoked (invalid_grant: Unknown or invalid refresh token). "
+        "jira: the login of secret 'me' has expired or was revoked (unauthorized_client: refresh_token is invalid). "
         "Sign in again: CALL jira_login('me')")
     assert computer.ok("SELECT user_name FROM jira_login('me');") == "Mara Lindqvist"
     assert computer.ok(ATTACH + COUNT + ";")

@@ -175,7 +175,7 @@ those of package 15 of [design/writes.md](design/writes.md); "mock" says that th
 
 ## Signing in (J-170 to J-192)
 
-**None of these is measured**: no sign-in was made at a real Atlassian. "Documentation" is Atlassian's, read through a
+Measured where a row says "probe": with real sign-ins at the test site. "Documentation" is Atlassian's, read through a
 search and not on a real account; "forum" is reports in Atlassian's community. The mock behaves as written here, and
 `mock/tests/test_oauth.py` holds the tests. M-x: the measurement of [design/login.md](design/login.md) §12 that will tell.
 
@@ -185,12 +185,12 @@ search and not on a real account; "forum" is reports in Atlassian's community. T
 | J-171 | `redirect_uri` must equal the callback URL of the app; `http://localhost:<port>/` is allowed. | probe 2026-12-26 (M-14a): `http://localhost:65000/` is accepted |
 | J-172 | `POST /oauth/token` takes JSON with `client_id` and `client_secret` and answers `access_token`, `expires_in`, `scope`, and `refresh_token` only with `offline_access`. | probe 2026-12-26 (M-14b): `expires_in` is 3600, and there is `token_type` |
 | J-173 | A code works once and for a short time. | assumed (OAuth standard) |
-| J-174 | A refresh gives a new refresh token. The used one works for 10 minutes more; after that its use ends the login. | probe 2026-12-26 (M-14d): two refreshes with one token, one right after the other, both work, and so do both new tokens; the 10 minutes, documentation; that all tokens end, forum |
-| J-175 | A bad refresh token is 403: `unauthorized_client` for one that never was, `invalid_grant` for one that has ended. | the first probe 2026-12-26 (M-14f); the second, documentation |
+| J-174 | A refresh gives a new refresh token. The used one works for 10 minutes more; after that it is refused, and the login goes on with its newer tokens. | probe 2026-12-26 (M-14d): two refreshes with one token work, one after the other and at the same moment, and so do both new tokens; 11 minutes after its first use the token is a 403 `unauthorized_client`, and the newest one still works. A forum report that all tokens end then is not confirmed; the exact 10 minutes, documentation |
+| J-175 | A bad refresh token is 403: `unauthorized_client` for one that never was or was used too long ago (J-174), `invalid_grant` for one of a login that has ended. | the first two probe 2026-12-26 (M-14f, M-14d); the third, documentation (M-14k) |
 | J-176 | A refresh leaves the access token before it alone. The mock can do both. | probe 2026-12-26 (M-14e) |
 | J-177 | `GET /oauth/token/accessible-resources` lists `id`, `url`, `name` and `scopes`; several sites are possible, and a second consent adds sites to one grant. | probe 2026-12-26 (M-14b, M-14j) for one site: `url` is its address, `scopes` are those asked for without `offline_access`; several sites, documentation |
 | J-178 | `/ex/jira/<cloud id>/rest/...` serves the REST API with a Bearer token; an unknown cloud id is 404. | documentation; the 404 is open |
-| J-179 | An unknown access token at the gateway is a 401 with the plain text `Client must be authenticated to access this resource.`; the mock's default is still JSON, `missing_token` sets the text. | probe 2026-12-26 (M-14f) for a made-up token; an expired one is open |
+| J-179 | An unknown access token at the gateway is a 401 with the plain text `Client must be authenticated to access this resource.`; the mock's default is still JSON, `missing_token` sets the text. One that has expired is a 401 with the JSON `{"code": 401, "message": "Unauthorized"}`, for which a write renews as well. | probe 2026-12-26 (M-14f) for both; a revoked one is open (M-14k) |
 | J-180 | A missing scope is a 401 `Unauthorized; scope does not match`. | probe 2026-12-26 (M-14f): JSON with `code` and `message`, without `X-AACCOUNTID` |
 | J-181 | The gateway passes `X-AACCOUNTID` on for a good token, and leaves it out of a 401. | probe 2026-12-26 (M-14f) |
 | J-182 | `GET /_edge/tenant_info` gives `{"cloudId": ...}` without a login. | forum (M-13) |
@@ -200,7 +200,7 @@ search and not on a real account; "forum" is reports in Atlassian's community. T
 | J-186 | A second consent of the same person, with more or with fewer scopes, leaves the access and the refresh token of the first login alone. A login with fewer scopes may do no more than those. | probe 2026-12-26 (M-14m); the mock's `keeps_wider_scopes` can do otherwise |
 | J-187 | A service account is an account of its own: `/myself` names it, not the person who made it, and taking that person's consent back does not end it. | assumed; how its account reads is open (M-13) |
 | J-188 | Each request of the REST API needs the scopes of the table in `mock_jira/oauth.py` (`SCOPES`); boards and sprints need those of Jira Software. | probe 2026-12-26 (M-14h) for the requests of the probe; the others documentation or assumed |
-| J-189 | A wrong `client_id` or `client_secret` at the token address is 401 `invalid_client`. | assumed (OAuth standard); with a made-up refresh token as well it is 403 `unauthorized_client` (M-14f) |
+| J-189 | A wrong `client_id` or `client_secret` at the token address is 401 `access_denied`; for client credentials 401 `invalid_client`. | probe 2026-12-26 (M-14f) for a wrong secret with a good refresh token, and with a made-up one, which is 403 `unauthorized_client`; the words `Unauthorized`, a wrong `client_id`, the code grant and client credentials are assumed (M-13) |
 | J-190 | A login ends after 90 days without use. | documentation |
 | J-191 | A login ends after 365 days, however much it is used. | forum; the mock does not simulate it |
 | J-192 | `GET /priority/search` needs `manage:jira-configuration` at the gateway, the deprecated `GET /priority` only `read:jira-work`. | probe 2026-12-26 (M-14h) for the first; the second, Atlassian's OpenAPI document |

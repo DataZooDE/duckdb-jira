@@ -92,6 +92,11 @@ TEST_CASE("L24: the app or the credential is refused", "[login_text]") {
 	const std::string expected = "jira: Atlassian refused the app of secret 'acme' (invalid_client: unknown client). "
 	                             "Check CLIENT_ID and CLIENT_SECRET";
 	CHECK(LoginFailed(Browser(), client, false).Text() == expected);
+	// what Atlassian says of a wrong client secret; at /authorize the same code is the user's no
+	CHECK(LoginFailed(Browser(), LoginError(LoginProblem::REFUSED, "words", Code("access_denied", "Unauthorized"), 401),
+	                  false)
+	          .Text() == "jira: Atlassian refused the app of secret 'acme' (access_denied: Unauthorized). Check CLIENT_ID "
+	                     "and CLIENT_SECRET");
 	CHECK(LoginFailed(Credentials(), client, false).Text() ==
 	      "jira: Atlassian refused the credential of secret 'acme' (invalid_client: unknown client). Check CLIENT_ID "
 	      "and CLIENT_SECRET");

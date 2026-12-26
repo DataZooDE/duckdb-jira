@@ -143,7 +143,7 @@ fall away, step 2 reads over a new connection, and only the user can get in the 
 
 1. **Before a refresh token is sent** (`CheckWritable`): a file of the same size is written, synced and removed beside the secret's file, with a name that does not end in `.duckdb_secret`, as DuckDB
    reads all that do. The secret's own file is not touched. If that fails: L29, and nothing is sent. The reason: a renewal that is never stored leaves the used token in the file, and whoever
-   sends that one after the 10 minutes ends the login for everybody (forum). A renewal that is still only in memory is stored first.
+   sends that one after the 10 minutes is refused and has to sign in again (measured, J-174). A renewal that is still only in memory is stored first.
 2. **After the answer:** read the file and keep its content. No file: the secret was dropped, nothing is written, the login goes on in memory. Another `login_id`: `REPLACED`. This also
    keeps us from writing into the file of a replacement that is not committed yet, as DuckDB writes the file before the transaction ends (seen, both lines).
 3. **Is the file's refresh token one that this process has already sent?** Then it is older than ours, and ours is written. If not, another process has renewed and was faster: its tokens are used,
@@ -248,8 +248,8 @@ secret: a second place with tokens, which `DROP SECRET` would leave behind.
   renewal, but only while the token in the file is the newest one: §6 sees to that. Without it a token whose end is still ahead by this computer's clock, but which the site has ended, was taken from the file as the answer to a 401; it was refused as
   well, and the statement ended with L28 (seen).
 - **A refresh may be repeated:** `Provider::refresh_tokens_rotate = false`. The name misleads; in the library it means "a refresh is repeated like a read", and a new refresh token is still taken and kept (code). Atlassian's rule: a used refresh
-  token still works for 10 minutes, "to avoid network concurrency issues" (doc); after that a second use ends the whole login (forum). With `true` one dropped answer costs a login; with `false` it costs nothing within 10 minutes, and after them the login was lost
-  anyway. M-14 checks it; if it is wrong, the constant becomes `true` and L21 gets the library's "answer was lost".
+  token still works for 10 minutes, "to avoid network concurrency issues" (doc); after that it is refused (measured, J-174). With `true` one dropped answer costs a login; with `false` it costs nothing within 10 minutes, and after them the login was lost
+  anyway. Measured: M-14d.
 - **Ctrl-C** does not cut a renewal that is out: it gets up to 10 s to bring its token home. All waits end after 30 s with L23.
 - The grant holds the `DatabaseInstance` from the first byte until the token is stored; if the instance is gone before, nothing is sent. A process that ends in that moment loses the new token (seen); the old one works for the 10 minutes.
 - Client credentials: `ClientCredentialsGrant`, in memory only. Access tokens last 60 minutes (doc) and cost nothing to get again. Service account: a fixed Bearer.
@@ -315,7 +315,7 @@ One persistent secret for several processes is allowed, and **only one of them r
 | the secret was replaced by B, without a login | at A's next renewal: `... was changed ... Run the statement again`, then L20 |
 | the file cannot be written (read-only folder, full disk) | no renewal; L29 when the access token ends, after an hour at most. For such a computer `connect.md` names a service account |
 | two temporary secrets, or two persistent ones, of the same person with the same app | two `login_id`s, and nothing is shared here. **At Atlassian it is one grant**: whether they disturb each other is M-14m |
-| **the file of a secret was copied to another computer** | a second user of one token chain without a common file. Each renewal of one makes the other's token old, and after 10 minutes its use ends the login for both (forum). Not supported: sign in on each computer, or use a service account. In the README |
+| **the file of a secret was copied to another computer** | a second user of one token chain without a common file. Each renewal of one makes the other's token old, and after 10 minutes it is refused there (measured, J-174). Not supported: sign in on each computer, or use a service account. In the README |
 
 ### The lock
 
@@ -387,7 +387,7 @@ One module `mock/mock_jira/oauth.py`, on the mock's own origin. A second site wi
 | J-171 | `redirect_uri` must equal the app's callback URL; `http://localhost:<port>/` is allowed | doc; localhost: open |
 | J-172 | `POST /oauth/token` takes JSON with `client_id` and `client_secret`; answers `access_token`, `expires_in`, `scope`, and `refresh_token` only with `offline_access` | doc |
 | J-173 | a code works once and for a short time | open (OAuth standard) |
-| J-174 | a refresh gives a new refresh token; the used one works for 10 minutes more, then its use ends the login | first part doc; ending all tokens: forum |
+| J-174 | a refresh gives a new refresh token; the used one works for 10 minutes more, then it is refused | measured (§12) |
 | J-175 | a bad refresh token: **403** `{"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."}` | doc; also seen by users: `unauthorized_client` with `refresh_token is invalid` (forum), which becomes L21 as well (§5) |
 | J-176 | a refresh ends the access token before it; a switch, as the mock must be able to do both | forum |
 | J-177 | `GET /oauth/token/accessible-resources`: a list of `id`, `url`, `name`, `scopes`; several sites are possible | doc; one grant per app and account, to which a second consent adds sites: doc; that `url` is the plain `https` address of the site: open |
@@ -599,13 +599,17 @@ By hand, with one consent in the browser, on the test site, through `oauth_probe
 
 `cd mock && uv run python contract/oauth_probe.py` asks for four sign-ins in the browser; `--long` adds what needs an hour. The probe talks to the contract proxy only, and so can the extension. The proxy alone has the app's secret and the tokens, and gives placeholders for them. Besides the test site it asks two servers: `auth.atlassian.com` for tokens, and `api.atlassian.com` for the list of sites and for requests under the test site's cloud id. The API token of the test user never goes there, a user's token never to the site itself, and the rules for the test project hold for both. M-14k, M-14l and M-13 are not in the probe. M-14l has a run of its own, `contract/login_run.py`: the extension with one consent for about 75 minutes, with a transaction that is open while its access token ends, and two processes that need a new one at once.
 
-**Run on 2026-12-26:** M-14a to M-14j and M-14m are answered, with the results in [assumptions.md](../assumptions.md), J-171 to J-192. As assumed, but for three points:
+**Run on 2026-12-26:** M-14a to M-14j, M-14l and M-14m are answered, with the results in [assumptions.md](../assumptions.md), J-171 to J-192. As assumed, but for these points:
 
 - `/priority/search` is refused, as it needs the permission of an administrator. Behind the gateway the extension reads the deprecated `/priority`, whose permission every login has (J-192). If Atlassian removes it, a filter on `priority` by name or id needs another way there.
-- A made-up access token gets plain text and no JSON. A read renews for it, a write does not (section 5). Whether an *expired* token gets the same is open; the write path is decided with that answer.
+- A made-up access token gets plain text and no JSON. A read renews for it, a write does not (section 5). An *expired* token gets the JSON `{"code": 401, "message": "Unauthorized"}`, for which a write renews too, so the write path stays as it is.
+- A wrong client secret is `access_denied` and not `invalid_client`. The text L24 has the right advice for both.
+- A refresh token that is used 11 minutes after its first use is refused with `unauthorized_client`, and the login goes on with its newer tokens. The forum's report that the whole login ends is not confirmed.
 - Boards and sprints need the granular scopes, all else works with the three classic ones.
 
-Open: an expired token, two refreshes at the same moment, a wrong client secret with a good refresh token, consent for a second site, M-14k, M-14l and M-13.
+`login_run.py` ran on the same day for longer than an access token lives (M-14l): two processes that needed a new token at once, a COMMIT of a transaction from before, a mirror, and two refreshes at the same moment all worked. The two processes renewed once between them, and the COMMIT took their token; that a COMMIT renews by itself is shown by the mock only.
+
+Open: consent for a second site, M-14k and M-13.
 
 | # | Question | If not as assumed |
 |---|---|---|
@@ -624,7 +628,6 @@ Open: an expired token, two refreshes at the same moment, a wrong client secret 
 | M-14l | The stories with this login through the proxy, one COMMIT and one mirror run longer than an access token lives | – |
 | M-13 | Service account: `tenant_info`, Bearer, `/myself`, search, one write, `/board`; the same with client credentials: is the token request JSON or a form, and does `scope` in it matter? | an option `CLOUD_ID`; `OAUTH_SCOPE`; the `format` of the `Provider` |
 
-The 10 minutes themselves (a use after 11 minutes ends the login) cost one more sign-in and are measured last.
 
 ## 13. Decisions for the user
 

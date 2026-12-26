@@ -112,12 +112,12 @@ On Windows, `jira_login_browser_command` is not supported.
 | Message | What to do |
 |---|---|
 | `jira: secret 'me' has no login yet. Sign in: CALL jira_login('me')` | sign in |
-| `jira: the login of secret 'me' has expired or was revoked (invalid_grant: <words>). Sign in again: CALL jira_login('me')` | sign in again |
+| `jira: the login of secret 'me' has expired or was revoked (<code>: <words>). Sign in again: CALL jira_login('me')` | sign in again |
 | `jira: secret 'me' was signed in again while this statement ran. Run the statement again` | as it says |
 | `jira: secret 'me' was signed in again by another process, and this one cannot take the login over: <words>. Correct it, or restart DuckDB` | as it says |
 | `jira: Atlassian gave no access token for secret 'me' (<reason>). The login is still good; try again later` | try again later |
 | `jira: Atlassian gave no access token for secret 'me' (<reason>). Try again within 10 minutes: the renewal may have worked, and then the old login ends` | run it again within 10 minutes |
-| `jira: Atlassian refused the app of secret 'me' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret |
+| `jira: Atlassian refused the app of secret 'me' (access_denied: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret |
 | `jira: Atlassian refused the credential of secret 'job' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret, or make a new credential |
 | `jira: the access token of secret 'me' has ended, and a new one could not be stored: <words>. Nothing was renewed, so the login is still good. Correct it and run the statement again` | make the folder of the secret writable |
 | `jira: the login of secret 'me' was renewed but could not be stored: <words>. It is only in this DuckDB process: correct that and run the statement again before you close DuckDB` | make the folder of the secret writable **before** you close DuckDB, or sign in again afterwards |
