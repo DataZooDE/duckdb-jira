@@ -20,6 +20,7 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 <!-- check: functions -->
 | Function | Returns |
 |---|---|
+| `jira_login(secret, open_browser :=, redirect_url :=)` | signs a user in at Atlassian, for a secret of `PROVIDER oauth_authorization_code`: `secret, site, user_id, user_name, granted_scope, stored_in, url`, see [signing in](#secrets-and-signing-in) |
 | `jira_ping(secret)` | one request with the login: `site, deployment, http_status, ok, user_id, user_name, time_zone, latency_ms` |
 | `jira_query(catalog, jql)` | the issues that your JQL finds, with the columns of `issues` |
 | `jira_approximate_count(catalog, jql)` | Jira's estimate of the number of issues that your JQL finds |
@@ -33,6 +34,35 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 | `jira_version()` | the version of the extension |
 
 See [your own JQL](filters.md#your-own-jql) for `jira_query` and `jira_approximate_count`.
+
+## Secrets and signing in
+
+A secret is `CREATE [OR REPLACE] [PERSISTENT] SECRET name (TYPE jira, ...)`. `PROVIDER` defaults to `api_token`. Every
+provider needs `SITE`: a name, a host or an `https://` address.
+
+| `PROVIDER` | Required besides `SITE` | Optional | Hidden in `duckdb_secrets()` |
+|---|---|---|---|
+| `api_token` | `EMAIL`, `API_TOKEN` | | `api_token` |
+| `service_account` | `API_TOKEN` | | `api_token` |
+| `oauth_client_credentials` | `CLIENT_ID`, `CLIENT_SECRET` | | `client_secret` |
+| `oauth_authorization_code` | `CLIENT_ID`, `CLIENT_SECRET` | `REDIRECT_URI` (default `http://localhost:65000/`), `OAUTH_SCOPE` (default `read:jira-work read:jira-user`) | `client_secret`, `refresh_token`, `access_token` |
+
+`jira_login` writes `login_id`, `account_id`, `cloud_id`, `granted_scope`, `refresh_token`, `access_token` and
+`expires_at` into the secret; you cannot set them. DuckDB writes a `PERSISTENT` secret to disk **unencrypted**.
+
+`CALL jira_login('me')` opens a browser. `open_browser := false` returns the address in `url` at once, with the columns
+after `site` empty; `redirect_url := '<the address the browser ended on>'` then finishes, in the same DuckDB process.
+`granted_scope` is what the login may do on this site, and `stored_in` is `memory` or `local_file`. It does not run inside
+`BEGIN`, nor with `enable_external_access = false`. See [connect](connect.md#sign-in-with-a-browser).
+
+| Work | Scope |
+|---|---|
+| issues, projects, comments, worklogs, changelog, fields, JQL | `read:jira-work` |
+| `users`, and who you are | `read:jira-user` |
+| every change | `write:jira-work` |
+| `boards`, `sprints` | scopes of Jira Software, such as `read:board-scope:jira-software` |
+
+The scopes are from Atlassian's documentation and are not yet checked against a real sign-in.
 
 ## The rest of the REST API
 
@@ -187,6 +217,8 @@ SELECT count(*) AS failures FROM jira_conversion_failures();
 | `jira_max_retries` | `5` | how often a request is repeated after 429, 502, 503, 504 or a lost connection |
 | `jira_max_retry_wait` | `120` | seconds a request waits at most when Jira asks for a pause |
 | `jira_metadata_ttl` | `3600` | seconds before fields and your profile are read again |
+| `jira_login_timeout` | `300` | seconds `jira_login` waits for the browser, or for the pasted address; at least 1 |
+| `jira_login_browser_command` | `''` | a program that gets the address as its only argument, instead of the default browser; an absolute path, `SET GLOBAL` only, not on Windows |
 | `jira_ca_cert_file` | `''` | CA bundle for TLS; empty: `SSL_CERT_FILE`, else the system's store |
 | `jira_allow_insecure_loopback` | `false` | allow `http://` on this computer, for a mock |
 | `jira_telemetry_enabled` | `true` | the only event is sent at `LOAD`, before this can be set; see [Telemetry](../README.md#telemetry) |
@@ -202,8 +234,6 @@ For [writing](#writing):
 | `jira_transition` | `''` | name or id of the transition to take where several lead to the new status |
 | `jira_overwrite_formatting` | `false` | `true`: plain text may replace a text with lists, links or mentions, which are lost |
 | `jira_strict_writes` | `false` | `true`: `COMMIT` fails if Jira stored something else than was sent; the change stays |
-
-`jira_login_timeout` and `jira_login_browser_command` are for a login with the browser, which this version does not have.
 
 For `jira_ca_cert_file`, see [proxies and certificates](connect.md#proxies-and-certificates).
 

@@ -195,3 +195,10 @@ def test_an_edit_can_be_accepted_and_change_nothing(client, mock):
     assert mock.get("/mails").json() == []
     assert client.put(f"{API}/issue/SUP-2", json={"fields": {"summary": "kept"}}).status_code == 204
     assert client.get(f"{API}/issue/SUP-2").json()["fields"]["summary"] == "kept"
+
+
+def test_a_fault_can_replace_an_answer_that_is_a_list(client, mock):
+    mock.post("/faults", json=[{"path": f"{API}/priority", "json": [{"id": "not-an-id"}]}])
+    r = client.get(f"{API}/priority")
+    assert r.status_code == 200 and r.json() == [{"id": "not-an-id"}]
+    assert client.get(f"{API}/priority").json() != [{"id": "not-an-id"}]  # once

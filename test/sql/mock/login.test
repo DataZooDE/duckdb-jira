@@ -324,7 +324,51 @@ SELECT count(*) FROM duckdb_secrets() WHERE name IN ('fresh', 'narrow', 'forgot'
 ----
 0
 
-# --- no answer from the browser (L9); the port is free again at once
+# an answer without a refresh token: the login would end with the access token
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "method": "POST", "set": {"refresh_token": null}}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian gave no refresh token, so the login would end within the hour\. Nothing was stored\n?
+
+# a cloud id becomes part of an address: one that is none is not used
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token/accessible-resources", "json": [{"id": "../elsewhere", "url": "${JIRA_MOCK_URL}", "name": "one", "scopes": ["read:jira-work"]}]}]');
+
+statement ok
+SET VARIABLE read_myself = (SELECT count(*) FROM asked() WHERE path = '/rest/api/3/myself');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian named a cloud id that is none\. Nothing was stored\n?
+
+query I
+SELECT count(*) - getvariable('read_myself') FROM asked() WHERE path = '/rest/api/3/myself';
+----
+0
+
+# a code that surely did not count: every request for the tokens is turned away. It is not said to be used up
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "method": "POST", "status": 429, "times": 100}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian gave no usable answer to the login \(HTTP 429\); try again later\n?
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE name = 'fresh' AND secret_string LIKE '%login_id%';
+----
+0
+
+# --- no answer from the browser (L9); the port is free again at once. A program was named and no terminal reads the
+# output here, so no address was printed, and the text does not point at one.
 
 statement ok
 SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/silent';
@@ -335,7 +379,7 @@ SET GLOBAL jira_login_timeout = 1;
 statement error
 CALL jira_login('fresh');
 ----
-<REGEX>:IO Error: jira_login: no answer from the browser at http://localhost:[0-9]+/ within 1 seconds\. Open the address printed above in a browser on this computer, or use jira_login\('fresh', open_browser := false\)\n?
+<REGEX>:IO Error: jira_login: no answer from the browser at http://localhost:[0-9]+/ within 1 seconds\. Use jira_login\('fresh', open_browser := false\), which shows the address to open\n?
 
 statement ok
 SET GLOBAL jira_login_timeout = 30;

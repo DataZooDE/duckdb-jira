@@ -2,7 +2,8 @@
 name: jira-connect
 description: >
   Installing the jira DuckDB extension and connecting it to a Jira Cloud site: building and loading it, the Atlassian API
-  token, CREATE SECRET of TYPE jira (SITE, EMAIL, API_TOKEN), jira_ping, ATTACH 'acme.atlassian.net' AS j (TYPE jira)
+  token, CREATE SECRET of TYPE jira (SITE, EMAIL, API_TOKEN), signing in with a browser (jira_login, OAuth app, scopes),
+  service accounts, jira_ping, ATTACH 'acme.atlassian.net' AS j (TYPE jira)
   with the options SECRET, READ_ONLY, ALLOW_DELETE, PROJECTS and RICH_TEXT, what the Jira user must be allowed to do,
   certificates and proxies, telemetry. Use when someone installs the extension, connects DuckDB to Jira for the first
   time, gets a 401, "no Jira secret", "several Jira secrets" or "project does not exist" error, or asks which secret or
@@ -23,7 +24,7 @@ and Data Center are not supported.
 - Writes (`READ_ONLY false`, `ALLOW_DELETE true`, `INSERT`, `UPDATE`, `DELETE`) and any `jira_request` that changes something: only when the user asked for it in this turn. First show the exact SQL and wait for confirmation.
 - After a lost answer or an outcome `unknown`, look in Jira before anything is run again: the change may have been made.
 - Prefer counts, aggregates and `LIMIT` over pulling descriptions and comments into the conversation.
-- Never print secrets or `duckdb_secrets()`. The API token comes from `getenv(...)`, never as a literal.
+- Never print secrets or `duckdb_secrets()`. The API token and client secrets come from `getenv(...)`, never as a literal.
 - Convention: `j` is the read-only catalog, `jw` the writable one, `jw_delete` one that may delete.
 
 ## Step 1: load it and check the version
@@ -45,7 +46,7 @@ sources.
 
 The login is the e-mail address of the Atlassian account and an API token from
 <https://id.atlassian.com/manage-profile/security/api-tokens>: **Create API token**, not the one with scopes (a token with
-scopes does not work at the site's own address). It is the only login this version has: no OAuth, no service account.
+scopes does not work at the site's own address). It is the default login, `PROVIDER api_token`; the others are below.
 
 The user sets the environment variable `JIRA_TOKEN` before DuckDB starts. Do not ask for the token in the conversation,
 and do not type it into the CLI: the CLI saves its history.
@@ -85,6 +86,33 @@ not a permission. An archived project cannot be named in it. One exception for w
 Writing needs an attach that says so. Make a second catalog only when the user wants to change something (jira-write):
 `ATTACH 'acme.atlassian.net' AS jw (TYPE jira, READ_ONLY false, PROJECTS ['DEV']);`
 
+## Other logins
+
+| `PROVIDER` | Options besides `SITE` | Who |
+|---|---|---|
+| `oauth_authorization_code` | `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URI`, `OAUTH_SCOPE` | the user, signed in in a browser |
+| `service_account` | `API_TOKEN` | a service account |
+| `oauth_client_credentials` | `CLIENT_ID`, `CLIENT_SECRET` | a service account |
+
+They are tested against a simulated Atlassian, not yet a real one: say so to the user. A query with a browser login or
+with client credentials is not built yet.
+
+For the browser sign-in the user makes an OAuth 2.0 (3LO) app in Atlassian's developer console, with the callback URL
+`http://localhost:65000/` and the scopes `read:jira-work`, `read:jira-user`, and `write:jira-work` for changes:
+
+```sql
+CREATE OR REPLACE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
+  CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'),
+  OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
+SELECT user_name, granted_scope FROM jira_login('me');
+```
+
+- `jira_login` opens a browser on the computer of DuckDB and waits `jira_login_timeout` seconds. Only the user can sign
+  in: run it when the user asks, and never ask for the client secret in the conversation.
+- No browser there: `CALL jira_login('me', open_browser := false)` returns `url`; the user opens it and gives back the
+  address the browser ended on, `CALL jira_login('me', redirect_url := '...')`, in the same process.
+- Not inside `BEGIN`. A replaced secret has no login: sign in again.
+
 ## What the Jira user may do
 
 The extension has the rights of the user who made the token, no more.
@@ -104,6 +132,9 @@ The extension has the rights of the user who made the token, no more.
 | `is not the site of secret` | the `ATTACH` path and the secret's `SITE` differ |
 | `does not exist, or secret 'acme' may not see it` | a key in `PROJECTS`; the message lists the projects the login can see |
 | `jira: SITE must use https://` | only `https` is accepted |
+| `has no login yet` | `CALL jira_login('<secret>')` |
+| `the port is in use` | another program has the port of `REDIRECT_URI`; end it |
+| `this login is not for` | sign in again and choose the site of the secret |
 | `enable_external_access is false` | the session is sandboxed and sends nothing; it cannot be switched back on in the same session |
 
 ```sql
@@ -116,6 +147,7 @@ ATTACH '' AS k (TYPE jira, SECRET acme, PROJECTS ['SUPP']);
 - The extension connects to the site itself. It uses neither `HTTPS_PROXY` nor DuckDB's `http_proxy` setting, so a site
   behind an explicit proxy is out of reach. A transparent proxy that intercepts TLS works with its certificate authority:
   `SET jira_ca_cert_file = '/etc/ssl/certs/company-ca.pem';` (default: the file in `SSL_CERT_FILE`, else the system's).
-- The login goes only to the site of the secret, over `https`; redirects are not followed.
+- An API token of the user goes only to the site of the secret; the other logins send their access token and client
+  secret only to Atlassian's gateway and sign-in. Over `https`; redirects are not followed.
 - On load, one usage event goes to DataZoo's PostHog (versions, operating system, a hashed machine id; no Jira data, SQL
   or login). `DATAZOO_DISABLE_TELEMETRY=1` before DuckDB starts prevents it.

@@ -194,11 +194,13 @@ void Start(const string &command, const string &url) {
 #endif
 }
 
-void OpenBrowser(ClientContext &context, const string &url) {
+//! True: the address was printed.
+bool OpenBrowser(ClientContext &context, const string &url) {
 	const auto setting = Setting(context, "jira_login_browser_command");
 	const auto command = setting.IsNull() ? string() : setting.ToString();
 	// whoever named a program of their own gets the address too, if somebody can read it
-	if (command.empty() || Printer::IsTerminal(OutputStream::STREAM_STDERR)) {
+	const bool print = command.empty() || Printer::IsTerminal(OutputStream::STREAM_STDERR);
+	if (print) {
 		Printer::Print("jira_login: open this address in a browser and sign in, if no browser opens:\n  " + url);
 	}
 	if (!command.empty()) {
@@ -209,6 +211,7 @@ void OpenBrowser(ClientContext &context, const string &url) {
 		} catch (std::exception &) { // the address is printed
 		}
 	}
+	return print;
 }
 
 //! L10: the redirect says why there is no code.
@@ -219,7 +222,7 @@ void OpenBrowser(ClientContext &context, const string &url) {
 //! Listens on the callback URL, opens the browser and waits for the redirect of this login.
 string CodeFromBrowser(ClientContext &context, const Credentials &login, const oauth2::PendingLogin &pending,
                        oauth2::LoopbackListener &listener) {
-	OpenBrowser(context, pending.url);
+	const bool printed = OpenBrowser(context, pending.url);
 
 	const auto seconds = TimeoutSeconds(context);
 	const http::QueryCanceller query(context);
@@ -233,9 +236,11 @@ string CodeFromBrowser(ClientContext &context, const Credentials &login, const o
 			throw InterruptException();
 		}
 		if (e.problem == oauth2::LoginProblem::DEADLINE) {
+			const auto by_hand = "jira_login(" + Literal(login.secret_name) + ", open_browser := false)";
 			Fail("no answer from the browser at " + login.redirect_uri + " within " + std::to_string(seconds) +
-			     " seconds. Open the address printed above in a browser on this computer, or use jira_login(" +
-			     Literal(login.secret_name) + ", open_browser := false)");
+			     " seconds. " +
+			     (printed ? "Open the address printed above in a browser on this computer, or use " + by_hand
+			              : "Use " + by_hand + ", which shows the address to open"));
 		}
 		RefusedByTheUser(e);
 	}
@@ -374,6 +379,25 @@ User UserOf(ClientContext &context, LoginHttp &atlassian, const GrantedSite &sit
 	return user;
 }
 
+//! The secret as a new transaction sees it: this statement goes on seeing the copy it had before TakeOver.
+Credentials ReadSecretAnew(ClientContext &context, const string &secret) {
+	Connection fresh(*context.db);
+	// ReadSecret asks the session whether a test site is allowed
+	Value allowed;
+	if (duckdb_compat::TryGetContextSetting(context, "jira_allow_insecure_loopback", allowed) && !allowed.IsNull()) {
+		fresh.Query("SET SESSION jira_allow_insecure_loopback = " + allowed.ToSQLString());
+	}
+	Credentials login;
+	fresh.context->RunFunctionInTransaction([&] { login = ReadSecret(*fresh.context, secret); });
+	return login;
+}
+
+//! L15, before the browser: nobody should consent for nothing.
+[[noreturn]] void CannotBeWritten(const string &secret, const string &why) {
+	Fail("secret " + Literal(secret) + " cannot be written: " + Trimmed(why) +
+	     ". Correct it first: a login that is not stored would be lost");
+}
+
 //! The one row of the answer.
 void Report(DataChunk &output, const vector<Value> &row) {
 	for (idx_t i = 0; i < row.size(); i++) {
@@ -399,13 +423,21 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	if (!context.transaction.IsAutoCommit()) {
 		throw BinderException("jira_login cannot run inside a transaction: COMMIT or ROLLBACK first");
 	}
-	const auto login = ReadSecret(context, secret);
+	// Another process can have changed a persistent secret since this one read it, and DuckDB reads a file only once:
+	// first the file is taken into the copy. The first read is for the errors about the name.
+	const auto stored = StoredLogin::Of(context, ReadSecret(context, secret).secret_name);
+	try {
+		stored->TakeOver();
+	} catch (InterruptException &) {
+		throw;
+	} catch (std::exception &error) {
+		CannotBeWritten(secret, ErrorData(error).RawMessage());
+	}
+	const auto login = ReadSecretAnew(context, secret);
 	if (LoginKindOf(login.provider) != LoginKind::BROWSER) {
 		throw InvalidInputException("jira_login: secret " + Literal(secret) + " uses PROVIDER " + login.provider +
 		                            "; only PROVIDER oauth_authorization_code signs in with a browser");
 	}
-	// nobody should consent for nothing
-	const auto stored = StoredLogin::Of(context, login.secret_name);
 	StoredLogin::Content before;
 	try {
 		before = stored->Look();
@@ -413,8 +445,10 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	} catch (InterruptException &) {
 		throw;
 	} catch (std::exception &error) {
-		Fail("secret " + Literal(secret) + " cannot be written: " + Trimmed(ErrorData(error).RawMessage()) +
-		     ". Correct it first: a login that is not stored would be lost");
+		CannotBeWritten(secret, ErrorData(error).RawMessage());
+	}
+	if (!before.there) {
+		CannotBeWritten(secret, "its file is gone, another process has dropped it");
 	}
 
 	const auto atlassian = LoginHttp::Open(context, login);
