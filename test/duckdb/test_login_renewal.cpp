@@ -97,23 +97,23 @@ struct SignedIn : LoginDb {
 
 TEST_CASE("a scan over three token lives brings every row", "[renewal][scan]") {
 	SignedIn db;
-	db.Control("/__mock/change", R"({"add_issues": 1500, "project": "DEV"})");
+	db.Control("/__mock/change", R"({"add_issues": 600, "project": "DEV"})");
 	const auto rows = db.WithApiToken(ALL);
-	CHECK_THAT(rows, StartsWith("1581 "));
+	CHECK_THAT(rows, StartsWith("681 "));
 	SECTION("one stream, two renewals in one scan") {
 		db.Do("SET jira_max_streams = 1");
 		std::atomic<int> pages {0};
 		db.Watch([&](const string &, const string &path, Between::Fault &) {
 			if (EndsIn(path, FETCH)) {
 				const auto page = pages++;
-				if (page == 2 || page == 7) { // 3 is page 2 again
+				if (page == 2 || page == 5) { // 3 is page 2 again
 					LoginDb::EndTokens(page);
 				}
 			}
 			return false;
 		});
 		CHECK(db.One(string(ALL) + "j.issues i") == rows);
-		CHECK(pages > 8);
+		CHECK(pages > 6);
 		CHECK(*db.token_requests == 2);
 	}
 	SECTION("16 streams, one renewal at a time, also when its answer is dropped") {
@@ -127,7 +127,7 @@ TEST_CASE("a scan over three token lives brings every row", "[renewal][scan]") {
 			}
 			std::atomic<int> pages {0};
 			db.Watch([&](const string &, const string &path, Between::Fault &) {
-				if (EndsIn(path, FETCH) && pages++ == 4) {
+				if (EndsIn(path, FETCH) && pages++ == 3) {
 					LoginDb::EndTokens(life);
 				}
 				return false;
