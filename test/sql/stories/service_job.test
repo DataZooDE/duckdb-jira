@@ -1,0 +1,84 @@
+# name: test/sql/stories/service_job.test
+# description: STORY: a job without a person at a browser reads and mirrors a project as a service account, with its API token or with its credential
+# group: [jira_stories]
+# Needs the mock: the service account's token and credential are the mock's own.
+
+#= from slice 5
+require jira
+
+require icu
+
+require-env JIRA_STORY_MOCK
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_PROJECT
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+# the token of a service account
+statement ok
+CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE '${JIRA_STORY_URL}', API_TOKEN 'mock-service-token');
+
+# or its OAuth credential
+statement ok
+CREATE SECRET nightly (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_STORY_URL}',
+  CLIENT_ID 'mock-service-client', CLIENT_SECRET 'mock-service-secret');
+
+query III
+SELECT ok, user_id, user_name FROM jira_ping('robot');
+----
+true	712020:a0000001	Mara Lindqvist
+
+query III
+SELECT ok, user_id, user_name FROM jira_ping('nightly');
+----
+true	712020:a0000001	Mara Lindqvist
+
+# no jira_login, no browser
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET robot, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+query I
+SELECT count(*) > 0 AND bool_and(project.key = '${JIRA_STORY_PROJECT}') FROM j.issues;
+----
+true
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+query II
+SELECT mode, inserted = (SELECT count(summary) FROM j.issues) FROM jira_sync('j', 'issues', target := 'lake.main.issues',
+  fields := ['summary', 'status']);
+----
+full	true
+
+# the same account with the other credential goes on with the mirror
+statement ok
+ATTACH '' AS n (TYPE jira, SECRET nightly, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+query IIII
+SELECT mode, inserted, updated, deleted FROM jira_sync('n', 'issues', target := 'lake.main.issues',
+  fields := ['summary', 'status']);
+----
+incremental	0	0	0
+
+# neither was given a scope for Jira Software: the boards are refused, and the error says where to add it
+statement error
+SELECT * FROM j.boards;
+----
+Jira 401 on GET /rest/agile/1.0/board: Unauthorized; scope does not match. The login of secret 'robot' lacks a scope for this. Add it to the token or credential in Atlassian Administration
+
+statement error
+SELECT * FROM n.boards;
+----
+Jira 401 on GET /rest/agile/1.0/board: Unauthorized; scope does not match. The login of secret 'nightly' lacks a scope for this. Add it to the token or credential in Atlassian Administration
+
+# the rest of the site still works
+query I
+SELECT count(*) > 0 FROM n.issues;
+----
+true
+
+#= end
