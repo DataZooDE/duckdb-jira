@@ -109,7 +109,8 @@ It adds four skills: connecting, querying, writing and mirroring. Their SQL and 
 ## What it does not do yet
 
 - **Jira Cloud only**, not Jira Server or Data Center.
-- **API token only**, no OAuth or service account.
+- **Sign-in only tested against a simulation.** The browser sign-in and the service account logins have run against a
+  simulated Atlassian, not yet a real one.
 - **No ready-made download.** It is not in any extension repository; you build it.
 
 ## Key features
@@ -135,13 +136,13 @@ It adds four skills: connecting, querying, writing and mirroring. Their SQL and 
 - Comments, worklogs and the links between issues are tables
 
 **Safety**
-- Read-only until an `ATTACH` says `READ_ONLY false`; the token is redacted in `duckdb_secrets()` and is sent only to the
-  site of the secret, over `https`
+- Read-only until an `ATTACH` says `READ_ONLY false`; tokens and client secrets are redacted in `duckdb_secrets()` and are
+  sent only to the site of the secret or to Atlassian, over `https`
 - A value that does not fit its column is read as NULL and listed by `jira_conversion_failures()`
 
 **Tested**
 - DuckDB 2.0.1 and 1.5.6
-- Every test runs against a mock Jira; ten of the 13 user stories also ran on a real Jira Cloud site. What the mock takes
+- Every test runs against a mock Jira and a mock of Atlassian's sign-in; ten of the 13 user stories also ran on a real Jira Cloud site. What the mock takes
   for granted
   is in [docs/assumptions.md](docs/assumptions.md)
 - The SQL examples of this page and the guides run as tests
@@ -170,7 +171,18 @@ duckdb -unsigned     # a DuckDB CLI of the same version; your own build is not s
 
 ## Connect
 
-The login is the e-mail address of your Atlassian account and an API token:
+Four ways to log in, chosen with the `PROVIDER` of the secret:
+
+| `PROVIDER` | Who it is |
+|---|---|
+| `api_token` (the default) | you, with your e-mail address and an API token |
+| `oauth_authorization_code` | you, signed in in a browser through your own OAuth app |
+| `service_account` | a service account, with its API token |
+| `oauth_client_credentials` | a service account, with its OAuth credential |
+
+How to set each up: [docs/connect.md](docs/connect.md#four-ways-to-log-in).
+
+The simplest is an API token:
 
 1. Open <https://id.atlassian.com/manage-profile/security/api-tokens>.
 2. Choose **Create API token**, not the one with scopes. A token with scopes does not work at the site's own address.
@@ -180,6 +192,37 @@ Do not type the token into the CLI: the CLI saves its history. Set `JIRA_TOKEN` 
 `getenv`, as in the [quick start](#quick-start). `ATTACH` asks Jira who you are, so a wrong token fails there.
 `PROJECTS` keeps scans small; leave it out to see all you may see. Python, the other `ATTACH` options, proxies and
 certificates: [docs/connect.md](docs/connect.md).
+
+### Sign in with a browser
+
+[Make an app](docs/connect.md#make-an-app) in Atlassian's developer console, then:
+
+<!-- runs -->
+```sql
+CREATE OR REPLACE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
+  CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'));
+```
+
+```sql
+SELECT user_name, granted_scope, stored_in FROM jira_login('me');   -- opens the browser
+```
+
+```text
+┌────────────────┬───────────────────────────────┬────────────┐
+│   user_name    │         granted_scope         │ stored_in  │
+├────────────────┼───────────────────────────────┼────────────┤
+│ Mara Lindqvist │ read:jira-user read:jira-work │ local_file │
+└────────────────┴───────────────────────────────┴────────────┘
+```
+
+<!-- not run: a query with a browser login is not built yet (package 5L-b) -->
+```sql
+ATTACH 'acme.atlassian.net' AS mine (TYPE jira, SECRET me);
+```
+
+The login is renewed by itself and kept in the secret, **unencrypted** on disk for a `PERSISTENT` one; use a secret
+without `PERSISTENT` where that matters. A copied secret file is a second user of one login: the two end it for each other,
+so sign in on each computer. With DuckDB 1.5.6, a process that is killed while it writes can lose the file of a secret.
 
 ## Examples
 
@@ -284,7 +327,7 @@ from a support project to development and back.
 
 | Guide | What is in it |
 |---|---|
-| [Connect](docs/connect.md) | token, secret, `ATTACH` options, proxies and certificates |
+| [Connect](docs/connect.md) | the four logins, secrets, `ATTACH` options, proxies and certificates |
 | [Tables](docs/tables.md) | the tables, the columns of `issues`, ids, lists and structs, rich text |
 | [Filters and JQL](docs/filters.md) | what is sent to Jira, how to read less, `jira_query` |
 | [History, comments and worklogs](docs/history.md) | changelog, time in status, comments, worklogs |

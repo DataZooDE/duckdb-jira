@@ -186,7 +186,9 @@ The search answer can also carry `warnings`, among them that the result was cut 
 - Of the filters only `id` and `key` with `=` and `IN` are used so far, to fetch these issues without a search. DuckDB keeps all filters, because
   Jira finds an issue by an old key and in any case.
 
-## Login as a user (slice 5, a design so far: [login.md](design/login.md))
+## Login as a user (slice 5, [design](design/login.md))
+
+Tested against a simulated Atlassian only. Renewal and the use of a browser login by statements are still being built.
 
 | Decision | Reason |
 |---|---|
@@ -194,6 +196,14 @@ The search answer can also carry `warnings`, among them that the result was cut 
 | No refresh token is sent while the secret's file cannot be written. | A renewal that is never stored leaves a used token in the file. Its next use, after Atlassian's 10 minutes, ends the login for all processes. |
 | A change that was answered 401 is sent again only if the answer is JSON in Jira's or the gateway's form. | With a page of a proxy nobody knows what Jira saw, so the change stays `unknown`, as for every other page. |
 | Which of two stored tokens is newer is decided by "was it already sent from here?", not by "is it the one this renewal started from?". | An old token that another process writes back would otherwise be taken over. |
+| Each user or company makes its own OAuth app. | An app of ours would need our client secret in a public binary. |
+| The default scopes only read; the access token is stored in the secret as well as the refresh token. | Asking for less is the safe default. Without the stored token each short run would renew, and two processes could end each other's token. |
+| PKCE is not sent. | Atlassian does not document it for apps, and an unknown parameter could break the sign-in. A real sign-in has to show it (M-14c). |
+| `jira_login` does not run inside a transaction. | The secret is written over another connection, which an open transaction does not see. |
+| `jira_login` first takes the persistent secret's file into DuckDB's copy and reads it over a new connection. | DuckDB reads a file once, and a statement keeps its view: another process's new app would be ignored. |
+| The port is bound before the browser is opened, and no other port is tried. | Nobody is sent to a port that another program holds. |
+| The address is not printed when a browser command of your own is set and no terminal reads the output, and the error then does not point at it. | It would name something that is not there. |
+| No `jira_logout`. | No documented address revokes a token; consent is taken back in the Atlassian account. |
 
 ## Tests (slice 1)
 
