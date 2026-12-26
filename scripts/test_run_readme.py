@@ -51,6 +51,12 @@ CASES = [
                                            'JQL: labels = "leak" AND project IN (10000)', "<!-- plan -->")
      + result("SELECT 1 AS a;", one("2")), "another result", False),
     ("a wrong result", result("SELECT 1 AS a;", one("2")), "another result", False),
+    # a sign-in in a browser: the stand-in of scripts/test_browser.sh is the browser, the mock is Atlassian
+    ("a sign-in in a browser", "<!-- runs -->\n```sql\nCREATE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, "
+     "SITE 'acme.atlassian.net', CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'));\n"
+     "SET jira_login_timeout = 5;\n```\n" + result("SELECT user_name FROM jira_login('me');",
+     "┌────────────────┐\n│   user_name    │\n├────────────────┤\n│ Mara Lindqvist │\n└────────────────┘"),
+     "1 with a compared result", True),
     ("an error that names the site", result("DELETE FROM j.issues WHERE key = 'DEV-1';", "Binder Error: 'j' does not allow "
      "deletes. To delete issues, attach the site once more: ATTACH 'acme.atlassian.net' AS j_delete"), "", True),
     ("a wrong error", result("SELECT key FROM j.issues WHERE labels IS NULL;", "Binder Error: something else"),
