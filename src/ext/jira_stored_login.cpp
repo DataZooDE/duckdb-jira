@@ -186,6 +186,8 @@ public:
 			content.there = true;
 			content.login = LoginIn(*now.secret);
 			content.options = OptionsOf(*now.secret);
+		} else {
+			NotLost(*db);
 		}
 		return content;
 	}
@@ -202,6 +204,7 @@ public:
 					std::this_thread::sleep_for(BETWEEN_TRIES);
 				}
 				try {
+					Restore(*db);
 					result = TryKeep(*db, login_id, tokens, sent_here);
 					if (result.kept != Kept::STORED) {
 						Settle(*db);
@@ -234,6 +237,7 @@ public:
 					std::this_thread::sleep_for(BETWEEN_TRIES);
 				}
 				try {
+					Restore(*db);
 					if (TrySignIn(*db, before, login, copy_before)) {
 						return;
 					}
@@ -274,6 +278,13 @@ protected:
 	}
 	//! If the user has committed a change after a file was put back over it: puts that right. Under OneWrite.
 	virtual void Settle(DatabaseInstance &) noexcept {
+	}
+	//! If a failed write has deleted the file, and it could not be put back then: puts it back, or throws. So it is
+	//! never taken for a dropped secret. Under OneWrite.
+	virtual void Restore(DatabaseInstance &) {
+	}
+	//! Throws if the file is missing for that reason.
+	virtual void NotLost(DatabaseInstance &) {
 	}
 
 	shared_ptr<DatabaseInstance> Db() const {
@@ -415,6 +426,7 @@ public:
 		string copy_before;
 		for (int i = 1;; i++) {
 			try {
+				Restore(*db);
 				const auto now = Read(*db);
 				if (!now.secret) {
 					return;
@@ -500,6 +512,9 @@ protected:
 	void Settle(DatabaseInstance &db) noexcept override {
 		try {
 			auto &all = AllPutBack();
+			for (auto it = all.begin(); it != all.end();) {
+				it = it->second.database.expired() ? all.erase(it) : std::next(it);
+			}
 			if (all.empty()) {
 				return;
 			}
@@ -527,7 +542,58 @@ protected:
 		}
 	}
 
+	void Restore(DatabaseInstance &db) override {
+		Lost lost;
+		if (!FindLost(db, lost)) {
+			return;
+		}
+		auto &fs = FileSystem::GetLocal(db);
+		if (Read(db).secret) { // somebody has made it again
+			fs.TryRemoveFile(lost.spare);
+		} else {
+			fs.MoveFile(lost.spare, lost.path);
+		}
+		std::lock_guard<std::mutex> guard(LostLock());
+		AllLost().erase(Key(db));
+	}
+	void NotLost(DatabaseInstance &db) override {
+		Lost lost;
+		if (FindLost(db, lost)) {
+			throw IOException("jira: the file of secret " + Literal(name) +
+			                  " could not be written. Its content is in '" + lost.spare + "'");
+		}
+	}
+
 private:
+	//! A secret's file that DuckDB has deleted for a write of ours that failed, and that could not be put back at once.
+	struct Lost {
+		string path, spare; //!< where it was, and the file that has its content
+	};
+	static std::map<string, Lost> &AllLost() {
+		static std::map<string, Lost> all;
+		return all;
+	}
+	//! Look comes without OneWrite.
+	static std::mutex &LostLock() {
+		static std::mutex lock;
+		return lock;
+	}
+	string Key(DatabaseInstance &db) const {
+		return FileSystem::GetLocal(db).JoinPath(Folder(db), StringUtil::Lower(name));
+	}
+	bool FindLost(DatabaseInstance &db, Lost &lost) const {
+		std::lock_guard<std::mutex> guard(LostLock());
+		if (AllLost().empty()) {
+			return false;
+		}
+		const auto found = AllLost().find(Key(db));
+		if (found == AllLost().end()) {
+			return false;
+		}
+		lost = found->second;
+		return true;
+	}
+
 	//! A file as it was put back after a write of ours had met a change of the user in an open transaction. Nobody can
 	//! know then whether that will be committed. If it is, DuckDB's copy is no longer the one of that time, and this
 	//! file is not to stay: another process would find the secret that was dropped or replaced.
@@ -571,6 +637,12 @@ private:
 			keep = true;
 			fs.MoveFile(path, file);
 		}
+		void NotNeeded() {
+			keep = false;
+		}
+		const string &Path() const {
+			return path;
+		}
 
 	private:
 		void Remove() noexcept {
@@ -587,8 +659,20 @@ private:
 	//! After a write that failed.
 	void PutBack(DatabaseInstance &db, Beside &spare, const Version &seen, const KeyValueSecret &next,
 	             const string &copy, bool conflict) {
-		const auto now = Read(db);
-		if (now.secret) {
+		Version now;
+		bool there;
+		try {
+			now = Read(db);
+			there = now.secret != nullptr;
+		} catch (std::exception &) {
+			// The write can have failed for the same reason: no file can be opened. This asks without opening it. What
+			// is there is whole, and it can be another process's.
+			if (FileSystem::GetLocal(db).FileExists(seen.path)) {
+				return;
+			}
+			there = false;
+		}
+		if (there) {
 			// 2.0 writes the file before it finds that the user is changing the secret too
 			if (now.bytes == seen.bytes || NameOf(*now.secret) != NameOf(next) ||
 			    !Same(LoginIn(*now.secret).tokens, LoginIn(next).tokens)) {
@@ -597,7 +681,17 @@ private:
 		} else if (conflict) {
 			return; // nothing was deleted by us: the user is dropping it
 		}
-		spare.MoveTo(seen.path);
+		try {
+			spare.MoveTo(seen.path);
+		} catch (std::exception &) { // it stays where it is; the error of the write is the one to report
+			if (there) {
+				spare.NotNeeded();
+				return;
+			}
+			std::lock_guard<std::mutex> guard(LostLock());
+			AllLost()[Key(db)] = {seen.path, spare.Path()};
+			return;
+		}
 		if (conflict) {
 			AllPutBack()[seen.path] = {db.shared_from_this(), seen.bytes, copy};
 		}

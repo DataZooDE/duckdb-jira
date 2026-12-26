@@ -11,6 +11,8 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/planner/extension_callback.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb_compat.hpp"
@@ -165,11 +167,16 @@ unique_ptr<KeyValueSecret> SecretOf(const LoginRecord &login, const string &clie
 }
 
 //! Calls something at each moment of a write where a user's statement can come in between: after our transaction has
-//! read DuckDB's copy (its snapshot is taken then), and after the secret's file was read. DuckDB holds no lock at
-//! these.
+//! read DuckDB's copy (its snapshot is taken then), after the secret's file was read, and between our write and our
+//! COMMIT. DuckDB holds no lock at these.
 struct Moments {
-	std::function<void(int)> at; //!< on the thread that writes; the moments count from 1
+	std::function<void(int)> at;   //!< on the thread that writes; the moments count from 1
+	std::function<void()> removed; //!< a secret's file has just been deleted
+	std::function<void()> opening; //!< a secret's file is about to be opened
+	std::function<void()> moving;  //!< another file is about to become a secret's file
 	int count = 0;
+	bool committing = false;         //!< the moment is the one before our COMMIT
+	std::function<void()> read_copy; //!< our transaction has read DuckDB's copy
 	void Now() {
 		if (at && !inside) {
 			inside = true;
@@ -187,6 +194,9 @@ struct WatchedSecret : public KeyValueSecret {
 	WatchedSecret(const KeyValueSecret &secret, Moments &moments_p) : KeyValueSecret(secret), moments(moments_p) {
 	}
 	unique_ptr<const BaseSecret> Clone() const override {
+		if (moments.read_copy) {
+			moments.read_copy();
+		}
 		moments.Now();
 		return make_uniq<WatchedSecret>(*this, moments);
 	}
@@ -199,11 +209,27 @@ public:
 	explicit WatchedFiles(Moments &moments_p) : moments(moments_p) {
 	}
 	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags, optional_ptr<FileOpener> opener) override {
+		if (moments.opening && StringUtil::EndsWith(path, FILE_END)) {
+			moments.opening();
+		}
 		auto file = LocalFileSystem::OpenFile(path, flags, opener);
 		if (!file || flags.OpenForWriting() || !StringUtil::EndsWith(path, FILE_END)) {
 			return file;
 		}
 		return make_uniq<Watched>(*this, std::move(file));
+	}
+	bool TryRemoveFile(const string &path, optional_ptr<FileOpener> opener) override {
+		const bool was_there = LocalFileSystem::TryRemoveFile(path, opener);
+		if (was_there && moments.removed && StringUtil::EndsWith(path, FILE_END)) {
+			moments.removed();
+		}
+		return was_there;
+	}
+	void MoveFile(const string &source, const string &target, optional_ptr<FileOpener> opener) override {
+		if (moments.moving && StringUtil::EndsWith(target, FILE_END)) {
+			moments.moving();
+		}
+		LocalFileSystem::MoveFile(source, target, opener);
 	}
 	using LocalFileSystem::Read;
 	int64_t Read(FileHandle &handle, void *buffer, int64_t size) override {
@@ -334,11 +360,13 @@ private:
 //! Calls something on the thread of a COMMIT, in the middle of it: where the Jira catalog sends the changes.
 struct CommitHook : public StorageExtensionInfo {
 	std::function<void()> in_commit;
+	optional_ptr<AttachedDatabase> database;
 };
 
 class HookedTransactions : public DuckTransactionManager {
 public:
 	HookedTransactions(AttachedDatabase &db, CommitHook &hook_p) : DuckTransactionManager(db), hook(hook_p) {
+		hook.database = &db;
 	}
 	ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) override {
 		if (hook.in_commit) {
@@ -367,6 +395,31 @@ shared_ptr<CommitHook> AttachHooked(Process &process) {
 	duckdb_compat::RegisterStorageExtension(DBConfig::GetConfig(*process.db->instance), "hooked", extension);
 	process.Do("ATTACH '' AS hooked (TYPE hooked)");
 	return hook;
+}
+
+//! Adds the moment between our write and our COMMIT. The databases of a transaction are committed in the opposite order
+//! of their first use: so ours also uses the hooked one, after it has read the secret.
+void WatchCommits(Process &process, Moments &moments) {
+	struct Opened : public ExtensionCallback {
+		void OnConnectionOpened(ClientContext &context) override {
+			last = context.shared_from_this();
+		}
+		weak_ptr<ClientContext> last;
+	};
+	const auto hook = AttachHooked(process);
+	const auto opened = make_shared_ptr<Opened>();
+	ExtensionCallback::Register(DBConfig::GetConfig(*process.db->instance), opened);
+	moments.read_copy = [&moments, hook, opened] {
+		const auto context = opened->last.lock();
+		if (moments.at && context && context->transaction.HasActiveTransaction()) {
+			context->transaction.ActiveTransaction().GetTransaction(*hook->database);
+		}
+	};
+	hook->in_commit = [&moments] {
+		moments.committing = true;
+		moments.Now();
+		moments.committing = false;
+	};
 }
 
 //! A table function of 4 streams: each step keeps a login from a thread that DuckDB does not know.
@@ -417,11 +470,10 @@ void KeepScan(ClientContext &, TableFunctionInput &input, DataChunk &out) {
 
 //! What a user's program can do to its own secret while a login is kept.
 //!
-//! The user's statement can fail with a conflict, and has to be repeated. Can it go on like that? 2.0 takes the
-//! snapshot of a DROP SECRET before it waits for the lock that our write holds, so a statement that has to wait always
-//! has a conflict, and without a pause between our writes 1,000 tries in a row failed (seen once, under
-//! ThreadSanitizer). But a write takes about a millisecond, and a login is written about once an hour: the user can
-//! meet one, and the next try works. So there is a pause here, far shorter than the real one.
+//! The user's statement can fail with a conflict, and has to be repeated. Can it go on like that? Only between our
+//! write and our COMMIT, see "a DROP SECRET fails while our write is not committed": then each try fails at once, so
+//! counting tries says nothing, and this repeats for a time. A login is written about once an hour, within about a
+//! millisecond. The pause between our writes is far shorter than that, but it is there.
 void WhileKept(Process &process, const std::function<void(Connection &)> &user) {
 	const auto stored = process.Stored();
 	std::atomic<bool> started {false};
@@ -448,12 +500,14 @@ void WhileKept(Process &process, const std::function<void(Connection &)> &user) 
 	Connection con(*process.db);
 	bool done = false;
 	std::map<string, int> errors;
-	for (int tries = 0; !done && tries < 1000; tries++) {
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+	while (!done && std::chrono::steady_clock::now() < end) {
 		try { // a conflict with our write is the user's to repeat
 			user(con);
 			done = true;
 		} catch (std::exception &error) {
 			errors[ErrorData(error).RawMessage()]++;
+			std::this_thread::sleep_for(milliseconds(1));
 		}
 	}
 	ended = true;
@@ -708,6 +762,7 @@ TEST_CASE("the user's change stays, whatever the order of its steps and ours", "
 			Folder folder;
 			Moments moments;
 			Process process(folder, &moments);
+			WatchCommits(process, moments);
 			process.Create(in_file, Login("login-1", "first"));
 			Process::Create(process.con, in_file,
 			                make_uniq<WatchedSecret>(*SecretOf(Login("login-1", "first")), moments));
@@ -805,6 +860,39 @@ TEST_CASE("the user's change stays, whatever the order of its steps and ours", "
 	if (!in_file)
 #endif
 		CHECK(conflicts > 0);
+}
+
+TEST_CASE("a DROP SECRET fails while our write is not committed, and works right after", "[stored][order]") {
+	const bool in_file = GENERATE(false, true);
+	CAPTURE(in_file);
+	Folder folder;
+	Moments moments;
+	Process process(folder, &moments);
+	WatchCommits(process, moments);
+	Process::Create(process.con, in_file, make_uniq<WatchedSecret>(*SecretOf(Login("login-1", "first")), moments));
+	const auto stored = process.Stored();
+	Connection user(*process.db);
+	int refused = 0, tried = 0;
+	// Nothing waits here: if this thread stands still at this moment, any number of tries fails.
+	moments.at = [&](int) {
+		if (!moments.committing) {
+			return;
+		}
+		for (; tried < 1000; tried++) {
+			const auto result = user.Query("DROP SECRET acme");
+			refused += result->HasError() && StringUtil::Contains(result->GetError(), "write-write conflict");
+		}
+	};
+	const auto kept = Text(stored->Keep("login-1", Tokens("second"), ALL_SENT));
+	moments.at = nullptr;
+	CHECK(kept == "STORED");
+	CHECK(tried == 1000);
+	CHECK(refused == 1000);
+	CHECK(process.Copy() == "refresh-second");
+	process.Do("DROP SECRET acme");
+	CHECK(Text(stored->Keep("login-1", Tokens("third"), ALL_SENT)) == "DROPPED");
+	CHECK(process.Copy() == "no secret");
+	CHECK(folder.Files().empty());
 }
 
 TEST_CASE("after a ROLLBACK of the user, another process's login is still taken over", "[stored][order]") {
@@ -1220,6 +1308,98 @@ TEST_CASE("a login that cannot be written costs nothing", "[stored][full]") {
 	CHECK(Next(folder) == "refresh-second");
 	CHECK(files() == ONLY_THE_SECRET);
 }
+
+#if !DATAZOO_HTTP_DUCKDB_2
+// 1.5 deletes the secret's file and then opens the new one. What if from then on nothing can be opened any more?
+TEST_CASE("an error that begins when DuckDB has deleted the file costs nothing", "[stored][full]") {
+	const string error = GENERATE("no descriptors", "no folder"), ours = GENERATE("Keep", "SignIn", "TakeOver");
+	const bool passes = GENERATE(false, true); // while we still try, or only later
+	CAPTURE(error, ours, passes);
+	Folder folder;
+	Moments moments;
+	Process process(folder, &moments);
+	process.Create(true, Login("login-1", "first"));
+	if (ours == "TakeOver") {
+		Folder theirs;
+		Process(theirs).Create(true, Login("login-2", "theirs"));
+		folder.Put(theirs.Bytes());
+	}
+	const auto stored = process.Stored();
+	const auto before = stored->Look();
+	const auto bytes = folder.Bytes();
+
+	rlimit files {};
+	getrlimit(RLIMIT_NOFILE, &files);
+	bool failing = false;
+	const auto fail = [&](bool now) {
+		failing = now;
+		if (error == "no folder") {
+			std::filesystem::permissions(folder.path,
+			                             now ? std::filesystem::perms::none : std::filesystem::perms::owner_all);
+		} else {
+			auto limit = files;
+			limit.rlim_cur = now ? 0 : files.rlim_cur;
+			setrlimit(RLIMIT_NOFILE, &limit);
+		}
+	};
+	std::chrono::steady_clock::time_point since;
+	int deleted = 0;
+	moments.removed = [&] {
+		if (deleted++ == 0) {
+			since = std::chrono::steady_clock::now();
+			fail(true);
+		}
+	};
+	// the error passes when a later try wants to put the file back, or reads it
+	const auto may_pass = [&] {
+		if (passes && failing && std::chrono::steady_clock::now() - since > milliseconds(130)) {
+			fail(false);
+		}
+	};
+	moments.opening = may_pass;
+	moments.moving = may_pass;
+	string result = "written";
+	try {
+		if (ours == "Keep") {
+			result = Text(stored->Keep("login-1", Tokens("second"), ALL_SENT));
+		} else {
+			ours == "SignIn" ? stored->SignIn(before, Login("login-3", "second")) : stored->TakeOver();
+		}
+	} catch (std::exception &failed) {
+		result = ErrorData(failed).RawMessage();
+	}
+	moments.removed = moments.opening = moments.moving = nullptr;
+	const bool was_failing = failing;
+	fail(false);
+	CAPTURE(result, was_failing);
+	REQUIRE(deleted > 0);
+	CHECK(was_failing != passes);
+	CHECK(result != "DROPPED");
+	const string second = ours == "TakeOver" ? "refresh-theirs" : "refresh-second";
+	if (passes) {
+		CHECK(result == (ours == "Keep" ? "STORED" : "written"));
+		CHECK(Next(folder) == second);
+	} else {
+		if (ours == "Keep") {
+			CHECK_THAT(result, StartsWith("FAILED "));
+		}
+		// the old bytes, in their place or beside it
+		bool there = false;
+		for (auto &file : folder.Files()) {
+			there = there || folder.Bytes(file) == bytes;
+		}
+		CHECK(there);
+		// the next call finds them
+		if (ours == "Keep") {
+			CHECK(Text(stored->Keep("login-1", Tokens("second"), ALL_SENT)) == "STORED");
+		} else {
+			ours == "SignIn" ? stored->SignIn(before, Login("login-3", "second")) : stored->TakeOver();
+		}
+		CHECK(Next(folder) == second);
+	}
+	CHECK(folder.Files() == ONLY_THE_SECRET);
+}
+#endif
 
 TEST_CASE("whether a login can be written is known before a token is sent", "[stored][full]") {
 	Folder folder;

@@ -165,6 +165,8 @@ On 2.0.1 a replacement that fails or is rolled back can stay in the file (DuckDB
 **As built (package 5W), different from the steps above, with the reason:**
 
 1. Before DuckDB writes, the old bytes are written and synced to `<file>.tmp-<uuid>`. After a failure this second file is moved back. A move needs no room on the disk; writing the file again would, and a full disk is the likely failure.
+   If nothing can be opened any more (no descriptors left, 1.5.6), the move is tried all the same. If the move fails too, the second file stays, and the process puts it back before each later try: a file that we have lost ourselves is `FAILED`, never `DROPPED`, and `Look` says
+   where the content is. If the process ends first, or is killed during a write, `<file>.tmp-<uuid>` stays with the tokens in it; `DROP SECRET` does not remove it.
 2. What is put back are the old tokens, not the new ones; the next try writes the new ones. The contract is "the old state or the new one", and only the old bytes are there without room for a new file.
 3. "No file" counts only after 100 ms, for a write as for a read: on 1.5.6 another process may just be writing.
 4. `REPLACED` can write DuckDB's own copy back into the file. 2.0.1 writes the file before it finds a conflict, so our login may have covered the user's replacement there. A `login_id` never comes twice, so the copy is the newer one.
