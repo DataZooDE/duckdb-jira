@@ -25,9 +25,13 @@ class SiteNames;    // jira_names.hpp
 class SiteColumns;  // jira_metadata.hpp
 struct CommitParts; // jira_site_write.hpp
 
+//! What the user wrote into the secret, and who has signed in. The tokens of a browser login are not here: they change
+//! while a statement runs (jira_stored_login.hpp).
 struct Credentials {
 	std::string secret_name, provider, email, token;
 	Origin origin;
+	std::string client_id, client_secret, redirect_uri, oauth_scope; //!< the OAuth providers; filled by package 5S
+	std::string login_id, account_id, cloud_id, granted_scope;       //!< written by jira_login; empty before
 };
 
 struct Myself {

@@ -60,6 +60,7 @@ void RegisterQuery(ExtensionLoader &loader);              // 2E: also jira_appro
 void RegisterSync(ExtensionLoader &loader);               // jira_sync.cpp
 void RegisterOptimizer(ExtensionLoader &loader);          // 2B
 void RegisterLastCommit(ExtensionLoader &loader);         // jira_last_commit.cpp
+void RegisterLogin(ExtensionLoader &loader);              // 5B, jira_login.cpp
 
 } // namespace jira
 } // namespace duckdb

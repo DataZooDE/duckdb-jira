@@ -43,6 +43,7 @@ struct Db {
 		RegisterSettings(loader);
 		RegisterSecrets(loader);
 		RegisterPing(loader);
+		RegisterLogin(loader);
 		Do("SET GLOBAL jira_allow_insecure_loopback = true");
 		Do("SELECT jira_mock('POST', '/__mock/reset')");
 	}

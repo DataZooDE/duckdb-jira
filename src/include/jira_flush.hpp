@@ -82,6 +82,13 @@ struct Reply {
 	bool for_one_issue = false; //!< RateLimit-Reason jira-per-issue-on-write
 	bool cancelled = false;     //!< without an answer: by the user; a change is NOT_SENT then
 	LoginVerdict login = LoginVerdict::NOT_KNOWN;
+	//! Not empty: nothing more can be sent, and this is why: no access token to be had, or a missing scope. Not the
+	//! same as a login that is DEAD: an outage must not be reported as a refused login. For a change the kind says
+	//! whether it can have been made. (Written by package 5L-b, read by 5F; ignored until then.)
+	std::string stop;
+	//! NOT_SENT only because a new token had to be fetched first, which took longer than what was read may be old. Read
+	//! again and send, without counting it as one of max_retries. (As `stop`.)
+	bool uncounted = false;
 };
 
 class Flush {

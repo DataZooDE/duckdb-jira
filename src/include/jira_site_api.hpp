@@ -7,6 +7,8 @@
 
 #include "datazoo/http/request.hpp"
 
+#include "jira_gateway.hpp"
+
 namespace duckdb {
 namespace jira {
 
@@ -44,7 +46,7 @@ public:
 	virtual Request Raw(const std::string &method, const std::string &path, const std::string &body) const = 0;
 };
 
-std::unique_ptr<SiteApi> CloudApi(const Origin &origin);
+std::unique_ptr<SiteApi> CloudApi(const SiteBase &base);
 
 } // namespace jira
 } // namespace duckdb
