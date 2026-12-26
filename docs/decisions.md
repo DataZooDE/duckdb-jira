@@ -204,6 +204,8 @@ Tested against a simulated Atlassian only.
 | `jira_login` reads what is stored before the secret that it signs in with, and refuses if the two differ. | The other way round, a secret replaced between the two reads got the login and the cloud id of the old site. |
 | The port is bound before the browser is opened, and no other port is tried. | Nobody is sent to a port that another program holds. |
 | The address is not printed when a browser command of your own is set and no terminal reads the output, and the error then does not point at it. | It would name something that is not there. |
+| An error about the login keeps its reason and its advice apart until the text is made, and only the COMMIT chooses the advice. | A statement can be run again. A transaction of which something was applied must not be: its creates would exist twice. |
+| What a failed write to the secret's file displaced is kept in a second file until it is back, and the process remembers what it put back over an open transaction. | DuckDB 1.5.6 deletes the file before it writes the new one, and 2.0.1 writes it before it finds a conflict. Either could lose a secret or bring a dropped one back. |
 | No `jira_logout`. | No documented address revokes a token; consent is taken back in the Atlassian account. |
 
 ## Tests (slice 1)
