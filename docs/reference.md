@@ -51,7 +51,7 @@ provider needs `SITE`: a name, a host or an `https://` address.
 `expires_at` into the secret; you cannot set them. DuckDB writes a `PERSISTENT` secret to disk **unencrypted**.
 
 `CALL jira_login('me')` opens a browser. `open_browser := false` returns the address in `url` at once, with the columns
-after `site` empty; `redirect_url := '<the address the browser ended on>'` then finishes, in the same DuckDB process.
+between `site` and `url` empty; `redirect_url := '<the address the browser ended on>'` then finishes, in the same DuckDB process.
 `granted_scope` is what the login may do on this site, and `stored_in` is `memory` or `local_file`. It does not run inside
 `BEGIN`, nor with `enable_external_access = false`. See [connect](connect.md#sign-in-with-a-browser).
 

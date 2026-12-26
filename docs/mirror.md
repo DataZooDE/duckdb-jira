@@ -85,8 +85,9 @@ Each table has its own call. Save this as `nightly.sql`:
 <!-- not run: a file of its own, in a session of its own; the tests run it twice -->
 ```sql
 LOAD 'build/release/extension/jira/jira.duckdb_extension';
-CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
-ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
+CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE 'acme.atlassian.net',
+  API_TOKEN getenv('JIRA_SERVICE_TOKEN'));
+ATTACH 'acme.atlassian.net' AS j (TYPE jira, SECRET robot, PROJECTS ['DEV', 'SUP']);
 ATTACH 'jira.duckdb' AS lake;
 CALL jira_sync('j', 'issues', target := 'lake.main.issues');
 CALL jira_sync('j', 'comments', target := 'lake.main.comments');
@@ -95,7 +96,7 @@ CALL jira_sync('j', 'changelog', target := 'lake.main.changelog');
 CALL jira_sync('j', 'links', target := 'lake.main.links');
 ```
 
-and run it from cron, with the token in `JIRA_TOKEN`:
+and run it from cron, with the token of a [service account](connect.md#service-accounts) in `JIRA_SERVICE_TOKEN`:
 
 ```bash
 duckdb -unsigned -bail < nightly.sql
@@ -103,6 +104,10 @@ duckdb -unsigned -bail < nightly.sql
 
 With `-bail` the first failure stops the script and the exit code is not zero. The tables after it keep what they had, so
 they can be older than the ones before it.
+
+A mirror belongs to one user: the one whose login made it. A run with another login, also a service account after your
+own token, is refused: `... mirrors <then>, not <now>; use another target, or full := true to load it anew`. So make the
+first copy with the login that will keep it.
 
 ## Comments, worklogs, history and links
 

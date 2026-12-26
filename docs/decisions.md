@@ -188,7 +188,7 @@ The search answer can also carry `warnings`, among them that the result was cut 
 
 ## Login as a user (slice 5, [design](design/login.md))
 
-Tested against a simulated Atlassian only. Renewal and the use of a browser login by statements are still being built.
+Tested against a simulated Atlassian only.
 
 | Decision | Reason |
 |---|---|
@@ -201,6 +201,7 @@ Tested against a simulated Atlassian only. Renewal and the use of a browser logi
 | PKCE is not sent. | Atlassian does not document it for apps, and an unknown parameter could break the sign-in. A real sign-in has to show it (M-14c). |
 | `jira_login` does not run inside a transaction. | The secret is written over another connection, which an open transaction does not see. |
 | `jira_login` first takes the persistent secret's file into DuckDB's copy and reads it over a new connection. | DuckDB reads a file once, and a statement keeps its view: another process's new app would be ignored. |
+| `jira_login` reads what is stored before the secret that it signs in with, and refuses if the two differ. | The other way round, a secret replaced between the two reads got the login and the cloud id of the old site. |
 | The port is bound before the browser is opened, and no other port is tried. | Nobody is sent to a port that another program holds. |
 | The address is not printed when a browser command of your own is set and no terminal reads the output, and the error then does not point at it. | It would name something that is not there. |
 | No `jira_logout`. | No documented address revokes a token; consent is taken back in the Atlassian account. |

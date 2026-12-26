@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-186: what has been checked
+# API assumptions J-1 … J-191: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -173,7 +173,7 @@ those of package 15 of [design/writes.md](design/writes.md); "mock" says that th
 | J-151 | `issue/bulkfetch` brings an archived issue and those of an archived project; `archiveddate` is named in `fields` without being in `/field`, and only an archived issue has a value. Reading by id still shows them. | **Not checked** (assumed); needs an administrator (M-33). Measured (team, 2026-12-25): `archiveddate` in `fields` is accepted, and 50 issues that are not archived came without that member. **Not checked** whether it allows 1000 issues at a time (after a 400 fewer are asked for) | `test_sync_support.py` |
 | J-152 | A custom field that is removed or hidden is not in `/field` and in no issue, also when `fields` names it, and JQL does not know it. It comes back with its values. | **Not checked** | `test_sync_support.py` |
 
-## Signing in (J-170 to J-186)
+## Signing in (J-170 to J-191)
 
 **None of these is measured**: no sign-in was made at a real Atlassian. "Documentation" is Atlassian's, read through a
 search and not on a real account; "forum" is reports in Atlassian's community. The mock behaves as written here, and
@@ -198,6 +198,11 @@ search and not on a real account; "forum" is reports in Atlassian's community. T
 | J-184 | The API token of a service account is a Bearer for the gateway and is refused at the address of the site. | documentation; how it is refused is open |
 | J-185 | A `nextPageToken` goes on with a new access token. | **Not checked** (M-14g) |
 | J-186 | A second consent of the same person leaves the refresh token of the first login alone; the grant may keep the wider scopes. | **Not checked** (M-14m); the mock can do both |
+| J-187 | A service account is an account of its own: `/myself` names it, not the person who made it, and taking that person's consent back does not end it. | assumed; how its account reads is open (M-13) |
+| J-188 | Each request of the REST API needs the scopes of the table in `mock_jira/oauth.py` (`SCOPES`); boards and sprints need those of Jira Software. | documentation for some rows, assumed for the others (M-14h) |
+| J-189 | A wrong `client_id` or `client_secret` at the token address is 401 `invalid_client`. | assumed (OAuth standard) |
+| J-190 | A login ends after 90 days without use. | documentation |
+| J-191 | A login ends after 365 days, however much it is used. | forum; the mock does not simulate it |
 
 ## Not covered
 

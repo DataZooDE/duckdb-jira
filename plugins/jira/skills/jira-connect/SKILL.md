@@ -94,14 +94,14 @@ Writing needs an attach that says so. Make a second catalog only when the user w
 | `service_account` | `API_TOKEN` | a service account |
 | `oauth_client_credentials` | `CLIENT_ID`, `CLIENT_SECRET` | a service account |
 
-They are tested against a simulated Atlassian, not yet a real one: say so to the user. A query with a browser login or
-with client credentials is not built yet.
+They are tested against a simulated Atlassian, not yet a real one: say so to the user. For jobs that run alone take
+`service_account`, unless a policy asks for OAuth credentials; a service account is a user of its own.
 
 For the browser sign-in the user makes an OAuth 2.0 (3LO) app in Atlassian's developer console, with the callback URL
 `http://localhost:65000/` and the scopes `read:jira-work`, `read:jira-user`, and `write:jira-work` for changes:
 
 ```sql
-CREATE OR REPLACE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
+CREATE PERSISTENT SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE 'acme.atlassian.net',
   CLIENT_ID 'your-client-id', CLIENT_SECRET getenv('JIRA_CLIENT_SECRET'),
   OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
 SELECT user_name, granted_scope FROM jira_login('me');
@@ -111,7 +111,7 @@ SELECT user_name, granted_scope FROM jira_login('me');
   in: run it when the user asks, and never ask for the client secret in the conversation.
 - No browser there: `CALL jira_login('me', open_browser := false)` returns `url`; the user opens it and gives back the
   address the browser ended on, `CALL jira_login('me', redirect_url := '...')`, in the same process.
-- Not inside `BEGIN`. A replaced secret has no login: sign in again.
+- Not inside `BEGIN`. Creating the secret again removes the login: sign in again.
 
 ## What the Jira user may do
 
@@ -133,6 +133,9 @@ The extension has the rights of the user who made the token, no more.
 | `does not exist, or secret 'acme' may not see it` | a key in `PROJECTS`; the message lists the projects the login can see |
 | `jira: SITE must use https://` | only `https` is accepted |
 | `has no login yet` | `CALL jira_login('<secret>')` |
+| `has expired or was revoked` | `CALL jira_login('<secret>')`, with the user at the browser |
+| `lacks a scope for this` | add the scope to the app (or token, credential), create the secret again with it, sign in |
+| `could not be stored` | the folder of the secrets (`~/.duckdb/stored_secrets` or `secret_directory`) is not writable |
 | `the port is in use` | another program has the port of `REDIRECT_URI`; end it |
 | `this login is not for` | sign in again and choose the site of the secret |
 | `enable_external_access is false` | the session is sandboxed and sends nothing; it cannot be switched back on in the same session |
