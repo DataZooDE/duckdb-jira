@@ -387,7 +387,7 @@ endloop
 
 # nothing but what reads was sent
 query I
-SELECT count(*) FROM asked() WHERE r->>'method' <> 'GET' AND r->>'path' NOT IN ('/rest/api/3/issue/bulkfetch', '/rest/api/3/search/jql');
+SELECT count(*) FROM asked() WHERE (r->>'method') <> 'GET' AND (r->>'path') NOT IN ('/rest/api/3/issue/bulkfetch', '/rest/api/3/search/jql');
 ----
 0
 

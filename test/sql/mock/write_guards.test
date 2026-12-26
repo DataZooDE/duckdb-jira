@@ -31,8 +31,8 @@ ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
 statement ok
 CREATE MACRO writes() AS TABLE
 SELECT * FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
-WHERE r->>'method' IN ('PUT', 'DELETE')
-   OR r->>'method' = 'POST' AND r->>'path' NOT LIKE '%fetch' AND r->>'path' NOT LIKE '%/jql' AND r->>'path' NOT LIKE '/__mock/%';
+WHERE (r->>'method') IN ('PUT', 'DELETE')
+   OR (r->>'method') = 'POST' AND (r->>'path') NOT LIKE '%fetch' AND (r->>'path') NOT LIKE '%/jql' AND (r->>'path') NOT LIKE '/__mock/%';
 
 # --- the columns that every new issue needs
 

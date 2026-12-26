@@ -212,7 +212,7 @@ TEST_CASE("what is refused before anything is asked", "[commit][change]") {
 		CHECK(db.Error(sql) == whole);
 	}
 	for (auto sql : {"UPDATE jd.issues SET summary = 'x' WHERE key = 'DEV-6' RETURNING *",
-	                 "DELETE FROM jd.issues WHERE key = 'DEV-6' RETURNING rowid"}) {
+	                 "DELETE FROM jd.issues WHERE key = 'DEV-6' RETURNING key"}) {
 		INFO(sql);
 		CHECK(db.Error(sql) == "RETURNING is not supported on Jira. After COMMIT see jira_last_commit()");
 	}

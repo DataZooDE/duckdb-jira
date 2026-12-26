@@ -397,7 +397,12 @@ TEST_CASE("a run that lost its claim or was cancelled changes nothing", "[sync_r
 	CHECK(lake.Do("SELECT count(*) FROM lake._jira.sync_runs WHERE NOT committed") == "1");
 
 	lake.Post("faults", R"([{"path": "/rest/api/3/project/search", "delay_ms": 1500}])");
-	CHECK_FALSE(in_the_middle([&] { other.Query("UPDATE lake._jira.sync_state SET run_id = 'theirs'"); }));
+	string taken = "not tried"; // the error of the other run's claim
+	CHECK_FALSE(in_the_middle([&] {
+		const auto result = other.Query("UPDATE lake._jira.sync_state SET run_id = 'theirs'");
+		taken = result->HasError() ? result->GetError() : "";
+	}));
+	CHECK(taken == "");
 	CHECK(text ==
 	      "jira_sync: another run has taken over lake.main.whole, as this one gave no sign of life for 3 hours");
 	CHECK(rows() == before);

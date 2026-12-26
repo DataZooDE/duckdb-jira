@@ -589,8 +589,8 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 # every request that changes something
 statement ok
 CREATE MACRO changes() AS TABLE
-SELECT r->>'method' AS method FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
-WHERE r->>'method' IN ('PUT', 'DELETE') OR r->>'method' = 'POST' AND r->>'path' NOT LIKE '%fetch' AND r->>'path' NOT LIKE '%/jql' AND r->>'path' NOT LIKE '/__mock/%';
+SELECT (r->>'method') AS method FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r)
+WHERE (r->>'method') IN ('PUT', 'DELETE') OR (r->>'method') = 'POST' AND (r->>'path') NOT LIKE '%fetch' AND (r->>'path') NOT LIKE '%/jql' AND (r->>'path') NOT LIKE '/__mock/%';
 
 statement ok
 EXPLAIN INSERT INTO jw.issues (project, issue_type, summary) VALUES ({'key': 'DEV'}, {'name': 'Task'}, 'Explained');
