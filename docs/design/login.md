@@ -149,8 +149,7 @@ fall away, step 2 reads over a new connection, and only the user can get in the 
    ours are dropped, nothing is written (`NEWER`). So all processes end up with one token.
 4. New connection, `BEGIN`, read the secret there; `login_id` again; `RegisterSecret` with `REPLACE_ON_CONFLICT`, the same storage and persistence; `COMMIT`. The values are those **of the file** with
    the new tokens, not those of DuckDB's copy, which can be old.
-5. **After an error of ours:** 1.5.6 deletes the file before it writes the new one (code), so a failed write can leave none. If the file is missing **now**, it is written again from the content of
-   step 2 with the new tokens, without asking for its `login_id`: it was there before we wrote, so nobody dropped it. If the file is there, start again at step 2. Up to 5 times, 20 ms apart. Then
+5. **After an error of ours:** 1.5.6 deletes the file before it writes the new one (code), so a failed write can leave none. Then the old file is put back (as built, 1 and 2). Start again at step 2. Up to 5 times, 20 ms apart. Then
    `FAILED`: the login goes on in memory, marked as not stored; the next statement and the next renewal try again first. One warning in DuckDB's log. The query does not fail for it.
 
 Step 3 asks "sent from here?" and not "is it the token this renewal started from?". The two differ if an old token gets back into the file, as when another process writes back what it had read a moment
@@ -163,7 +162,26 @@ while this process holds one that it could not store yet: its own is newer.
 
 On 2.0.1 a replacement that fails or is rolled back can stay in the file (DuckDB's fault, seen). The next process then finds a secret without a login and says L20.
 
-The primitives were measured; the steps together were not run. **What stays open:** between the last look and the write another process can write, and ours then covers it. The window is under a millisecond, and
+**As built (package 5W), different from the steps above, with the reason:**
+
+1. Before DuckDB writes, the old bytes are written and synced to `<file>.tmp-<uuid>`. After a failure this second file is moved back. A move needs no room on the disk; writing the file again would, and a full disk is the likely failure.
+   If nothing can be opened any more (no descriptors left, 1.5.6), the move is tried all the same. If the move fails too, the second file stays, and the process puts it back before each later try: a file that we have lost ourselves is `FAILED`, never `DROPPED`, and `Look` says
+   where the content is. If the process ends first, or is killed during a write, `<file>.tmp-<uuid>` stays with the tokens in it; `DROP SECRET` does not remove it.
+2. What is put back are the old tokens, not the new ones; the next try writes the new ones. The contract is "the old state or the new one", and only the old bytes are there without room for a new file.
+3. "No file" counts only after 100 ms, for a write as for a read: on 1.5.6 another process may just be writing.
+4. `REPLACED` can write DuckDB's own copy back into the file. 2.0.1 writes the file before it finds a conflict, so our login may have covered the user's replacement there. A `login_id` never comes twice, so the copy is the newer one.
+5. `DROPPED` can remove a file, for the same reason: only the one we put back ourselves, and only if it still has those bytes.
+6. One mutex for the process around `Keep`, `SignIn` and `TakeOver`: two writes at once are only conflicts for DuckDB. Other processes are not held up.
+7. In memory, an open transaction in which the user changes the secret gives `FAILED`, not `REPLACED`: it is not known before the commit how it ends. The login stays with this process and is written later.
+8. `CheckWritable` writes the size of the file and 16 KB: a first login has no tokens in the file yet, so the file grows.
+9. A secret in another storage (another extension's) has an error of its own: `jira: secret 'x' is in the secret storage 'y', where a login cannot be kept. Make it with CREATE SECRET or CREATE PERSISTENT SECRET`.
+
+**The user's `DROP SECRET` or replacement at the same moment.** A test runs all orders of "the user's transaction begins, commits" and our steps. In memory the user always wins, on both lines. On 2.0.1 our write can put a file back over a change
+that is not committed yet; whether it will be, nobody can know. So the process remembers what it put back and what DuckDB's copy was then. After its last try, and before the next write of a login, it looks whether the copy has changed since, and
+then takes that file away or writes the user's version. *What stays open, 2.0.1 only:* the user's statement ran in the moment between our last look and our write, its transaction stays open for longer than our five tries (at least 80 ms), and the
+process ends before it writes this secret's login again. Then the next process finds the old secret.
+
+**What stays open between processes:** between the last look and the write another process can write, and ours then covers it. The window is under a millisecond, and
 a renewal comes once an hour. If a renewal is covered by the older token, the process that made it puts it right at its next renewal (step 3), unless it has ended by then; then the next one finds a used token, and the login ends
 with L21. Only a lock would close that (§6).
 

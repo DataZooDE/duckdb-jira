@@ -638,7 +638,7 @@ TEST_CASE("client credentials", "[renewal][job]") {
 
 	create("wrong", "not-the-secret");
 	CHECK_THAT(db.Error("FROM jira_ping('wrong')"),
-	           Is("jira: Atlassian refused the app of secret 'wrong' (invalid_client: Client authentication failed). "
+	           Is("jira: Atlassian refused the credential of secret 'wrong' (invalid_client: Client authentication failed). "
 	              "Check CLIENT_ID and CLIENT_SECRET"));
 	db.Do("SET jira_max_retries = 0");
 	db.Faults(R"([{"path": "/oauth/token", "status": 503}])");
