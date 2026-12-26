@@ -123,7 +123,7 @@ Request IssueFetch::Next() {
 		plan.reset(new BlockPlan(std::move(ids), scan->AtATime()));
 		asked = plan->Next();
 	}
-	request = scan->transitions ? CloudWriteApi(scan->site->Login().origin)->TransitionsOf(asked, scan->fields)
+	request = scan->transitions ? CloudWriteApi(scan->site->Base())->TransitionsOf(asked, scan->fields)
 	                            : scan->site->Api().Fetch(asked, scan->fields);
 	return request;
 }

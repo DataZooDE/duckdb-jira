@@ -25,9 +25,13 @@ class SiteNames;    // jira_names.hpp
 class SiteColumns;  // jira_metadata.hpp
 struct CommitParts; // jira_site_write.hpp
 
+//! What the user wrote into the secret, and who has signed in. The tokens of a browser login are not here: they change
+//! while a statement runs (jira_stored_login.hpp).
 struct Credentials {
 	std::string secret_name, provider, email, token;
 	Origin origin;
+	std::string client_id, client_secret, redirect_uri, oauth_scope; //!< the OAuth providers; filled by package 5S
+	std::string login_id, account_id, cloud_id, granted_scope;       //!< written by jira_login; empty before
 };
 
 struct Myself {
@@ -42,7 +46,10 @@ public:
 	explicit Site(std::unique_ptr<State> state);
 	~Site();
 
+	//! Its origin is what the user calls the site; requests go to Base().
 	const Credentials &Login() const;
+	//! For CloudWriteApi: the site, or the gateway with its cloud id.
+	const SiteBase &Base() const;
 	const SiteApi &Api() const;
 	//! One request until it is answered, for metadata: cancellable, checks external access. An answer that is not 2xx
 	//! throws jira_error's text with the advice for its kind.

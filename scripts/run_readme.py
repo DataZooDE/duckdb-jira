@@ -95,9 +95,18 @@ class Site:
         self.home, self.host = home, url.split("://")[1]
         # nothing of the caller's environment: its secrets, settings and agent mode would change what is shown
         self.env = {"PATH": os.environ["PATH"], "HOME": home, "TZ": "UTC", "JIRA_TOKEN": "mock-token",
-                    "JIRA_MOCK_URL": url, "DATAZOO_DISABLE_TELEMETRY": "1", "DATAZOO_NO_BANNER": "1"}
+                    "JIRA_MOCK_URL": url, "DATAZOO_DISABLE_TELEMETRY": "1", "DATAZOO_NO_BANNER": "1",
+                    # the mock's app, service account and credential
+                    "JIRA_CLIENT_SECRET": "mock-app-secret", "JIRA_SERVICE_TOKEN": "mock-service-token",
+                    "JIRA_CREDENTIAL_SECRET": "mock-service-secret"}
         self.substitutions = [
-            (LOAD, f"LOAD '{os.environ['EXT']}';\nSET jira_allow_insecure_loopback = true;"),
+            # no example may open a real browser: the stand-in of the tests is the user at Atlassian's page
+            (LOAD, f"LOAD '{os.environ['EXT']}';\nSET jira_allow_insecure_loopback = true;\n"
+                   f"SET GLOBAL jira_login_browser_command = '{os.environ['JIRA_MOCK_BROWSER']}';"),
+            ("PROVIDER oauth_authorization_code,",
+             f"PROVIDER oauth_authorization_code, REDIRECT_URI '{os.environ['JIRA_MOCK_CALLBACK']}',"),
+            ("CLIENT_ID 'your-client-id'", "CLIENT_ID 'mock-app'"),
+            ("CLIENT_ID 'your-credential-id'", "CLIENT_ID 'mock-service-client'"),
             ("SITE 'acme.atlassian.net'", f"SITE '{url}'"),
             ("ATTACH 'acme.atlassian.net'", f"ATTACH '{url.split('://')[1]}'"),
             ("'you@example.com'", "'admin@example.com'"),
@@ -224,8 +233,9 @@ def issue_columns(site, before, rows, where):
 
 def settings(site, before, rows, where):
     """| `setting` | `default` | ... : an empty default is written `''`."""
-    # the runner itself sets the one for the mock
-    real = dict(query(site, before, "RESET jira_allow_insecure_loopback; SELECT name, value FROM duckdb_settings()",
+    # the runner itself sets the two for the mock
+    real = dict(query(site, before, "RESET jira_allow_insecure_loopback; RESET GLOBAL jira_login_browser_command; "
+                      "SELECT name, value FROM duckdb_settings()",
                       where))
     for names, default, *_ in rows:
         for name in code(names):

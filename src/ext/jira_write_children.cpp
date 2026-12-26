@@ -295,7 +295,7 @@ private:
 		auto &site = *state.staging.Login(context);
 		auto known = state.types.find(issue.project_id);
 		if (known == state.types.end()) {
-			const auto api = CloudWriteApi(site.Login().origin);
+			const auto api = CloudWriteApi(site.Base());
 			const auto request = api->Project(issue.project_id);
 			auto answer = site.Ask(context, request);
 			string type;
@@ -328,7 +328,7 @@ private:
 
 	void LoadLinkTypes(ClientContext &context, ChildState &state) const {
 		auto &site = *state.staging.Login(context);
-		const auto api = CloudWriteApi(site.Login().origin);
+		const auto api = CloudWriteApi(site.Base());
 		const auto answer = site.Send(context, api->LinkTypes());
 		const auto doc = ReadJson(answer.body);
 		size_t i, n;

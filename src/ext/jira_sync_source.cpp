@@ -56,8 +56,7 @@ public:
 			Compare(user);
 		} else if (start.names_user) {
 			site.ProveLogin(context); // says more, if the token was revoked
-			throw IOException("Jira's answer to " + request.method + " " +
-			                  request.target.substr(0, request.target.find('?')) +
+			throw IOException("Jira's answer to " + request.method + " " + site.Base().Shown(request.target) +
 			                  " does not name the user of secret '" + site.Login().secret_name +
 			                  "', as if nobody had logged in, so issues could be missing. Run the statement again");
 		} else {

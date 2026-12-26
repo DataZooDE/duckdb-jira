@@ -1,1 +1,18 @@
 # Only findings outside this extension, each with its reason.
+# jemalloc, a part of DuckDB, is built without the sanitizer, so its own atomic operations are not seen. It starts its
+# background thread, which reads how much an arena has to give back, beside a thread that makes or cleans the same arena.
+# Seen in the helper processes of test_stored_login.cpp. Only the functions of the reports:
+race:pac_time_until_deferred_work
+race:duckdb_je_arena_decay
+race:duckdb_je_decay_maybe_advance_epoch
+# The same jemalloc after a fork(): it makes its locks anew in the child, which the sanitizer does not see, so it takes each
+# next lock for a second one ("double lock of a mutex"). Seen in the children of test_sync_store.cpp. A report also turns
+# the exit code 0 of such a child into 66. Only the functions of the reports:
+mutex:duckdb_je_
+mutex:pac_time_until_deferred_work
+mutex:extent_recycle
+mutex:background_thread
+mutex:tsd_add_nominal
+mutex:base_alloc_impl
+race:duckdb_je_tcache_arena_associate
+race:duckdb_je_tcache_bin_flush_small

@@ -2,6 +2,7 @@
 // nothing.
 #include "jira_write.hpp"
 
+#include "jira_login_text.hpp"
 #include "jira_site_write.hpp"
 #include "jira_write_api.hpp"
 
@@ -68,7 +69,7 @@ private:
 class Executor {
 public:
 	Executor(ClientContext &context, const Site &site_p, SiteWriter &writer_p, Flush &flush_p, string commit_id_p)
-	    : site(site_p), api(CloudWriteApi(site_p.Login().origin)), writer(writer_p), flush(flush_p),
+	    : site(site_p), api(CloudWriteApi(site_p.Base())), writer(writer_p), flush(flush_p),
 	      commit_id(std::move(commit_id_p)), stopping(context) {
 	}
 
@@ -256,6 +257,9 @@ string FlushStaged(ClientContext &context, JiraTransaction &transaction) {
 		options.max_wait = Setting(context, "jira_max_retry_wait").GetValue<int64_t>() * 1000;
 		strict = IsOn(context, "jira_strict_writes");
 		if (site) {
+			const auto &login = site->Login();
+			options.refused_login =
+			    AfterRefusedLogin({LoginKindOf(login.provider), login.secret_name, login.granted_scope});
 			options.redact = site->Redactor();
 			writer.reset(new SiteWriter(context, site));
 		}

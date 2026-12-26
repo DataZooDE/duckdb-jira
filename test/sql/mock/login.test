@@ -1,0 +1,715 @@
+# name: test/sql/mock/login.test
+# description: jira_login (docs/design/login.md, 1): a user signs in in a browser; the stand-in of scripts/test_browser.sh
+# follows the mock's redirect. Every way it can fail, what is kept in the secret, and that nothing of a code, a token or
+# the client secret is shown.
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+require-env JIRA_MOCK_URL2
+
+require-env JIRA_MOCK_CALLBACK
+
+require-env JIRA_MOCK_BROWSER
+
+require-env JIRA_MOCK_BROWSERS
+
+require-env JIRA_MOCK_SECRETS
+
+require-env JIRA_MOCK_WORK
+
+# a text with "HTTP" that is not the expected one is a failure and no reason to skip the file
+set ignore_error_messages
+
+# the stored secrets of this test, and of nobody else
+statement ok
+SET secret_directory = '${JIRA_MOCK_SECRETS}';
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+# before anything else: no statement of this file may open a real browser
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+statement ok
+SET GLOBAL jira_login_timeout = 30;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CALL enable_logging('HTTP');
+
+statement ok
+CREATE MACRO consent(c) AS jira_mock('POST', '/__mock/config', '{"consent": ' || c || '}');
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->>'gateway' AS gateway, r->>'grant' AS grant_type
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+statement ok
+CREATE MACRO kept(s) AS TABLE SELECT secret_string FROM duckdb_secrets() WHERE name = s;
+
+statement ok
+CREATE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+# --- what is refused before anything happens
+
+statement error
+CALL jira_login(NULL);
+----
+jira_login needs the name of a secret
+
+statement error
+CALL jira_login('nobody');
+----
+jira: no secret named 'nobody' of TYPE jira
+
+statement ok
+CREATE SECRET person (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL}', API_TOKEN 'mock-service-token');
+
+statement ok
+CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client',
+  CLIENT_SECRET 'mock-service-secret');
+
+# L5
+statement error
+CALL jira_login('person');
+----
+jira_login: secret 'person' uses PROVIDER api_token; only PROVIDER oauth_authorization_code signs in with a browser
+
+statement error
+CALL jira_login('robot');
+----
+jira_login: secret 'robot' uses PROVIDER service_account; only PROVIDER oauth_authorization_code signs in with a browser
+
+statement error
+CALL jira_login('job');
+----
+jira_login: secret 'job' uses PROVIDER oauth_client_credentials; only PROVIDER oauth_authorization_code signs in with a browser
+
+# L6
+statement ok
+BEGIN;
+
+statement error
+CALL jira_login('me');
+----
+jira_login cannot run inside a transaction: COMMIT or ROLLBACK first
+
+statement ok
+ROLLBACK;
+
+# L8: the mock itself listens on that port
+statement ok
+CREATE SECRET busy (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_URL2}/');
+
+statement error
+CALL jira_login('busy');
+----
+jira_login: cannot listen on ${JIRA_MOCK_URL2}/: the port is in use. End the program that uses it, or give your app another callback URL and set it as REDIRECT_URI
+
+# nothing of all this was sent
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# --- a login
+
+query IIIIIII
+SELECT secret, site, user_id, user_name, granted_scope, stored_in, url FROM jira_login('me');
+----
+me	${JIRA_MOCK_URL}	712020:a0000001	Mara Lindqvist	read:jira-user read:jira-work	memory	NULL
+
+# one consent, one code, the sites it is for, and who has signed in, through the gateway
+query IIII
+SELECT method, path, gateway, grant_type FROM asked();
+----
+GET	/authorize	NULL	NULL
+POST	/oauth/token	NULL	authorization_code
+GET	/oauth/token/accessible-resources	NULL	NULL
+GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	NULL
+
+# all of it is in the secret, and the tokens are not shown
+query IIIIII
+SELECT secret_string LIKE '%client_secret=redacted%', secret_string LIKE '%refresh_token=redacted%',
+  secret_string LIKE '%access_token=redacted%', secret_string LIKE '%account_id=712020:a0000001;%',
+  secret_string LIKE '%cloud_id=11111111-1111-4111-8111-111111111111%',
+  secret_string LIKE '%login_id=%' AND secret_string LIKE '%expires_at=%'
+FROM kept('me');
+----
+true	true	true	true	true	true
+
+# epoch(now()) would need the extension icu on DuckDB 1.5
+# the access token is good for an hour, and the next statement uses it instead of asking for another
+query I
+SELECT regexp_extract(secret_string, 'expires_at=([0-9]+)', 1)::BIGINT
+  BETWEEN epoch_ms(now()) // 1000 + 3500 AND epoch_ms(now()) // 1000 + 3600
+FROM kept('me');
+----
+true
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT ok FROM jira_ping('me');
+----
+true
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE path = '/oauth/token') FROM asked();
+----
+true	0
+
+# a port that is free again, another person, another login
+statement ok
+SET VARIABLE first_login = (SELECT regexp_extract(secret_string, 'login_id=([^;]+)', 1) FROM kept('me'));
+
+statement ok
+SELECT consent('{"as": "agent@example.com"}');
+
+query II
+SELECT user_id, user_name FROM jira_login('me');
+----
+712020:a0000002	Tomasz Wrona
+
+query I
+SELECT regexp_extract(secret_string, 'login_id=([^;]+)', 1) NOT IN ('', getvariable('first_login')) FROM kept('me');
+----
+true
+
+# wrong, missing, repeated and empty state, markup and another path change nothing; then the real redirect
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/probe';
+
+query I
+SELECT user_name FROM jira_login('me');
+----
+Mara Lindqvist
+
+# a persistent secret is kept in its file
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+statement ok
+CREATE PERSISTENT SECRET stored (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}',
+  OAUTH_SCOPE 'offline_access read:jira-work read:jira-user write:jira-work');
+
+query III
+SELECT user_name, granted_scope, stored_in FROM jira_login('stored');
+----
+Mara Lindqvist	read:jira-user read:jira-work write:jira-work	local_file
+
+# --- the site
+
+# L12: consent for another site only
+statement ok
+SELECT jira_mock('POST', '/__mock/oauth/revoke', '{"as": "agent@example.com"}');
+
+statement ok
+SELECT consent('{"as": "agent@example.com", "sites": ["two"]}');
+
+statement error
+CALL jira_login('me');
+----
+<REGEX>:IO Error: jira_login: this login is not for 127\.0\.0\.1:[0-9]+, but for localhost:[0-9]+\. Run it again and choose 127\.0\.0\.1:[0-9]+ on Atlassian's page\n?
+
+statement ok
+SELECT jira_mock('POST', '/__mock/oauth/revoke', '{"as": "agent@example.com"}');
+
+statement ok
+SELECT consent('{"as": "agent@example.com", "sites": []}');
+
+statement error
+CALL jira_login('me');
+----
+<REGEX>:IO Error: jira_login: this login is not for 127\.0\.0\.1:[0-9]+, but for no Jira site\. Run it again and choose 127\.0\.0\.1:[0-9]+ on Atlassian's page\n?
+
+# nothing of it was stored
+query I
+SELECT secret_string LIKE '%account_id=712020:a0000001;%' FROM kept('me');
+----
+true
+
+# a grant that covers both sites: the entry of the secret's site counts, here the second
+statement ok
+SELECT consent('{"as": "agent@example.com", "sites": ["one", "two"]}');
+
+statement ok
+CREATE SECRET other (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL2}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+query II
+SELECT site, granted_scope FROM jira_login('other');
+----
+${JIRA_MOCK_URL2}	read:jira-user read:jira-work
+
+query I
+SELECT secret_string LIKE '%cloud_id=22222222-2222-4222-8222-222222222222%' FROM kept('other');
+----
+true
+
+# --- Atlassian says no
+
+statement ok
+CREATE SECRET fresh (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+# L10
+statement ok
+SELECT consent('{"deny": true}');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(access_denied: User did not authorize the request\)\. Run it again and accept\n?
+
+statement ok
+CREATE SECRET greedy (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}', OAUTH_SCOPE 'manage:everything');
+
+statement error
+CALL jira_login('greedy');
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(invalid_scope: The app does not have this scope\)\. Add the scopes of OAUTH_SCOPE to your app under Permissions\n?
+
+# L11
+statement ok
+CREATE SECRET forgot (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'not-the-secret-of-the-app', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+statement error
+CALL jira_login('forgot');
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(invalid_client: Client authentication failed\)\. Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret 'forgot'\n?
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "drop": "after"}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: the answer to the login was lost\. Run it again\n?
+
+# --- a login that cannot be checked is not stored
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token/accessible-resources", "status": 500}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: cannot read which sites the login is for: HTTP 500 on GET /oauth/token/accessible-resources\. Nothing was stored; run it again\n?
+
+# what a site says is cleaned
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "status": 403, "message": "No entry for mock-app-secret."}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: the login cannot read its own user, so it was not stored: Jira 403 on GET /rest/api/3/myself: No entry for \*\*\*\.?\n?
+
+statement ok
+CREATE SECRET narrow (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}', OAUTH_SCOPE 'read:jira-work');
+
+statement ok
+SELECT consent('{"as": "admin@example.com"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/oauth/revoke', '{"as": "admin@example.com"}');
+
+statement error
+CALL jira_login('narrow');
+----
+<REGEX>:IO Error: jira_login: the login cannot read its own user, so it was not stored: Jira 401 on GET /rest/api/3/myself: Unauthorized; scope does not match\. The login of secret 'narrow' lacks a scope for this\. It has: read:jira-work\. Add the scope to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login\('narrow'\)\n?
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE name IN ('fresh', 'narrow', 'forgot', 'greedy') AND secret_string LIKE '%login_id%';
+----
+0
+
+# an answer without a refresh token: the login would end with the access token
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "method": "POST", "set": {"refresh_token": null}}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian gave no refresh token, so the login would end within the hour\. Nothing was stored\n?
+
+# the id of a site becomes part of an address: one that is none is not used
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token/accessible-resources", "json": [{"id": "../elsewhere", "url": "${JIRA_MOCK_URL}", "name": "one", "scopes": ["read:jira-work"]}]}]');
+
+statement ok
+SET VARIABLE read_myself = (SELECT count(*) FROM asked() WHERE path = '/rest/api/3/myself');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian's list of sites has a broken entry for this site\. Nothing was stored\n?
+
+query I
+SELECT count(*) - getvariable('read_myself') FROM asked() WHERE path = '/rest/api/3/myself';
+----
+0
+
+# a code that surely did not count: every request for the tokens is turned away. It is not said to be used up
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "method": "POST", "status": 429, "times": 100}]');
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: Atlassian gave no usable answer to the login \(HTTP 429\); try again later\n?
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE name = 'fresh' AND secret_string LIKE '%login_id%';
+----
+0
+
+# --- no answer from the browser (L9); the port is free again at once. A program was named and no terminal reads the
+# output here, so no address was printed, and the text does not point at one.
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/silent';
+
+statement ok
+SET GLOBAL jira_login_timeout = 1;
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: no answer from the browser at http://localhost:[0-9]+/ within 1 seconds\. Use jira_login\('fresh', open_browser := false\), which shows the address to open\. If Atlassian showed an error page, compare the callback URL and the client id of your app with REDIRECT_URI and CLIENT_ID\n?
+
+statement ok
+SET GLOBAL jira_login_timeout = 30;
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+query I
+SELECT user_name FROM jira_login('fresh');
+----
+Mara Lindqvist
+
+# a browser command that cannot be started is an error at once, with the reason, and the port is free again
+statement ok
+SET GLOBAL jira_login_browser_command = '/no/such/program';
+
+statement error
+CALL jira_login('fresh');
+----
+IO Error: jira_login: cannot run jira_login_browser_command '/no/such/program': No such file or directory
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/plain';
+
+statement error
+CALL jira_login('fresh');
+----
+<REGEX>:IO Error: jira_login: cannot run jira_login_browser_command '.*/browsers/plain': Permission denied\n?
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+# --- the secret changes while the user is at the browser
+
+# L16: somebody else replaced it
+statement ok
+CREATE PERSISTENT SECRET swapped (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}', OAUTH_SCOPE 'read:jira-work');
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/keep';
+
+statement ok
+SELECT consent('{"deny": true}');
+
+statement error
+CALL jira_login('swapped');
+----
+access_denied
+
+statement ok
+CREATE OR REPLACE PERSISTENT SECRET swapped (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/swap';
+
+statement error
+CALL jira_login('swapped');
+----
+<REGEX>:IO Error: jira_login: secret 'swapped' was changed during the login\. Run it again\n?
+
+# L15: the folder of the stored secrets cannot be written any more when the user is done
+statement ok
+CREATE PERSISTENT SECRET locked (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/lock';
+
+statement error
+CALL jira_login('locked');
+----
+<REGEX>:IO Error: jira_login: the login worked, but secret 'locked' could not be stored: .*\. Nothing was kept; correct it and run jira_login again\n?
+
+# and from now on before the browser starts: nobody consents for nothing
+statement ok
+SET VARIABLE browsers = (SELECT count(*) FROM asked() WHERE path = '/authorize');
+
+statement error
+CALL jira_login('locked');
+----
+<REGEX>:IO Error: jira_login: secret 'locked' cannot be written: .*\. Correct it first: a login that is not stored would be lost\n?
+
+query I
+SELECT count(*) - getvariable('browsers') FROM asked() WHERE path = '/authorize';
+----
+0
+
+# a secret in memory has no file; this login also makes the folder writable again
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/unlock';
+
+query II
+SELECT user_name IS NOT NULL, stored_in FROM jira_login('me');
+----
+true	memory
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+query I
+SELECT stored_in FROM jira_login('locked');
+----
+local_file
+
+# --- without a browser on this computer: open_browser := false, and the address the browser ended on
+
+statement ok
+CREATE SECRET paste (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+# the address to open: all that Atlassian wants, offline_access added once, no PKCE, and the default callback URL
+statement ok
+CREATE SECRET plain (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', OAUTH_SCOPE 'offline_access read:jira-work');
+
+query IIIIIII
+SELECT secret, site, user_id, user_name, granted_scope, stored_in,
+  url LIKE '${JIRA_MOCK_URL}/authorize?%' FROM jira_login('paste', open_browser := false);
+----
+paste	${JIRA_MOCK_URL}	NULL	NULL	NULL	NULL	true
+
+statement ok
+SET VARIABLE url = (SELECT url_decode(url) FROM jira_login('paste', open_browser := false));
+
+query IIIIIII
+SELECT u LIKE '%audience=api.atlassian.com%', u LIKE '%prompt=consent%', u LIKE '%response_type=code%',
+  u LIKE '%client_id=mock-app&%', u LIKE '%scope=read:jira-work read:jira-user offline_access&%',
+  u LIKE '%redirect_uri=${JIRA_MOCK_CALLBACK}&%', u LIKE '%code_challenge%' OR u LIKE '%mock-app-secret%'
+FROM (SELECT getvariable('url') AS u);
+----
+true	true	true	true	true	true	false
+
+query II
+SELECT len(regexp_extract_all(url_decode(url), 'offline_access')), url_decode(url) LIKE '%redirect_uri=http://localhost:65000/&%'
+FROM jira_login('plain', open_browser := false);
+----
+1	true
+
+# (the test's browser: it leaves the address it would end on, and nobody gets it)
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/save';
+
+statement error
+CALL jira_login('paste');
+----
+Atlassian refused the login
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+statement ok
+SET VARIABLE saved = (SELECT trim(content, chr(10)) FROM read_text('${JIRA_MOCK_WORK}/address'));
+
+# the saved address, with the state of the login that is waiting
+statement ok
+CREATE MACRO pasted(u) AS regexp_replace(getvariable('saved'), 'state=[^&]*',
+  'state=' || regexp_extract(u, 'state=([^&]+)', 1));
+
+# L13: nothing is waiting for an address
+statement error
+CALL jira_login('me', redirect_url := getvariable('saved'));
+----
+<REGEX>:IO Error: jira_login: no login of secret 'me' is waiting for an address\. Start with jira_login\('me', open_browser := false\)\n?
+
+# L14: the address of another login, without a state, with two, or none at all; each ends the waiting one
+foreach address getvariable('saved') regexp_replace(getvariable('saved'),'[?&]state=[^&]*','') pasted(getvariable('url'))||'&state=again' 'http://localhost/' ''
+
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement error
+CALL jira_login('paste', redirect_url := ${address});
+----
+<REGEX>:IO Error: jira_login: this address does not belong to the login that was started\. Start again with jira_login\('paste', open_browser := false\)\n?
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+<REGEX>:IO Error: jira_login: no login of secret 'paste' is waiting for an address\. Start with jira_login\('paste', open_browser := false\)\n?
+
+endloop
+
+# L10, from the pasted address
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement error
+CALL jira_login('paste', redirect_url := '${JIRA_MOCK_CALLBACK}?error=access_denied&error_description=No+thanks.&state='
+  || regexp_extract(getvariable('url'), 'state=([^&]+)', 1));
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(access_denied: No thanks\)\. Run it again and accept\n?
+
+# L13: too late
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSERS}/silent';
+
+statement ok
+SET GLOBAL jira_login_timeout = 1;
+
+statement error
+CALL jira_login('me');
+----
+no answer from the browser
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+no login of secret 'paste' is waiting for an address
+
+statement ok
+SET GLOBAL jira_login_timeout = 30;
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+# L16: replaced between the two steps; nothing is sent
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement ok
+CREATE OR REPLACE SECRET paste (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}',
+  OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
+
+statement ok
+SET VARIABLE tokens = (SELECT count(*) FROM asked() WHERE path = '/oauth/token');
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+<REGEX>:IO Error: jira_login: secret 'paste' was changed during the login\. Run it again\n?
+
+query I
+SELECT count(*) - getvariable('tokens') FROM asked() WHERE path = '/oauth/token';
+----
+0
+
+# the login, in two steps
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement ok
+BEGIN;
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+jira_login cannot run inside a transaction: COMMIT or ROLLBACK first
+
+statement ok
+ROLLBACK;
+
+query IIIIIII
+SELECT secret, site, user_id, user_name, granted_scope, stored_in, url
+FROM jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+paste	${JIRA_MOCK_URL}	712020:a0000001	Mara Lindqvist	read:jira-user read:jira-work	memory	NULL
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+no login of secret 'paste' is waiting for an address
+
+# a code works once (L11)
+statement ok
+SET VARIABLE url = (SELECT url FROM jira_login('paste', open_browser := false));
+
+statement error
+CALL jira_login('paste', redirect_url := pasted(getvariable('url')));
+----
+<REGEX>:IO Error: jira_login: Atlassian refused the login \(invalid_grant: Invalid authorization code\)\. Check CLIENT_ID, CLIENT_SECRET and REDIRECT_URI of secret 'paste'\n?
+
+# --- DuckDB's HTTP log has the requests, and no code, token, state or client secret
+
+query I
+SELECT count(*) > 5 FROM duckdb_logs WHERE type = 'HTTP' AND message LIKE '%/oauth/token%';
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE regexp_matches(message, 'mock-code-|mock-access-|mock-refresh-|mock-app-secret|not-the-secret');
+----
+0
+
+# --- L7: a session without external access starts no program and sends nothing
+
+statement ok
+SET VARIABLE browsers = (SELECT count(*) FROM asked() WHERE path = '/authorize');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+CALL jira_login('me');
+----
+Permission Error: jira_login: enable_external_access is false in this session: no browser is started and nothing is sent
+
+statement error
+CALL jira_login('paste', open_browser := false);
+----
+Permission Error: jira_login: enable_external_access is false in this session: no browser is started and nothing is sent
+
+query I
+SELECT count(*) - getvariable('browsers') FROM asked() WHERE path = '/authorize';
+----
+0

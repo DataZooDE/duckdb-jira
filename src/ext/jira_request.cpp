@@ -14,6 +14,7 @@
 #include "duckdb_compat.hpp"
 #include "utf8proc_wrapper.hpp"
 
+#include "jira_gateway.hpp"
 #include "jira_json.hpp"
 #include "jira_site_write.hpp"
 
@@ -123,6 +124,9 @@ Response Change(ClientContext &context, const RequestBind &bind, const shared_pt
 	const bool open = MayHaveChanged(answer.status, reply.json, html, login_refused);
 	if (open) {
 		remember("");
+	}
+	if (!open && !reply.stop.empty() && KindOf401(answer) != Unauthorized::SCOPE) {
+		throw IOException("jira: " + reply.cause); // no new token was to be had, which is not the site's word
 	}
 	try {
 		site->CheckAnswer(request, answer, !open);

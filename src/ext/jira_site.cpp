@@ -2,10 +2,13 @@
 
 #include "jira_error.hpp"
 #include "jira_extension.hpp"
+#include "jira_internal.hpp"
 #include "jira_json.hpp"
+#include "jira_login_text.hpp"
 #include "jira_metadata.hpp"
 #include "jira_names.hpp"
 #include "jira_retry.hpp"
+#include "jira_site_login.hpp"
 #include "jira_site_write.hpp"
 #include "jira_surrogates.hpp"
 
@@ -75,9 +78,9 @@ public:
 	http::ConnectionPool pool;
 
 	//! One per address, kept for good: a pause that a site asked for outlives the query that ran into it.
-	std::shared_ptr<SiteTraffic> TrafficOf(const Origin &origin) {
+	std::shared_ptr<SiteTraffic> TrafficOf(const string &address) {
 		std::lock_guard<std::mutex> guard(lock);
-		auto &traffic = traffics[origin.Base()];
+		auto &traffic = traffics[address];
 		if (!traffic) {
 			traffic = std::make_shared<SiteTraffic>();
 		}
@@ -189,49 +192,54 @@ void CheckPause(const SiteTraffic &traffic, const RetryLimits &limits) {
 	}
 }
 
-string PathOf(const Request &request) {
-	return request.target.substr(0, request.target.find('?'));
-}
-
-//! E-mail address and API token, for one origin.
-class BasicLogin : public http::Authenticator {
+//! Sends nothing but what is below the base. Behind the gateway all sites share one origin, by which the exchange
+//! decides who gets the login; and the requests of a scan pass nothing else that could look.
+class FencedTransport : public http::Transport {
 public:
-	BasicLogin(const Credentials &login, string identity_p)
-	    : origin(login.origin), value("Basic " + http::Base64Encode(login.email + ":" + login.token)),
-	      identity(std::move(identity_p)) {
+	FencedTransport(std::shared_ptr<http::Transport> inner_p, SiteBase base_p)
+	    : inner(std::move(inner_p)), base(std::move(base_p)) {
 	}
-	const Origin &For() const override {
-		return origin;
+	std::unique_ptr<http::Connection> Open(const Origin &origin) override {
+		return std::unique_ptr<http::Connection>(new Fenced(inner->Open(origin), base));
 	}
-	std::string Authorization(const std::string &, const http::Canceller &) override {
-		return value; // there is no better one
-	}
-	std::string Identity() const override {
-		return identity;
+	//! The pool keeps the connections with their fence.
+	std::string Identity(const Origin &origin) const override {
+		return inner->Identity(origin) + base.prefix;
 	}
 
 private:
-	const Origin origin;
-	const string value, identity;
+	class Fenced : public http::Connection {
+	public:
+		Fenced(std::unique_ptr<http::Connection> inner_p, SiteBase base_p)
+		    : inner(std::move(inner_p)), base(std::move(base_p)) {
+		}
+		http::Attempt Send(const Request &request, const http::HeaderList &extra,
+		                   const http::Canceller &canceller) override {
+			if (!base.Covers(request)) {
+				http::Attempt refused;
+				refused.failure = http::Failure::SINK; // the caller's fault: not repeated
+				refused.error = OTHER_ADDRESS;
+				return refused;
+			}
+			return inner->Send(request, extra, canceller);
+		}
+
+	private:
+		const std::unique_ptr<http::Connection> inner;
+		const SiteBase base;
+	};
+
+	const std::shared_ptr<http::Transport> inner;
+	const SiteBase base;
 };
 
-string IdentityOf(const Credentials &login) {
-	return Hash({login.provider, login.origin.Base(), login.email, login.token});
+//! A site's own address needs no fence: the exchange compares it.
+std::shared_ptr<http::Transport> Fence(std::shared_ptr<http::Transport> transport, const SiteBase &base) {
+	return base.prefix.empty() ? transport : std::make_shared<FencedTransport>(std::move(transport), base);
 }
 
 //! What is remembered about one login, for all its Sites.
 struct LoginState {
-	LoginState(const Credentials &login, const string &identity)
-	    : api(CloudApi(login.origin)), authenticator(std::make_shared<BasicLogin>(login, identity)),
-	      redactor(std::make_shared<http::Redactor>()) {
-		redactor->Add(login.token);
-		redactor->Add(login.email + ":" + login.token); // in base64: the header
-		redactor->Add(login.email);
-	}
-
-	const std::unique_ptr<SiteApi> api;
-	const std::shared_ptr<BasicLogin> authenticator;
-	const std::shared_ptr<http::Redactor> redactor;
 	SiteNames names;
 	SiteColumns columns;
 	RecentIssues recent;
@@ -255,12 +263,12 @@ public:
 		return optional_idx(); // never evicted
 	}
 
-	static std::shared_ptr<LoginState> Of(ClientContext &context, const Credentials &login, const string &identity) {
+	static std::shared_ptr<LoginState> Of(ClientContext &context, const string &identity) {
 		auto logins = ObjectCache::GetObjectCache(context).GetOrCreate<Logins>(ObjectType());
 		std::lock_guard<std::mutex> guard(logins->lock);
 		auto &state = logins->states[identity];
 		if (!state) {
-			state = std::make_shared<LoginState>(login, identity);
+			state = std::make_shared<LoginState>();
 		}
 		return state;
 	}
@@ -270,11 +278,18 @@ private:
 	std::map<string, std::shared_ptr<LoginState>> states;
 };
 
+//! For reads: a 401 for a missing scope, or a page of a proxy, is no reason to renew a token.
+void RenewWhereItHelps(http::Policy &policy) {
+	policy.renew = [](const http::Attempt &attempt) {
+		return ReadWantsNewToken(attempt.response);
+	};
+}
+
 //! What a scan uses until its last request is over, which can be after its query and after DETACH.
 struct ScanParts {
 	std::shared_ptr<http::Transport> transport;
 	std::shared_ptr<SiteTraffic> traffic;
-	std::shared_ptr<LoginState> login;
+	std::shared_ptr<SiteLogin> login;
 };
 
 } // namespace
@@ -289,24 +304,41 @@ string PauseMistake(const SiteTraffic &traffic, const RetryLimits &limits) {
 	       std::to_string(limits.max_wait_seconds) + ". Try again later, or SET jira_max_retry_wait = " + seconds;
 }
 
+SiteWire SiteWire::Open(ClientContext &context, const Origin &origin) {
+	http::RequireExternalAccess(context, CANNOT); // before a CA file is read
+	return {OpenTransport(context, origin), Wire::Get().pool, Limits(context)};
+}
+
+std::shared_ptr<SiteTraffic> SiteWire::TrafficOf(const string &address) {
+	return Wire::Get().TrafficOf(address);
+}
+
 struct Site::State {
-	Credentials credentials;
-	string identity;
-	std::shared_ptr<LoginState> login;
+	State(ClientContext &context, Credentials credentials_p)
+	    : credentials(std::move(credentials_p)), login(SiteLogin::Of(context, credentials)),
+	      api(CloudApi(login->Base())), remembered(Logins::Of(context, login->MemoryIdentity())) {
+	}
+
+	const Credentials credentials;
+	const std::shared_ptr<SiteLogin> login;
+	const std::unique_ptr<SiteApi> api;
+	const std::shared_ptr<LoginState> remembered;
 
 	//! The secret was replaced or dropped: its old login is not used any more.
 	void CheckSecret(ClientContext &context) const {
-		if (IdentityOf(ReadSecret(context, credentials.secret_name)) != identity) {
-			throw InvalidInputException("jira: secret '" + credentials.secret_name +
-			                            "' was changed after this statement had read it. Run the statement again");
+		if (TokenIdentityOf(ReadSecret(context, credentials.secret_name)) != login->TokenIdentity()) {
+			throw InvalidInputException(SecretChanged(credentials.secret_name).Text());
 		}
 	}
-	string LoginAdvice() const {
-		return "The site rejected the login of secret '" + credentials.secret_name +
-		       "'. Check its EMAIL and API_TOKEN; a token can be expired or revoked";
+	LoginName Name() const {
+		return {LoginKindOf(credentials.provider), credentials.secret_name, credentials.granted_scope};
 	}
 	string Clean(const string &text) const {
-		return login->redactor->Redact(text);
+		return login->Texts()->Redact(text);
+	}
+	//! As the user knows it, without the gateway.
+	string PathOf(const Request &request) const {
+		return Clean(login->Base().Shown(request.target));
 	}
 };
 
@@ -319,28 +351,32 @@ const Credentials &Site::Login() const {
 	return state->credentials;
 }
 
+const SiteBase &Site::Base() const {
+	return state->login->Base();
+}
+
 const SiteApi &Site::Api() const {
-	return *state->login->api;
+	return *state->api;
 }
 
 SiteNames &Site::Names() {
-	return state->login->names;
+	return state->remembered->names;
 }
 
 SiteColumns &Site::Columns() {
-	return state->login->columns;
+	return state->remembered->columns;
 }
 
 RecentIssues &Site::Recent() {
-	return state->login->recent;
+	return state->remembered->recent;
 }
 
 bool Site::SameLogin(const Site &other) const {
-	return state->identity == other.state->identity;
+	return state->login->TokenIdentity() == other.state->login->TokenIdentity();
 }
 
 std::function<std::string(const std::string &)> Site::Redactor() const {
-	const auto redactor = state->login->redactor;
+	const auto redactor = state->login->Texts();
 	return [redactor](const std::string &text) {
 		return redactor->Redact(text);
 	};
@@ -348,22 +384,23 @@ std::function<std::string(const std::string &)> Site::Redactor() const {
 
 CommitParts Site::ForCommit(ClientContext &context) const {
 	http::RequireExternalAccess(context, CANNOT); // before a CA file is read
-	const auto &origin = state->credentials.origin;
+	const auto &base = Base();
 	const auto limits = Limits(context);
-	const auto traffic = Wire::Get().TrafficOf(origin);
+	const auto traffic = Wire::Get().TrafficOf(base.Text());
 	CheckPause(*traffic, limits);
-	const auto trust = ReadTrust(context, origin);
-	CommitParts parts {TransportFor(trust, READ_TIMEOUT),
-	                   TransportFor(trust, WRITE_TIMEOUT),
+	const auto trust = ReadTrust(context, base.origin);
+	CommitParts parts {Fence(TransportFor(trust, READ_TIMEOUT), base),
+	                   Fence(TransportFor(trust, WRITE_TIMEOUT), base),
 	                   Wire::Get().pool,
 	                   traffic,
-	                   state->login->authenticator,
-	                   state->login->redactor,
+	                   state->login->ForStatement(context),
+	                   state->login->Texts(),
+	                   state->login->Bodies(),
 	                   limits,
 	                   string()};
-	std::lock_guard<std::mutex> guard(state->login->lock);
-	if (state->login->known) {
-		parts.account_id = state->login->me.account_id;
+	std::lock_guard<std::mutex> guard(state->remembered->lock);
+	if (state->remembered->known) {
+		parts.account_id = state->remembered->me.account_id;
 	}
 	return parts;
 }
@@ -372,20 +409,22 @@ Response Site::Ask(ClientContext &context, const Request &request_p) {
 	http::RequireExternalAccess(context, CANNOT);
 	state->CheckSecret(context);
 	auto request = request_p;
-	if (request.origin != state->credentials.origin) {
-		throw InvalidInputException("jira: a request to another address than the site's");
+	if (!Base().Covers(request)) {
+		throw InvalidInputException(string("jira: ") + OTHER_ADDRESS);
 	}
 	request.brief = true; // it does not wait for the streams of a scan
 	const auto limits = Limits(context);
-	const auto traffic = Wire::Get().TrafficOf(request.origin);
+	const auto traffic = Wire::Get().TrafficOf(Base().Text());
 	CheckPause(*traffic, limits);
-	const auto transport = OpenTransport(context, request.origin);
+	const auto transport = Fence(OpenTransport(context, request.origin), Base());
+	const auto login = state->login->ForStatement(context);
 	const http::QueryCanceller canceller(context);
 
 	auto policy = RetryPolicy(limits, traffic, http::Clock::System());
+	RenewWhereItHelps(policy);
 	const auto remember = policy.observe;
 	const auto logger = context.logger;
-	const auto redactor = state->login->redactor;
+	const auto redactor = state->login->Texts();
 	policy.observe = [&](const Request &sent, const http::Attempt &attempt) {
 		http::LogAttempt(*logger, redactor.get(), sent, attempt);
 		remember(sent, attempt);
@@ -393,7 +432,7 @@ Response Site::Ask(ClientContext &context, const Request &request_p) {
 	http::Outcome outcome;
 	try {
 		outcome = http::Exchange({*transport, Wire::Get().pool, traffic->governor, http::Clock::System()}, request,
-		                         canceller.Get(), policy, state->login->authenticator.get())
+		                         canceller.Get(), policy, login.get())
 		              .Run();
 	} catch (std::invalid_argument &e) {
 		throw InvalidInputException(string("jira: ") + e.what());
@@ -417,7 +456,7 @@ Response Site::Send(ClientContext &context, const Request &request) {
 void Site::CheckAnswer(const Response &answer) const {
 	const auto reason = answer.Header("x-seraph-loginreason");
 	if (!reason.empty() && reason != "OK") {
-		throw IOException("Jira answered as if nobody had logged in. " + state->LoginAdvice());
+		throw IOException("Jira answered as if nobody had logged in. " + RefusedLoginAdvice(state->Name()));
 	}
 }
 
@@ -432,14 +471,15 @@ void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat
 		CheckAnswer(answer);
 		return;
 	}
-	const auto method = request.method, path = state->Clean(PathOf(request));
+	const auto method = request.method, path = state->PathOf(request);
 	if (answer.status >= 300 && answer.status < 400) {
 		throw IOException(
 		    "Jira " + std::to_string(answer.status) + " on " + method + " " + path +
 		    ": a redirect to another address. It is not followed, so that the login goes to this site only. "
-		    "Check SITE of secret '" +
-		    state->credentials.secret_name + "'");
+		    "Check SITE of secret " +
+		    Literal(state->credentials.secret_name));
 	}
+	const bool scope_missing = KindOf401(answer) == Unauthorized::SCOPE;
 	auto error = ParseError(answer.status, state->Clean(answer.body)); // before the text is cut
 	if (error.kind != ErrorKind::NOT_JSON) {                           // else the words are ours
 		for (auto &message : error.messages) {
@@ -455,11 +495,11 @@ void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat
 	const auto login = answer.Header("x-seraph-loginreason");
 	string advice;
 	if (error.kind == ErrorKind::AUTH || (!login.empty() && login != "OK")) {
-		advice = state->LoginAdvice();
+		advice = scope_missing ? MissingScopeAdvice(state->Name()) : RefusedLoginAdvice(state->Name());
 	} else if (error.kind == ErrorKind::NOT_JSON) {
-		advice = "Check SITE of secret '" + state->credentials.secret_name + "'";
+		advice = "Check SITE of secret " + Literal(state->credentials.secret_name);
 	} else if (error.kind == ErrorKind::FORBIDDEN) {
-		advice = "The user of secret '" + state->credentials.secret_name + "' may not do this";
+		advice = "The user of secret " + Literal(state->credentials.secret_name) + " may not do this";
 	} else if (error.kind == ErrorKind::RATE_LIMITED && may_repeat) {
 		advice = "The site limits the requests of this user" + asks + ". " + LIMITS;
 	} else if (error.kind == ErrorKind::TRANSIENT && may_repeat) {
@@ -474,14 +514,14 @@ void Site::CheckAnswer(const Request &request, Response &answer, bool may_repeat
 
 void Site::NoAnswer(const Request &request, const http::Outcome &outcome) const {
 	auto &attempt = outcome.attempt;
-	auto text = "Jira did not answer " + request.method + " " + state->Clean(PathOf(request)) +
+	auto text = "Jira did not answer " + request.method + " " + state->PathOf(request) +
 	            (outcome.attempts > 1 ? " after " + std::to_string(outcome.attempts) + " attempts" : string()) + ": " +
 	            state->Clean(attempt.error);
 	if (attempt.failure == http::Failure::TLS) {
 		text += ". If the site or a proxy uses a certificate authority of your own, name its file in jira_ca_cert_file";
 	} else if (attempt.failure != http::Failure::TOO_LARGE) {
-		text += ". Check SITE of secret '" + state->credentials.secret_name +
-		        "' and the way to it; jira_max_retries is how often a request is repeated";
+		text += ". Check SITE of secret " + Literal(state->credentials.secret_name) +
+		        " and the way to it; jira_max_retries is how often a request is repeated";
 	}
 	throw IOException(text);
 }
@@ -497,10 +537,11 @@ Myself Site::ReadMyself(Response &answer) {
 	me.time_zone = JsonText(root, "timeZone");
 	me.locale = JsonText(root, "locale");
 	if (me.account_id.empty()) {
-		throw IOException("Jira answered GET " + PathOf(request) + " without an accountId. Check SITE of secret '" +
-		                  state->credentials.secret_name + "', and that no proxy changes the answers");
+		throw IOException("Jira answered GET " + state->PathOf(request) +
+		                  " without an accountId. Check SITE of secret " + Literal(state->credentials.secret_name) +
+		                  ", and that no proxy changes the answers");
 	}
-	auto &login = *state->login;
+	auto &login = *state->remembered;
 	std::lock_guard<std::mutex> guard(login.lock);
 	login.known = true;
 	login.me = me;
@@ -511,7 +552,7 @@ Myself Site::ReadMyself(Response &answer) {
 Myself Site::Me(ClientContext &context, bool fresh) {
 	if (!fresh) {
 		const auto ttl = Number(context, "jira_metadata_ttl");
-		auto &login = *state->login;
+		auto &login = *state->remembered;
 		std::lock_guard<std::mutex> guard(login.lock);
 		const auto age = std::chrono::steady_clock::now() - login.me_at;
 		if (login.known && std::chrono::duration_cast<std::chrono::seconds>(age).count() < ttl) {
@@ -524,7 +565,7 @@ Myself Site::Me(ClientContext &context, bool fresh) {
 
 bool Site::Proven(const Response &answer) const {
 	const auto user = answer.Header("x-aaccountid");
-	auto &login = *state->login;
+	auto &login = *state->remembered;
 	std::lock_guard<std::mutex> guard(login.lock);
 	return login.known && user == login.me.account_id;
 }
@@ -532,8 +573,9 @@ bool Site::Proven(const Response &answer) const {
 void Site::ProveLogin(ClientContext &context, const std::string &answered_as) {
 	const auto me = Me(context, true);
 	if (!answered_as.empty() && answered_as != me.account_id) {
-		throw IOException("Jira answered as another user than the one of secret '" + state->credentials.secret_name +
-		                  "'. Run the statement again, and check that no proxy keeps answers for others");
+		throw IOException("Jira answered as another user than the one of secret " +
+		                  Literal(state->credentials.secret_name) +
+		                  ". Run the statement again, and check that no proxy keeps answers for others");
 	}
 }
 
@@ -542,9 +584,9 @@ PagedScanOptions Site::ScanOptions(ClientContext &context) {
 	state->CheckSecret(context);
 	const auto limits = Limits(context);
 	auto parts = std::make_shared<ScanParts>();
-	parts->traffic = Wire::Get().TrafficOf(state->credentials.origin);
+	parts->traffic = Wire::Get().TrafficOf(Base().Text());
 	CheckPause(*parts->traffic, limits);
-	parts->transport = OpenTransport(context, state->credentials.origin);
+	parts->transport = Fence(OpenTransport(context, Base().origin), Base());
 	parts->login = state->login;
 
 	PagedScanOptions options {1,
@@ -552,30 +594,39 @@ PagedScanOptions Site::ScanOptions(ClientContext &context) {
 	                          nullptr,
 	                          {*parts->transport, Wire::Get().pool, parts->traffic->governor, http::Clock::System()}};
 	options.policy = RetryPolicy(limits, parts->traffic, http::Clock::System());
-	options.login = parts->login->authenticator;
-	options.redactor = parts->login->redactor;
+	RenewWhereItHelps(options.policy);
+	options.login = parts->login->ForStatement(context);
+	options.redactor = parts->login->Texts();
 	options.owner = parts;
 	return options;
 }
 
 shared_ptr<Site> SiteOf(ClientContext &context, const string &secret_name) {
-	std::unique_ptr<Site::State> state(new Site::State());
-	state->credentials = ReadSecret(context, secret_name);
-	state->identity = IdentityOf(state->credentials);
-	state->login = Logins::Of(context, state->credentials, state->identity);
-	return make_shared_ptr<Site>(std::move(state));
+	return make_shared_ptr<Site>(
+	    std::unique_ptr<Site::State>(new Site::State(context, ReadSecret(context, secret_name))));
 }
 
 shared_ptr<Site> PresentSite(ClientContext &context, const Site &attached) {
 	auto &then = attached.Login();
-	auto site = SiteOf(context, then.secret_name);
-	auto &now = site->Login();
-	if (now.origin != then.origin || now.provider != then.provider || now.email != then.email) {
+	auto now = ReadSecret(context, then.secret_name);
+	const auto refuse = [&] {
 		throw InvalidInputException(
-		    "jira: secret '" + then.secret_name +
-		    "' is for another site, user or provider than when it was attached. DETACH and ATTACH again");
+		    "jira: secret " + Literal(then.secret_name) +
+		    " is for another site, user or provider than when it was attached. DETACH and ATTACH again");
+	};
+	if (now.origin != then.origin || now.provider != then.provider || now.email != then.email) {
+		refuse();
 	}
-	return site;
+	if (LoginKindOf(now.provider) == LoginKind::BROWSER) {
+		if (now.login_id.empty()) { // a new secret has no user yet, so it is not another one
+			throw IOException(NoLoginYet(then.secret_name));
+		}
+		if (now.account_id != then.account_id) {
+			refuse();
+		}
+	}
+	// only now: SiteLogin may ask the site of the secret for its cloud id
+	return make_shared_ptr<Site>(std::unique_ptr<Site::State>(new Site::State(context, std::move(now))));
 }
 
 } // namespace jira

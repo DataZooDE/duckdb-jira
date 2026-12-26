@@ -30,7 +30,7 @@ std::string Page(size_t start_at, size_t max) {
 
 class Cloud : public SiteApi {
 public:
-	explicit Cloud(Origin origin_p) : origin(std::move(origin_p)) {
+	explicit Cloud(SiteBase base_p) : base(std::move(base_p)) {
 	}
 
 	Request Myself() const override {
@@ -107,7 +107,11 @@ public:
 		return Get(API + ("/project/search" + Page(start_at, 100)) + "&status=live&status=archived&action=browse");
 	}
 	Request Raw(const std::string &method, const std::string &path, const std::string &body) const override {
-		auto request = Request::Make(method, {origin, path});
+		// without its slash a path would go on in the cloud id
+		if (!base.prefix.empty() && (path.empty() || path[0] != '/')) {
+			throw std::invalid_argument("jira: a path starts with a slash");
+		}
+		auto request = Request::Make(method, {base.origin, base.prefix + path});
 		request.headers = {{"Accept", "application/json"}};
 		if (!body.empty()) {
 			request.body = body;
@@ -135,13 +139,13 @@ private:
 		return request;
 	}
 
-	Origin origin;
+	const SiteBase base;
 };
 
 } // namespace
 
-std::unique_ptr<SiteApi> CloudApi(const Origin &origin) {
-	return std::unique_ptr<SiteApi>(new Cloud(origin));
+std::unique_ptr<SiteApi> CloudApi(const SiteBase &base) {
+	return std::unique_ptr<SiteApi>(new Cloud(base));
 }
 
 } // namespace jira

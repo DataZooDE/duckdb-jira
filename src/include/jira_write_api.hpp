@@ -43,7 +43,7 @@ public:
 	virtual Request MarkedChildren(const std::string &issue_id, bool comments, size_t start_at) const = 0;
 };
 
-std::unique_ptr<WriteApi> CloudWriteApi(const Origin &origin);
+std::unique_ptr<WriteApi> CloudWriteApi(const SiteBase &base);
 
 } // namespace jira
 } // namespace duckdb

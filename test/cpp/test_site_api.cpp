@@ -187,3 +187,46 @@ TEST_CASE("a request of the user's own", "[site_api]") {
 	}
 	CHECK_THROWS_AS(api->Raw("GET /x HTTP/1.1\r\n", "/rest/api/3/myself", ""), std::invalid_argument);
 }
+
+TEST_CASE("on the gateway every request has the prefix before its path", "[site_api]") {
+	const std::string prefix = "/ex/jira/1324a887-45db-4bf4-a1e2-0a1b2c3d4e5f";
+	const SiteBase base(ParseUrl("https://api.atlassian.com").origin, prefix);
+	auto api = CloudApi(base);
+	auto plain = Api();
+	SearchRequest search;
+	search.jql = "project = DEV";
+	const std::vector<std::pair<Request, Request>> pairs = {
+	    {api->Myself(), plain->Myself()},
+	    {api->Fields(), plain->Fields()},
+	    {api->List(SiteList::STATUSES, 0), plain->List(SiteList::STATUSES, 0)},
+	    {api->List(SiteList::ISSUE_TYPES, 0), plain->List(SiteList::ISSUE_TYPES, 0)},
+	    {api->List(SiteList::PRIORITIES, 0), plain->List(SiteList::PRIORITIES, 0)},
+	    {api->List(SiteList::RESOLUTIONS, 0), plain->List(SiteList::RESOLUTIONS, 0)},
+	    {api->List(SiteList::PROJECTS, 0), plain->List(SiteList::PROJECTS, 0)},
+	    {api->List(SiteList::USERS, 0), plain->List(SiteList::USERS, 0)},
+	    {api->List(SiteList::BOARDS, 0), plain->List(SiteList::BOARDS, 0)},
+	    {api->Search(search), plain->Search(search)},
+	    {api->Fetch({"DEV-1"}, {}), plain->Fetch({"DEV-1"}, {})},
+	    {api->CheckJql({"a"}), plain->CheckJql({"a"})},
+	    {api->Count("a"), plain->Count("a")},
+	    {api->OfProject("1", true, 0), plain->OfProject("1", true, 0)},
+	    {api->Sprints("1", 0), plain->Sprints("1", 0)},
+	    {api->OfIssue("1", true, 0), plain->OfIssue("1", true, 0)},
+	    {api->Changelogs({"1"}, {}, ""), plain->Changelogs({"1"}, {}, "")},
+	    {api->ProjectsToBrowse(0), plain->ProjectsToBrowse(0)},
+	    {api->Raw("DELETE", "/rest/api/3/issue/1", ""), plain->Raw("DELETE", "/rest/api/3/issue/1", "")},
+	};
+	for (auto &pair : pairs) {
+		INFO(pair.second.target);
+		CHECK(pair.first.origin.Base() == "https://api.atlassian.com");
+		CHECK(pair.first.target == prefix + pair.second.target);
+		CHECK(pair.first.method == pair.second.method);
+		CHECK(pair.first.body == pair.second.body);
+		CHECK(pair.first.repeat == pair.second.repeat);
+		CHECK(base.Covers(pair.first));
+		CHECK(base.Shown(pair.first.target) == SiteBase().Shown(pair.second.target));
+	}
+	// without its slash a path would go on in the cloud id
+	CHECK_THROWS_AS(api->Raw("GET", "0/rest/api/3/myself", ""), std::invalid_argument);
+	CHECK_THROWS_AS(api->Raw("GET", "", ""), std::invalid_argument);
+}

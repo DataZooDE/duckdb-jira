@@ -10,6 +10,9 @@ require-env JIRA_MOCK_URL
 
 require-env JIRA_MOCK_HOST
 
+# a text with "HTTP" that is not the expected one is a failure and no reason to skip the file
+set ignore_error_messages
+
 statement ok
 SET jira_allow_insecure_loopback = true;
 
@@ -376,6 +379,74 @@ statement error
 SELECT http_status FROM jira_request('jw', 'PUT', '/rest/api/3/issue/DEV-2', body := '{"fields": {"labels": ["revoked"]}}');
 ----
 IO Error: Jira 404 on PUT /rest/api/3/issue/DEV-2: Issue does not exist or you do not have permission to see it. The site rejected the login of secret 'j'. Check its EMAIL and API_TOKEN; a token can be expired or revoked
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- a login that ends, and no new token to be had: the reason, and not that the site rejected the login (login.md, 1)
+
+statement ok
+CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client',
+  CLIENT_SECRET 'mock-service-secret');
+
+statement ok
+ATTACH '' AS jobs (TYPE jira, SECRET job, READ_ONLY false);
+
+statement ok
+SET jira_max_retries = 0;
+
+# the site's clock goes ahead: its token has ended there, and nobody here knows
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"clock_offset": 3700}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "status": 503}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+SELECT http_status FROM jira_request('jobs', 'PUT', '/rest/api/3/issue/DEV-7', body := '{"fields": {"labels": ["no-token"]}}');
+----
+IO Error: jira: Atlassian gave no access token for secret 'job' (HTTP 503). The login is still good; try again later
+
+# sent once, refused, and nothing changed
+query I
+SELECT * FROM sent('PUT', '/rest/api/3/issue/DEV-7');
+----
+1
+
+query I
+SELECT count(*) FROM j.issues WHERE key = 'DEV-7' AND list_contains(labels, 'no-token');
+----
+0
+
+# with a token again
+query I
+SELECT http_status FROM jira_request('jobs', 'PUT', '/rest/api/3/issue/DEV-7', body := '{"fields": {"labels": ["with-token"]}}');
+----
+204
+
+# a scope that is missing stays the site's own words with the advice
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7", "method": "PUT", "status": 401, "message": "Unauthorized; scope does not match"}]');
+
+statement error
+SELECT http_status FROM jira_request('jobs', 'PUT', '/rest/api/3/issue/DEV-7', body := '{"fields": {"labels": ["no-scope"]}}');
+----
+IO Error: Jira 401 on PUT /rest/api/3/issue/DEV-7: Unauthorized; scope does not match. The login of secret 'job' lacks a scope for this. Add it to the token or credential in Atlassian Administration
+
+# a new token that is refused as well: only then the site rejected the login
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-7", "method": "PUT", "status": 401, "times": 2}]');
+
+statement error
+SELECT http_status FROM jira_request('jobs', 'PUT', '/rest/api/3/issue/DEV-7', body := '{"fields": {"labels": ["refused"]}}');
+----
+IO Error: Jira 401 on PUT /rest/api/3/issue/DEV-7: Mock fault. The site rejected the login of secret 'job'. Check its CLIENT_ID and CLIENT_SECRET; a credential can be expired or revoked
+
+statement ok
+RESET jira_max_retries;
 
 statement ok
 SELECT jira_mock('POST', '/__mock/reset');

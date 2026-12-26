@@ -36,7 +36,7 @@ const char *Silently(bool silent, const char *first) {
 
 class CloudWrites : public WriteApi {
 public:
-	explicit CloudWrites(const Origin &origin) : site(CloudApi(origin)) {
+	explicit CloudWrites(const SiteBase &base) : site(CloudApi(base)) {
 	}
 
 	Request Create(const std::string &body) const override {
@@ -136,8 +136,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<WriteApi> CloudWriteApi(const Origin &origin) {
-	return std::unique_ptr<WriteApi>(new CloudWrites(origin));
+std::unique_ptr<WriteApi> CloudWriteApi(const SiteBase &base) {
+	return std::unique_ptr<WriteApi>(new CloudWrites(base));
 }
 
 } // namespace jira

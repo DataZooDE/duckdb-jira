@@ -104,3 +104,34 @@ TEST_CASE("only an id or key reaches a path", "[write_api]") {
 	CHECK_THROWS_AS(api->Permissions("SUP-7"), std::invalid_argument);
 	CHECK_THROWS_AS(api->Project("SUP-7"), std::invalid_argument);
 }
+
+TEST_CASE("on the gateway every change has the prefix before its path", "[write_api]") {
+	const std::string prefix = "/ex/jira/1324a887-45db-4bf4-a1e2-0a1b2c3d4e5f";
+	auto api = CloudWriteApi(SiteBase(ParseUrl("https://api.atlassian.com").origin, prefix));
+	auto plain = Api();
+	const std::vector<std::pair<Request, Request>> pairs = {
+	    {api->Create("{}"), plain->Create("{}")},
+	    {api->Edit("1", "{}", true), plain->Edit("1", "{}", true)},
+	    {api->Transit("1", "{}"), plain->Transit("1", "{}")},
+	    {api->Delete("1"), plain->Delete("1")},
+	    {api->Comment("1", "{}"), plain->Comment("1", "{}")},
+	    {api->Worklog("1", "{}", true), plain->Worklog("1", "{}", true)},
+	    {api->Link("{}"), plain->Link("{}")},
+	    {api->LinkTypes(), plain->LinkTypes()},
+	    {api->Permissions("1"), plain->Permissions("1")},
+	    {api->Project("1"), plain->Project("1")},
+	    {api->Transitions("1"), plain->Transitions("1")},
+	    {api->TransitionsOf({"1"}, {}), plain->TransitionsOf({"1"}, {})},
+	    {api->Marked({"1"}, {}), plain->Marked({"1"}, {})},
+	    {api->CreatedLately(5, {"1"}, ""), plain->CreatedLately(5, {"1"}, "")},
+	    {api->MarkedChildren("1", true, 0), plain->MarkedChildren("1", true, 0)},
+	};
+	for (auto &pair : pairs) {
+		INFO(pair.second.target);
+		CHECK(pair.first.origin.Base() == "https://api.atlassian.com");
+		CHECK(pair.first.target == prefix + pair.second.target);
+		CHECK(pair.first.method == pair.second.method);
+		CHECK(pair.first.body == pair.second.body);
+		CHECK(pair.first.repeat == pair.second.repeat);
+	}
+}

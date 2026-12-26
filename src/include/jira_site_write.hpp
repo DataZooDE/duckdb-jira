@@ -22,7 +22,8 @@ struct CommitParts {
 	datazoo::http::ConnectionPool &pool;
 	std::shared_ptr<SiteTraffic> traffic;
 	std::shared_ptr<datazoo::http::Authenticator> login;
-	std::shared_ptr<datazoo::http::Redactor> redactor; //!< of the token and the e-mail address
+	std::shared_ptr<datazoo::http::Redactor> redactor; //!< SiteLogin::Texts
+	std::shared_ptr<datazoo::http::Redactor> bodies;   //!< SiteLogin::Bodies
 	RetryLimits limits;
 	std::string account_id; //!< as /myself said while staging; empty if it was not asked
 };
@@ -43,7 +44,9 @@ public:
 	//! A change, with a time-out of 180 s, however it is marked: sent again by the library only after a 429 and if it
 	//! surely was not sent. With `look_again` not even then, and it does not wait for a pause of the site either: that
 	//! is NOT_SENT with retry_after. Once it is out, its answer is waited for, also after a cancel.
-	//! What fails before the request goes out is NOT_SENT, all else LOST.
+	//! What fails before the request goes out is NOT_SENT, all else LOST. The access token is fetched before that.
+	//! After a 401 that says that the change did not run, a login that can fetches a new one and sends once more; with
+	//! `look_again` that is NOT_SENT and `uncounted` instead. If it gets none, `stop` says why.
 	//! `answer`: also the status and headers of an answer, for a caller that shows them.
 	Reply Write(const Request &request, const datazoo::http::Canceller &canceller, bool look_again,
 	            Response *answer = nullptr);

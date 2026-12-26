@@ -94,7 +94,7 @@ public:
 
 private:
 	string Path() const {
-		return request.target.substr(0, request.target.find('?'));
+		return site->Base().Shown(request.target);
 	}
 
 	//! How many rows a page can hold: what the answer says, else what was asked for.

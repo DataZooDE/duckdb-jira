@@ -1,0 +1,175 @@
+# name: test/sql/stories/my_own_login.test
+# description: STORY: a support agent signs in as himself in the browser, works through his issues, is allowed to write after a second login, and keeps a mirror
+# group: [jira_stories]
+# Needs the mock: who consents in the browser is set there (JIRA_MOCK_BROWSER follows the redirect as a browser does).
+# The app's callback URL is the default REDIRECT_URI, http://localhost:65000/.
+
+#= from slice 5
+require jira
+
+require icu
+
+require-env JIRA_STORY_MOCK
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_MOCK_BROWSER
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+# the app that he made in Atlassian's developer console; nothing is signed in yet
+statement ok
+CREATE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_STORY_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret');
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET me, PROJECTS ['${JIRA_STORY_PROJECT}']);
+----
+jira: secret 'me' has no login yet. Sign in: CALL jira_login('me')
+
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+# (the mock: forget what an earlier run of this story consented to, and let the agent sit at the browser)
+statement ok
+SELECT jira_mock('POST', '/__mock/oauth/revoke', '{"as": "agent@example.com"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"consent": {"as": "agent@example.com"}}');
+
+query IIII
+SELECT secret, user_id, user_name, stored_in FROM jira_login('me');
+----
+me	712020:a0000002	Tomasz Wrona	memory
+
+query II
+SELECT ok, user_name FROM jira_ping('me');
+----
+true	Tomasz Wrona
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET me, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+# what is on his desk
+statement ok
+SET VARIABLE issue = (SELECT min(key) FROM jira_query('j', 'assignee = currentUser() AND statusCategory != Done'));
+
+query III
+SELECT key = getvariable('issue'), assignee.name, status.category <> 'done' FROM j.issues WHERE key = getvariable('issue');
+----
+true	Tomasz Wrona	true
+
+# the first login only reads, so it cannot attach for writing
+statement error
+ATTACH '' AS jw (TYPE jira, SECRET me, READ_ONLY false, PROJECTS ['${JIRA_STORY_PROJECT}']);
+----
+<REGEX>:.*ATTACH: the login of secret 'me' may only read \((read:jira-work read:jira-user|read:jira-user read:jira-work)\)\. To change issues, add write:jira-work to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login\('me'\).*
+
+# he does what the error says
+statement ok
+CREATE OR REPLACE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_STORY_URL}',
+  CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret', OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"consent": {"as": "agent@example.com"}}');
+
+query II
+SELECT user_name, list_contains(string_split(granted_scope, ' '), 'write:jira-work') FROM jira_login('me');
+----
+Tomasz Wrona	true
+
+# the same person: the catalog from before goes on
+query I
+SELECT count(*) FROM j.issues WHERE key = getvariable('issue');
+----
+1
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET me, READ_ONLY false, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+# his copy of the project, before the day's work
+query II
+SELECT mode, inserted = (SELECT count(summary) FROM j.issues) FROM jira_sync('j', 'issues', target := 'lake.main.issues',
+  fields := ['summary', 'status', 'due_date']);
+----
+full	true
+
+statement ok
+SET VARIABLE due = (SELECT due_date FROM j.issues WHERE key = getvariable('issue'));
+
+statement ok
+SET VARIABLE promised = coalesce(getvariable('due'), DATE '2027-01-28') + 1;
+
+query I
+UPDATE jw.issues SET due_date = getvariable('promised') WHERE key = getvariable('issue');
+----
+1
+
+query III
+SELECT op, status, verification FROM jira_last_commit();
+----
+update	applied	matched
+
+statement ok
+INSERT INTO jw.comments (issue_key, body) VALUES (getvariable('issue'), 'The spare part is on its way.');
+
+query I
+SELECT due_date = getvariable('promised') FROM j.issues WHERE key = getvariable('issue');
+----
+true
+
+query I
+SELECT count(*) > 0 FROM j.comments WHERE issue_id = (SELECT id FROM j.issues WHERE key = getvariable('issue'))
+  AND body = 'The spare part is on its way.';
+----
+true
+
+# the mirror is brought up to date
+query IIII
+SELECT mode, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues',
+  fields := ['summary', 'status', 'due_date']);
+----
+incremental	0	1	0
+
+query I
+SELECT due_date = getvariable('promised') FROM lake.main.issues WHERE key = getvariable('issue');
+----
+true
+
+# (put the date back for the stories that come after)
+statement ok
+UPDATE jw.issues SET due_date = getvariable('due') WHERE key = getvariable('issue');
+
+# a colleague signs in with the same secret: the catalog was attached for someone else
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"consent": {"as": "admin@example.com"}}');
+
+query I
+SELECT user_name FROM jira_login('me');
+----
+Mara Lindqvist
+
+statement error
+SELECT count(summary) FROM j.issues;
+----
+jira: secret 'me' is for another site, user or provider than when it was attached. DETACH and ATTACH again
+
+statement ok
+DETACH j;
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET me, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+# and the mirror is not hers either
+statement error
+SELECT * FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'due_date']);
+----
+lake.main.issues mirrors issues as user 712020:a0000002, not as 712020:a0000001; use another target, or full := true to load it anew
+
+#= end

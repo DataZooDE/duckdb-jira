@@ -1,0 +1,393 @@
+# name: test/sql/mock/gateway.test
+# description: a service account works through Atlassian's gateway: which addresses are asked, what the errors and the log
+# show, and that its token never goes to the site itself (docs/design/login.md, 4)
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_URL2
+
+# a text with "HTTP" that is not the expected one is a failure and no reason to skip the file
+set ignore_error_messages
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL}', API_TOKEN 'mock-service-token');
+
+statement ok
+CREATE SECRET person (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->>'gateway' AS gateway, r->>'user' AS who
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+# --- L20: a user has to sign in first, and nothing is sent
+
+statement ok
+CREATE SECRET app (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app', CLIENT_SECRET 'mock-app-secret');
+
+statement error
+FROM jira_ping('app');
+----
+IO Error: jira: secret 'app' has no login yet. Sign in: CALL jira_login('app')
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET app);
+----
+jira: secret 'app' has no login yet. Sign in: CALL jira_login('app')
+
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# --- L27: without the cloud id nobody knows where to go, and the token stays here
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "status": 404}]');
+
+statement error
+FROM jira_ping('robot');
+----
+<REGEX>:IO Error: jira: cannot find the Atlassian site behind 127.0.0.1:[0-9]+: HTTP 404 on GET /_edge/tenant_info\. Check SITE of secret 'robot'\n?
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "html": "<html>Log in</html>"}]');
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET robot);
+----
+<REGEX>:IO Error: jira: cannot find the Atlassian site behind 127.0.0.1:[0-9]+: the answer of tenant_info does not name the site\. Check SITE of secret 'robot'\n?
+
+# it enters a path
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/_edge/tenant_info", "set": {"cloudId": "x/../y"}}]');
+
+statement error
+FROM jira_ping('robot');
+----
+the answer of tenant_info does not name the site. Check SITE of secret 'robot'
+
+statement ok
+CREATE SECRET nobody (TYPE jira, PROVIDER service_account, SITE 'http://127.0.0.1:1', API_TOKEN 'mock-service-token');
+
+statement ok
+SET jira_max_retries = 1;
+
+statement error
+FROM jira_ping('nobody');
+----
+<REGEX>:IO Error: jira: cannot find the Atlassian site behind 127.0.0.1:1: no answer to GET /_edge/tenant_info after 2 attempts: cannot connect to 127.0.0.1:1\. Check SITE of secret 'nobody'\n?
+
+statement ok
+RESET jira_max_retries;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE path <> '/_edge/tenant_info' OR who <> '') FROM asked();
+----
+3	0
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+# --- jira_ping: the secret keeps the site, the gateway is asked
+
+query IIIIII
+SELECT site = '${JIRA_MOCK_URL}', deployment, http_status, ok, user_id, user_name FROM jira_ping('robot');
+----
+true	Cloud	200	true	712020:b0000001	Nightly Robot
+
+query I
+SELECT ok FROM jira_ping('robot');
+----
+true
+
+# the cloud id is asked for once, without a login
+query IIII
+SELECT method, path, gateway, who FROM asked();
+----
+GET	/_edge/tenant_info	NULL	(empty)
+GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	robot@serviceaccount.example.com
+GET	/rest/api/3/myself	11111111-1111-4111-8111-111111111111	robot@serviceaccount.example.com
+
+# another site has another one
+statement ok
+CREATE SECRET robot2 (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL2}', API_TOKEN 'mock-service-token');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT ok FROM jira_ping('robot2');
+----
+true
+
+query II
+SELECT path, gateway FROM asked();
+----
+/_edge/tenant_info	NULL
+/rest/api/3/myself	22222222-2222-4222-8222-222222222222
+
+# --- a catalog: the same rows as with an API token, and nothing goes to the site itself
+
+statement ok
+ATTACH '' AS p (TYPE jira, SECRET person);
+
+statement ok
+CREATE TABLE at_site AS SELECT id, key, summary, status.name AS status, updated FROM p.issues;
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET robot, READ_ONLY false);
+
+statement ok
+CREATE TABLE through_gateway AS SELECT id, key, summary, status.name AS status, updated FROM j.issues;
+
+query I
+SELECT count(*) FROM j.issues WHERE status.name = 'In Progress' AND project.key = 'DEV';
+----
+<REGEX>:[1-9][0-9]*
+
+statement ok
+FROM j.comments LIMIT 1;
+
+statement ok
+FROM j.projects;
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE gateway IS DISTINCT FROM '11111111-1111-4111-8111-111111111111') FROM asked();
+----
+true	0
+
+query III
+SELECT (SELECT count(*) > 10 FROM through_gateway), (SELECT count(*) FROM (FROM through_gateway EXCEPT FROM at_site)),
+  (SELECT count(*) FROM (FROM at_site EXCEPT FROM through_gateway));
+----
+true	0	0
+
+# --- a change, read back, and nothing of the login in what is remembered of it
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+UPDATE j.issues SET summary = 'Written by a robot' WHERE key = 'DEV-20';
+
+query IIII
+SELECT op, key, status, http_status FROM jira_last_commit();
+----
+update	DEV-20	applied	200
+
+query I
+SELECT summary FROM j.issues WHERE key = 'DEV-20';
+----
+Written by a robot
+
+statement ok
+INSERT INTO j.comments (issue_key, body) VALUES ('DEV-20', 'Said by a robot');
+
+query I
+SELECT count(*) FROM jira_last_commit() c WHERE to_json(c)::VARCHAR LIKE '%mock-service%' OR to_json(c)::VARCHAR LIKE '%/ex/jira/%';
+----
+0
+
+query II
+SELECT count(*) FILTER (WHERE method = 'PUT'), count(*) FILTER (WHERE gateway IS DISTINCT FROM '11111111-1111-4111-8111-111111111111') FROM asked();
+----
+1	0
+
+# --- one call of the REST API, with the path as Atlassian documents it
+
+query I
+SELECT http_status FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-20');
+----
+200
+
+statement error
+FROM jira_request('j', 'GET', '/rest/api/3/issue/DEV-99999');
+----
+IO Error: Jira 404 on GET /rest/api/3/issue/DEV-99999: 
+
+# --- errors name the path of the REST API, whatever the provider
+
+# L25: the token has no scope for Jira Software
+statement error
+FROM j.boards;
+----
+<REGEX>:IO Error: Jira 401 on GET /rest/agile/1.0/board: Unauthorized; scope does not match\. The login of secret 'robot' lacks a scope for this\. Add it to the token or credential in Atlassian Administration\n?
+
+# the rest goes on
+query I
+SELECT count(*) > 0 FROM j.issues;
+----
+true
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": null}}]');
+
+statement error
+FROM j.projects;
+----
+Jira answered GET /rest/api/3/project/search without a list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "set": {"values": null}}]');
+
+statement error
+ATTACH '' AS part (TYPE jira, SECRET robot, PROJECTS ['DEV']);
+----
+Jira answered GET /rest/api/3/project/search without a list of projects
+
+# the names that a filter needs
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/priority/search", "set": {"values": null}}]');
+
+statement error
+SELECT count(*) FROM j.issues WHERE priority.name = 'High';
+----
+Jira answered GET /rest/api/3/priority/search without a list
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+# L28
+statement ok
+CREATE SECRET wrong (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL}', API_TOKEN 'wrong-token');
+
+query II
+SELECT ok, http_status FROM jira_ping('wrong');
+----
+false	401
+
+statement error
+ATTACH '' AS w (TYPE jira, SECRET wrong);
+----
+<REGEX>:IO Error: Jira 401 on GET /rest/api/3/myself: Unauthorized\. The site rejected the login of secret 'wrong'\. Check its API_TOKEN; a token can be expired or revoked\n?
+
+# a name with a quote is written as SQL writes it, so that it can be copied
+statement ok
+CREATE SECRET "it's" (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "status": 200, "html": "<html>Log in</html>"}]');
+
+statement error
+ATTACH '' AS q (TYPE jira, SECRET "it's");
+----
+Check SITE of secret 'it''s'
+
+# --- the log is for finding out what was sent: it has the real address, and no token
+
+statement ok
+CALL enable_logging('HTTP');
+
+statement ok
+FROM jira_ping('robot');
+
+statement ok
+FROM j.projects;
+
+statement ok
+CALL disable_logging();
+
+query II
+SELECT count(*) FILTER (WHERE message LIKE '%${JIRA_MOCK_URL}/ex/jira/11111111-1111-4111-8111-111111111111/rest/api/3/myself%') > 0,
+  count(*) FILTER (WHERE message LIKE '%mock-service-token%' OR message LIKE '%Bearer%') FROM duckdb_logs WHERE type = 'HTTP';
+----
+true	0
+
+# --- a mirror belongs to one user: the service account is another one than the person, and does not continue theirs
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+query II
+SELECT mode, inserted > 10 FROM jira_sync('p', 'issues', target := 'lake.main.theirs', fields := ['summary']);
+----
+full	true
+
+statement error
+FROM jira_sync('j', 'issues', target := 'lake.main.theirs', fields := ['summary']);
+----
+<REGEX>:.*lake\.main\.theirs mirrors .*, not .*; use another target, or full := true to load it anew.*
+
+query II
+SELECT mode, inserted > 10 FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
+----
+full	true
+
+query IIII
+SELECT mode, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
+----
+incremental	0	0	0
+
+# an issue is gone, and a mirror believes no answer about it that names nobody
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"delete": "DEV-20"}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/project/search", "headers": {"X-AACCOUNTID": ""}}]');
+
+statement error
+FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary']);
+----
+Jira's answer to GET /rest/api/3/project/search does not name the user of secret 'robot'
+
+# --- client credentials: one token for all statements of a catalog, fetched at the first one
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client', CLIENT_SECRET 'mock-service-secret');
+
+statement ok
+ATTACH '' AS jobs (TYPE jira, SECRET job);
+
+query I
+SELECT count(*) FROM jobs.projects WHERE key = 'DEV';
+----
+1
+
+query I
+SELECT count(*) FROM jobs.projects WHERE key = 'SUP';
+----
+1
+
+query I
+SELECT count(*) FROM asked() WHERE path = '/oauth/token';
+----
+1
+
+# --- without external access nothing is asked, not even for the cloud id
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+restart
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL}', API_TOKEN 'mock-service-token');
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+FROM jira_ping('robot');
+----
+Jira cannot be reached: enable_external_access is false in this session

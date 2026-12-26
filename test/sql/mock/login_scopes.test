@@ -1,0 +1,241 @@
+# name: test/sql/mock/login_scopes.test
+# description: what ATTACH and jira_ping say about the login of a user (docs/design/login.md, 1): not signed in yet, only
+# scopes that read, a login that ended or cannot be renewed. L22 and L29 need a stored secret: mock/e2e/test_login.py
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_CALLBACK
+
+require-env JIRA_MOCK_BROWSER
+
+# a text with "HTTP" that is not the expected one is a failure and no reason to skip the file
+set ignore_error_messages
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+# before anything else: no statement of this file may open a real browser
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT r->>'method' AS method, r->>'path' AS path, r->>'grant' AS grant_type
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+# --- before the login: L20, and nothing is sent
+
+statement ok
+CREATE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET me);
+----
+<REGEX>:IO Error: jira: secret 'me' has no login yet\. Sign in: CALL jira_login\('me'\)\n?
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET me, READ_ONLY false);
+----
+<REGEX>:IO Error: jira: secret 'me' has no login yet\. Sign in: CALL jira_login\('me'\)\n?
+
+statement error
+FROM jira_ping('me');
+----
+<REGEX>:IO Error: jira: secret 'me' has no login yet\. Sign in: CALL jira_login\('me'\)\n?
+
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# --- the default scopes only read: L26 for a catalog that shall write, before anything is sent
+
+query I
+SELECT granted_scope FROM jira_login('me');
+----
+read:jira-user read:jira-work
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement error
+ATTACH '' AS jw (TYPE jira, SECRET me, READ_ONLY false);
+----
+<REGEX>:Binder Error: ATTACH: the login of secret 'me' may only read \(read:jira-user read:jira-work\)\. To change issues, add write:jira-work to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login\('me'\)\n?
+
+statement error
+ATTACH '' AS jd (TYPE jira, SECRET me, READ_ONLY false, ALLOW_DELETE true);
+----
+<REGEX>:Binder Error: ATTACH: the login of secret 'me' may only read \(read:jira-user read:jira-work\)\. To change issues, add write:jira-work to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login\('me'\)\n?
+
+query I
+SELECT count(*) FROM asked();
+----
+0
+
+# what is wrong with the statement itself comes first
+statement error
+ATTACH '' AS jd (TYPE jira, SECRET me, ALLOW_DELETE true);
+----
+ATTACH: ALLOW_DELETE needs READ_ONLY false
+
+statement error
+ATTACH 'acme.atlassian.net' AS jw (TYPE jira, SECRET me, READ_ONLY false);
+----
+ATTACH: 'acme.atlassian.net' is not the site of secret 'me'
+
+# reading is what it is for, and the advice for a change leads to the same text
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET me);
+
+query I
+SELECT count(*) > 0 FROM j.issues;
+----
+true
+
+statement error
+UPDATE j.issues SET summary = 'x' WHERE key = 'DEV-20';
+----
+'j' is attached read-only
+
+# --- he does what L26 says
+
+statement ok
+CREATE OR REPLACE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}', OAUTH_SCOPE 'read:jira-work read:jira-user write:jira-work');
+
+# the new secret has no login, whatever the one before had
+statement error
+ATTACH '' AS jw (TYPE jira, SECRET me, READ_ONLY false);
+----
+jira: secret 'me' has no login yet. Sign in: CALL jira_login('me')
+
+statement error
+FROM jira_ping('me');
+----
+jira: secret 'me' has no login yet. Sign in: CALL jira_login('me')
+
+query I
+SELECT granted_scope FROM jira_login('me');
+----
+read:jira-user read:jira-work write:jira-work
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET me, READ_ONLY false);
+
+statement ok
+UPDATE jw.issues SET summary = 'Written by a user who signed in' WHERE key = 'DEV-20';
+
+# the catalog from before goes on with the new login of the same person
+query I
+SELECT summary FROM j.issues WHERE key = 'DEV-20';
+----
+Written by a user who signed in
+
+statement ok
+DETACH j;
+
+statement ok
+DETACH jw;
+
+# --- the other providers: their scopes are not known here, so ATTACH does not guess
+
+statement ok
+CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE '${JIRA_MOCK_URL}', API_TOKEN 'mock-service-token');
+
+statement ok
+CREATE SECRET job (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client',
+  CLIENT_SECRET 'mock-service-secret');
+
+statement ok
+ATTACH '' AS r (TYPE jira, SECRET robot, READ_ONLY false);
+
+statement ok
+ATTACH '' AS o (TYPE jira, SECRET job, READ_ONLY false);
+
+# --- jira_ping: without a token the site was never asked, so that is an error and no `ok = false`
+
+query III
+SELECT ok, http_status, user_name FROM jira_ping('me');
+----
+true	200	Mara Lindqvist
+
+statement ok
+SET jira_max_retries = 0;
+
+# the site's clock goes ahead: the access token has ended there, and the next request finds out
+# L23
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"clock_offset": 3700}');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/oauth/token", "status": 503}]');
+
+statement error
+SELECT ok FROM jira_ping('me');
+----
+<REGEX>:IO Error: jira: Atlassian gave no access token for secret 'me' \(HTTP 503\)\. Try again within 10 minutes: the renewal may have worked, and then the old login ends\n?
+
+# it works again
+query II
+SELECT ok, http_status FROM jira_ping('me');
+----
+true	200
+
+# L21
+statement ok
+SELECT jira_mock('POST', '/__mock/oauth/revoke', '{"as": "admin@example.com"}');
+
+statement error
+SELECT ok FROM jira_ping('me');
+----
+<REGEX>:IO Error: jira: the login of secret 'me' has expired or was revoked \(invalid_grant: Unknown or invalid refresh token\)\. Sign in again: CALL jira_login\('me'\)\n?
+
+statement error
+ATTACH '' AS j (TYPE jira, SECRET me);
+----
+<REGEX>:IO Error: jira: the login of secret 'me' has expired or was revoked \(invalid_grant: Unknown or invalid refresh token\)\. Sign in again: CALL jira_login\('me'\)\n?
+
+# L24
+statement ok
+CREATE SECRET forgot (TYPE jira, PROVIDER oauth_client_credentials, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-service-client',
+  CLIENT_SECRET 'not-the-secret');
+
+statement error
+SELECT ok FROM jira_ping('forgot');
+----
+<REGEX>:IO Error: jira: Atlassian refused the credential of secret 'forgot' \(invalid_client: Client authentication failed\)\. Check CLIENT_ID and CLIENT_SECRET\n?
+
+statement error
+ATTACH '' AS f (TYPE jira, SECRET forgot, READ_ONLY false);
+----
+<REGEX>:IO Error: jira: Atlassian refused the credential of secret 'forgot' \(invalid_client: Client authentication failed\)\. Check CLIENT_ID and CLIENT_SECRET\n?
+
+# L28: a site that refuses the login, also after a renewal, was asked: that is the answer of jira_ping
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+query I
+SELECT user_name FROM jira_login('me');
+----
+Mara Lindqvist
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/myself", "status": 401, "times": 2}]');
+
+query IIII
+SELECT ok, http_status, user_id, user_name FROM jira_ping('me');
+----
+false	401	NULL	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

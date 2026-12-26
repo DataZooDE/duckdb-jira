@@ -215,7 +215,7 @@ SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-2", "to": "SUP"}]');
 statement error
 COMMIT;
 ----
-1 of 1 changes was not sent; none was applied. First: comment on DEV-2: DEV-2 is now in project SUP, where a new comment may be shown to a customer: run the statement again. See jira_last_commit()
+1 of 1 changes was not sent; none was applied. First: comment on DEV-2: DEV-2 is now in project SUP, where a new comment may be shown to a customer. If it may, send only this comment again. See jira_last_commit()
 
 query II
 SELECT (SELECT count(*) FROM writes()), (SELECT status FROM jira_last_commit());

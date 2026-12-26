@@ -62,7 +62,11 @@ def register(app: Flask, site) -> None:
     def config() -> Response:
         body = request.get_json()
         for name, value in body.items():
-            if name == "index_lag":
+            if name in ("oauth", "consent"):
+                apply = site.logins.oauth.configure if name == "oauth" else site.logins.oauth.answer_next
+                if wrong := apply(value):
+                    return error(400, wrong)
+            elif name == "index_lag":
                 site.store.index_lag = float(value)
             elif name == "clock_offset":
                 set_clock(float(value))

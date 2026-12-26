@@ -41,7 +41,12 @@ file(GLOB LOADER "${DUCKDB_SOURCE}/extension/loader/dummy_static_extension_loade
 file(GLOB SOURCES CONFIGURE_DEPENDS ${ROOT}/src/pure/*.cpp ${ROOT}/src/ext/*.cpp test_*.cpp)
 # the entry point brings telemetry and the banner; the test names the version itself
 list(FILTER SOURCES EXCLUDE REGEX "/jira_extension.cpp$")
-file(GLOB HTTP ${ROOT}/datazoo-http/src/http/*.cpp ${ROOT}/datazoo-http/src/http_duckdb/*.cpp)
+file(GLOB HTTP ${ROOT}/datazoo-http/src/http/*.cpp ${ROOT}/datazoo-http/src/http_duckdb/*.cpp
+  ${ROOT}/datazoo-http/src/oauth2/*.cpp)
+# as in DATAZOO_OAUTH2_PURE_SOURCES: what the logins need of the old files
+foreach(source types browser callback_handler url_pure)
+  list(APPEND HTTP ${ROOT}/datazoo-http/src/oauth2_${source}.cpp)
+endforeach()
 
 add_executable(jira_duckdb_tests ${SOURCES} ${HTTP} ${LOADER})
 target_include_directories(jira_duckdb_tests PRIVATE ${ROOT}/src/include)

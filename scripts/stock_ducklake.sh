@@ -88,6 +88,9 @@ both() { # <round>: the issues of DEV and the comments of SUP
 	done
 }
 reset
+# each answer takes a while: on a slow machine one process would else be done before the other has started
+curl --noproxy "*" -sf -X POST "$U/__mock/faults" -H 'Content-Type: application/json' \
+	-d '[{"path": "/rest/", "delay_ms": 200, "times": 100000}]' >/dev/null || fail "the delay"
 overlapping=0
 for round in $(seq 1 10); do
 	# the lake itself is made first: two processes that make one at once get "database is locked" from SQLite
