@@ -139,6 +139,7 @@ FIRST = {
     2: {"support_lead"},
     3: {"scrum_master", "limited_user"},
     4: {"flow_analyst", "blocked_work"},
+    5: {"my_own_login", "service_job"},
     6: {"team_writes", "workflow_rules", "bulk_import", "bulk_update"},
     7: {"mirror_a_project"},
 }
@@ -150,7 +151,8 @@ def stories(tmp_path, slices):
     return {p.stem: p.read_text() for p in tmp_path.glob("*.test")}
 
 
-@pytest.mark.parametrize("slices", [{1}, {1, 2}, {1, 2, 3}, READING, READING | {6}, READING | {7}, READING | {6, 7}])
+@pytest.mark.parametrize("slices", [{1}, {1, 2}, {1, 2, 3}, READING, READING | {5}, READING | {6}, READING | {7}, READING | {6, 7},
+                                    READING | {5, 6, 7}])
 def test_the_stories_of_the_finished_slices(tmp_path, slices):
     expected = set().union(*(FIRST[s] for s in slices))
     if {6, 7} <= slices:

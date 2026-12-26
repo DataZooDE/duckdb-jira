@@ -1,0 +1,179 @@
+# name: test/sql/mock/login_sync.test
+# description: a mirror and the login of a user (docs/design/login.md, 5): the access token ends in the middle of a run, no
+# new one is to be had, and a mirror that began with an API token goes on after a login of the same person
+# group: [jira]
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_CALLBACK
+
+require-env JIRA_MOCK_BROWSER
+
+# a text with "HTTP" that is not the expected one is a failure and no reason to skip the file
+set ignore_error_messages
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+# before anything else: no statement of this file may open a real browser
+statement ok
+SET GLOBAL jira_login_browser_command = '${JIRA_MOCK_BROWSER}';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET token (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+CREATE SECRET me (TYPE jira, PROVIDER oauth_authorization_code, SITE '${JIRA_MOCK_URL}', CLIENT_ID 'mock-app',
+  CLIENT_SECRET 'mock-app-secret', REDIRECT_URI '${JIRA_MOCK_CALLBACK}');
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE MACRO asked() AS TABLE
+SELECT r->>'path' AS path, r->>'gateway' AS gateway, r->>'grant' AS grant_type, (r->>'status')::INTEGER AS status
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+# --- it begins with an API token; pages so short that a run needs several requests
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"max_id_page": 20}');
+
+statement ok
+ATTACH '' AS t (TYPE jira, SECRET token);
+
+query II
+SELECT mode, inserted > 20 FROM jira_sync('t', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee']);
+----
+full	true
+
+# the same person signs in: the mirror goes on, and nothing in it looks changed
+query I
+SELECT user_id FROM jira_login('me');
+----
+712020:a0000001
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET me);
+
+query IIIII
+SELECT mode, inserted, updated, deleted, left_query FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee']);
+----
+incremental	0	0	0	0
+
+# also not when everything is read again, as every seven days
+statement ok
+UPDATE lake._jira.sync_state SET last_refresh = last_refresh - INTERVAL 7 DAYS;
+
+query IIIII
+SELECT mode, rows_read > 20, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee']);
+----
+refresh	true	0	0	0
+
+# --- the access token ends in the middle of a run: a new one, and the run brings all rows
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "status": 401}]');
+
+statement ok
+CREATE TABLE before AS SELECT * FROM lake.main.issues;
+
+query II
+SELECT mode, inserted = (SELECT count(*) FROM before) FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee'], full := true);
+----
+full	true
+
+query II
+SELECT (SELECT count(*) FROM (FROM before EXCEPT FROM lake.main.issues)), (SELECT count(*) FROM (FROM lake.main.issues EXCEPT FROM before));
+----
+0	0
+
+query I
+SELECT count(*) FROM asked() WHERE grant_type = 'refresh_token';
+----
+1
+
+# --- the same, and no new token is to be had: the run ends with the reason as it is, and the mirror is as it was
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '{"edit": "DEV-20", "fields": {"summary": "Changed meanwhile"}}');
+
+statement ok
+SET jira_max_retries = 0;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "status": 401}, {"path": "/oauth/token", "status": 503, "times": 100}]');
+
+statement error
+FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee'], full := true);
+----
+<REGEX>:IO Error: jira: Atlassian gave no access token for secret 'me' \(HTTP 503\)\. Try again within 10 minutes: the renewal may have worked, and then the old login ends\n?
+
+query II
+SELECT (SELECT count(*) FROM (FROM before EXCEPT FROM lake.main.issues)), (SELECT count(*) FROM (FROM lake.main.issues EXCEPT FROM before));
+----
+0	0
+
+query II
+SELECT committed, error LIKE 'jira: Atlassian gave no access token%' FROM lake._jira.sync_runs ORDER BY started DESC LIMIT 1;
+----
+false	true
+
+query I
+SELECT count(*) FROM lake._jira.sync_state WHERE running_since IS NOT NULL;
+----
+0
+
+# the login is good as before, and so is the next run
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[]');
+
+query IIII
+SELECT mode, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee']);
+----
+incremental	0	1	0
+
+query I
+SELECT summary FROM lake.main.issues WHERE key = 'DEV-20';
+----
+Changed meanwhile
+
+# the consent is taken back in the middle: also not the issues that were not read are taken for deleted
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "skip": 1, "revoke": true}]');
+
+statement error
+FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee'], full := true);
+----
+<REGEX>:IO Error: jira: the login of secret 'me' has expired or was revoked \(invalid_grant: Unknown or invalid refresh token\)\. Sign in again: CALL jira_login\('me'\)\n?
+
+query I
+SELECT count(*) - (SELECT count(*) FROM before) FROM lake.main.issues;
+----
+0
+
+# he does what it says, and the mirror goes on
+query I
+SELECT user_name FROM jira_login('me');
+----
+Mara Lindqvist
+
+query IIII
+SELECT mode, inserted, updated, deleted FROM jira_sync('j', 'issues', target := 'lake.main.issues', fields := ['summary', 'status', 'assignee']);
+----
+incremental	0	0	0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

@@ -58,7 +58,7 @@ statement ok
 SET VARIABLE issue = (SELECT min(key) FROM jira_query('j', 'assignee = currentUser() AND statusCategory != Done'));
 
 query III
-SELECT key = getvariable('issue'), assignee.display_name, status.category <> 'done' FROM j.issues WHERE key = getvariable('issue');
+SELECT key = getvariable('issue'), assignee.name, status.category <> 'done' FROM j.issues WHERE key = getvariable('issue');
 ----
 true	Tomasz Wrona	true
 
