@@ -597,6 +597,8 @@ std::function<bool(const Attempt &answered)> renew;
 
 By hand, with one consent in the browser, on the test site, through `oauth_probe.py`. It prints status, names of members and yes or no, never a value. Client id and secret come from `.env` (`JIRA_TEST_CLIENT_ID`, `JIRA_TEST_CLIENT_SECRET`), the service account's from `JIRA_TEST_SERVICE_TOKEN`.
 
+`cd mock && uv run python contract/oauth_probe.py` asks for four sign-ins in the browser; `--long` adds what needs an hour. The probe talks to the contract proxy only, and so can the extension. The proxy alone has the app's secret and the tokens, and gives placeholders for them. Besides the test site it asks two servers: `auth.atlassian.com` for tokens, and `api.atlassian.com` for the list of sites and for requests under the test site's cloud id. The API token of the test user never goes there, a user's token never to the site itself, and the rules for the test project hold for both. M-14k, M-14l and M-13 are not in the probe.
+
 | # | Question | If not as assumed |
 |---|---|---|
 | M-14a | Is `http://localhost:65000/` accepted as a callback URL and matched exactly? | another default for `REDIRECT_URI`, or pasting only |
