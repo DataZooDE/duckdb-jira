@@ -115,6 +115,7 @@ On Windows, `jira_login_browser_command` is not supported.
 | `jira: Atlassian gave no access token for secret 'me' (<reason>). The login is still good; try again later` | try again later |
 | `jira: Atlassian gave no access token for secret 'me' (<reason>). Try again within 10 minutes: the renewal may have worked, and then the old login ends` | run it again within 10 minutes |
 | `jira: Atlassian refused the app of secret 'me' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret |
+| `jira: Atlassian refused the credential of secret 'job' (invalid_client: <words>). Check CLIENT_ID and CLIENT_SECRET` | correct the secret, or make a new credential |
 | `jira: the access token of secret 'me' has ended, and a new one could not be stored: <words>. Nothing was renewed, so the login is still good. Correct it and run the statement again` | make the folder of the secret writable |
 | `The login of secret 'me' lacks a scope for this. It has: read:jira-work read:jira-user. Add the scope to your app, CREATE OR REPLACE the secret with it in OAUTH_SCOPE, then CALL jira_login('me')` | follows Jira's `401 ... scope does not match`; as it says |
 | `The login of secret 'robot' lacks a scope for this. Add it to the token or credential in Atlassian Administration` | the same, for a service account |

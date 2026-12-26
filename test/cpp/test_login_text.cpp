@@ -86,21 +86,23 @@ TEST_CASE("L23: no usable answer from the token endpoint", "[login_text]") {
 	      "is still good; try again later");
 }
 
-TEST_CASE("L24: the app is refused", "[login_text]") {
+TEST_CASE("L24: the app or the credential is refused", "[login_text]") {
 	const LoginError client(LoginProblem::REFUSED, "words", Code("invalid_client", "unknown client"), 401);
 	const std::string expected = "jira: Atlassian refused the app of secret 'acme' (invalid_client: unknown client). "
 	                             "Check CLIENT_ID and CLIENT_SECRET";
 	CHECK(LoginFailed(Browser(), client, false) == expected);
-	CHECK(LoginFailed(Credentials(), client, false) == expected);
+	CHECK(LoginFailed(Credentials(), client, false) ==
+	      "jira: Atlassian refused the credential of secret 'acme' (invalid_client: unknown client). Check CLIENT_ID "
+	      "and CLIENT_SECRET");
 	CHECK(LoginFailed(Credentials(), LoginError(LoginProblem::REFUSED, "words", Code("unauthorized_client", ""), 403),
 	                  false) ==
-	      "jira: Atlassian refused the app of secret 'acme' (unauthorized_client). Check CLIENT_ID and CLIENT_SECRET");
+	      "jira: Atlassian refused the credential of secret 'acme' (unauthorized_client). Check CLIENT_ID and CLIENT_SECRET");
 	// there is no login to sign in to again
 	CHECK(LoginFailed(Credentials(), LoginError(LoginProblem::NEEDS_LOGIN, "words", Code("invalid_grant", "no"), 403),
 	                  false) ==
-	      "jira: Atlassian refused the app of secret 'acme' (invalid_grant: no). Check CLIENT_ID and CLIENT_SECRET");
+	      "jira: Atlassian refused the credential of secret 'acme' (invalid_grant: no). Check CLIENT_ID and CLIENT_SECRET");
 	CHECK(LoginFailed(Credentials(), LoginError(LoginProblem::REFUSED, "words", OAuthError(), 403), false) ==
-	      "jira: Atlassian refused the app of secret 'acme' (HTTP 403). Check CLIENT_ID and CLIENT_SECRET");
+	      "jira: Atlassian refused the credential of secret 'acme' (HTTP 403). Check CLIENT_ID and CLIENT_SECRET");
 }
 
 TEST_CASE("L22: signed in again while a statement ran", "[login_text]") {

@@ -62,8 +62,10 @@ std::string Ended(const std::string &secret, const std::string &why) {
 	       (why.empty() ? "" : " (" + why + ")") + ". Sign in again: " + SignIn(secret);
 }
 
-std::string AppRefused(const std::string &secret, const LoginError &error) {
-	return "jira: Atlassian refused the app of secret " + Quoted(secret) + " (" +
+std::string AppRefused(const LoginName &name, const LoginError &error) {
+	// a service account has a credential of its own and no app
+	const char *const whose = name.kind == LoginKind::CLIENT_CREDENTIALS ? "credential" : "app";
+	return "jira: Atlassian refused the " + std::string(whose) + " of secret " + Quoted(name.secret) + " (" +
 	       (error.error.code.empty() ? Status(error) : CodeOf(error)) + "). Check CLIENT_ID and CLIENT_SECRET";
 }
 
@@ -100,15 +102,15 @@ std::string LoginFailed(const LoginName &name, const LoginError &error, bool may
 	const bool browser = name.kind == LoginKind::BROWSER;
 	switch (error.problem) {
 	case LoginProblem::NEEDS_LOGIN:
-		return browser ? Ended(name.secret, CodeOf(error)) : AppRefused(name.secret, error);
+		return browser ? Ended(name.secret, CodeOf(error)) : AppRefused(name, error);
 	case LoginProblem::LOST:
-		return browser ? Ended(name.secret, Words(error.what())) : AppRefused(name.secret, error);
+		return browser ? Ended(name.secret, Words(error.what())) : AppRefused(name, error);
 	case LoginProblem::REFUSED:
 		// Atlassian says this of a refresh token that it does not take any more
 		if (browser && error.error.code == "unauthorized_client") {
 			return Ended(name.secret, CodeOf(error));
 		}
-		return AppRefused(name.secret, error);
+		return AppRefused(name, error);
 	case LoginProblem::UNAVAILABLE:
 	case LoginProblem::CANCELLED:
 	case LoginProblem::DEADLINE:
@@ -181,7 +183,8 @@ std::string OnlyReads(const LoginName &name) {
 }
 
 std::string NoCloudId(const std::string &secret, const std::string &host, const std::string &why) {
-	return "jira: cannot find the Atlassian site behind " + host + ": " + Words(why) + ". Check SITE of secret " + Quoted(secret);
+	return "jira: cannot find the Atlassian site behind " + host + ": " + Words(why) + ". Check SITE of secret " +
+	       Quoted(secret);
 }
 
 } // namespace jira
