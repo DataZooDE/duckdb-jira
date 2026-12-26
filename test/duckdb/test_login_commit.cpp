@@ -435,6 +435,27 @@ TEST_CASE("the tokens of a long COMMIT end more than once", "[logincommit][again
 	CHECK(db.One("SELECT count(*) FROM t.comments WHERE body = 'On its way'") == "3");
 }
 
+TEST_CASE("a gateway that does not say whose login it was (J-181)", "[logincommit][proof]") {
+	CommitDb db;
+	db.Control("/__mock/config", R"({"oauth": {"account_header": false}})");
+	std::atomic<int> myself {0}, sent {0};
+	std::atomic<bool> ends {GENERATE(false, true)};
+	const int renewals = ends ? 1 : 0;
+	db.Stage();
+	db.Watch([&](const string &, const string &path, Between::Fault &) {
+		myself += EndsIn(path, "/myself");
+		if (EndsIn(path, BULK) && ++sent == 2 && ends) {
+			LoginDb::EndTokens(1);
+		}
+		return false;
+	});
+	CHECK_THAT(db.Error("COMMIT"), Is("no error"));
+	CHECK_THAT(db.Log(), Is("applied, applied, applied"));
+	CHECK(sent == 3 + renewals);
+	CHECK(*db.token_requests == renewals);
+	CHECK(myself == 4); // once at the start, and once for each request that changed something
+}
+
 TEST_CASE("an answer is lost, and then there is no token to look for it", "[logincommit][unknown]") {
 	CommitDb db;
 	db.Do("SET jira_max_retries = 0");
