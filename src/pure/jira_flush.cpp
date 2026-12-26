@@ -70,6 +70,7 @@ const Millis LONGEST_NAP = 5000; //!< between two of them
 const char *const NOT_SENT = "not sent: ";
 const char *const SEE = ". See jira_last_commit()";
 const char *const NO_ROLLBACK = " (Jira has no rollback)";
+const int MAX_UNCOUNTED = 2; //!< rounds of one change that only a new token made necessary
 
 std::string Write(yyjson_val *value) {
 	size_t size = 0;
@@ -297,6 +298,7 @@ struct Head {
 	std::string no_ways; //!< they could not be read
 	std::string mistake; //!< none can be taken
 	int tries = 0;
+	int uncounted = 0;
 };
 
 struct Settling {
@@ -346,6 +348,8 @@ struct Flush::State {
 	bool cancelled = false, login_dead = false, dead_at_start = false;
 	Millis began = 0;
 	std::string not_started, unknown_cause;
+	std::string halted;          //!< Reply::stop, as texts say it: nothing more can be sent, and why
+	bool change_reached = false; //!< Jira can have seen a change
 
 	bool out = false; //!< `asked` has no answer yet
 	Question asked;
@@ -449,15 +453,33 @@ struct Flush::State {
 		return (out && among(asked)) || (holding && among(held));
 	}
 
-	//! Nothing more is sent.
+	//! Nothing more is sent. Without a token or a scope that is the reason for every change that is left.
 	void Stop(const std::string &why) {
 		stopped = true;
 		wait = 0;
 		for (size_t i = 0; i < changes.size(); i++) {
 			if (changes[i].status == ChangeStatus::PENDING && !IsOut(i)) {
-				Skip(i, why);
+				Skip(i, halted.empty() ? why : halted);
 			}
 		}
+	}
+
+	//! Reply::stop: nothing more is sent, not even to look for what was lost or to read back what was made.
+	void Halt() {
+		for (auto i : ToSettle()) {
+			if (causes[i].find(halted) != std::string::npos) {
+				continue;
+			}
+			const auto why = "; it could not be looked for: " + halted;
+			Note(i, why.substr(2));
+			if (unknown_cause == causes[i]) {
+				unknown_cause = Redacted(unknown_cause + why);
+			}
+		}
+		settling.over = true;
+		unread = halted;
+		Stop(halted);
+		Finish();
 	}
 
 	void Cancel() {
@@ -924,6 +946,14 @@ struct Flush::State {
 			return;
 		}
 		out = false;
+		// what the user stopped is cancelled, whatever else went wrong with it
+		if (!reply.stop.empty() && !reply.cancelled && halted.empty()) {
+			auto why = WithoutStop(Redacted(reply.stop));
+			const std::string ours = "jira: ";
+			why = why.compare(0, ours.size(), ours) == 0 ? why.substr(ours.size()) : why;
+			halted = why.empty() ? "no reason was given" : why;
+		}
+		change_reached = change_reached || (asked.purpose == Purpose::SEND && reply.kind != Reply::Kind::NOT_SENT);
 		if (reply.cancelled) {
 			if (cancelled && IsSettling(asked.purpose)) {
 				GiveUp("COMMIT was cancelled");
@@ -943,25 +973,38 @@ struct Flush::State {
 				return;
 			}
 		}
-		if (asked.purpose == Purpose::PROVE) {
-			Proven(reply, now);
-			return;
-		}
-		if (NeedsProof(asked, reply)) {
+		const bool proof = asked.purpose != Purpose::PROVE && NeedsProof(asked, reply);
+		if (proof && halted.empty()) {
 			held = asked;
 			held_reply = reply;
 			holding = true;
 			return;
 		}
-		Take(asked, reply, VerdictOf(reply), std::string(), now);
+		if (asked.purpose == Purpose::PROVE) {
+			Proven(reply, now);
+		} else {
+			const auto unproven =
+			    proof ? "the answer does not say whose login it was for, and /myself cannot be asked: " + halted
+				      : std::string();
+			Take(asked, reply, VerdictOf(reply), unproven, now);
+		}
+		if (!halted.empty()) {
+			Halt();
+		}
 	}
 
 	void Proven(const Reply &login, Millis now) {
-		const auto verdict = VerdictOf(login);
+		auto verdict = VerdictOf(login);
+		// a 401 for a scope, or one that no new token could be had for, says nothing about the login
+		if (verdict == LoginVerdict::DEAD && !halted.empty()) {
+			verdict = LoginVerdict::NOT_KNOWN;
+		}
 		std::string why;
 		if (verdict == LoginVerdict::NOT_KNOWN) {
 			why = "the answer does not say whose login it was for, and /myself did not prove it: " +
-			      (IsReadable(login) ? "it is for another account now" : Why(login));
+			      (!halted.empty()     ? halted
+			       : IsReadable(login) ? "it is for another account now"
+			                           : Why(login));
 		}
 		holding = false;
 		const auto what = held;
@@ -973,6 +1016,10 @@ struct Flush::State {
 	//! `unproven`: why the login is not known, although it was asked for.
 	void Take(const Question &what, const Reply &reply, LoginVerdict login, const std::string &unproven, Millis now) {
 		const auto &step = what.step;
+		// without a token or a scope only what was read is of use: the reason is told by Halt
+		if (!halted.empty() && what.purpose != Purpose::SEND && !(IsReadable(reply) && unproven.empty())) {
+			return;
+		}
 		switch (what.purpose) {
 		case Purpose::START:
 			Start(reply, login);
@@ -1299,6 +1346,13 @@ struct Flush::State {
 			StopAfter(first);
 			return;
 		}
+		// a 401 means that the request did not run (RFC 9110, 15.5.2), and here no new token or scope is to be had
+		if (status == 401 && !halted.empty()) {
+			for (auto i : step.changes) {
+				Skip(i, halted, status);
+			}
+			return;
+		}
 		const bool dead = login == LoginVerdict::DEAD;
 		if (status == 401 && changes[first].op == ChangeOp::INSERT) { // the login, not the rows
 			for (auto i : step.changes) {
@@ -1333,14 +1387,22 @@ struct Flush::State {
 		for (auto i : step.changes) {
 			sent[i] = false;
 		}
+		const bool again = step.look_again && !stopped && halted.empty();
+		if (again && reply.uncounted && reply.kind == Reply::Kind::NOT_SENT && head.uncounted < MAX_UNCOUNTED) {
+			head.uncounted++;
+			head.looked = false;
+			return;
+		}
 		const auto pause = reply.retry_after >= 0 ? reply.retry_after : Millis(1000) << std::min(head.tries, 5);
-		if (step.look_again && !stopped && head.tries < options.max_retries && pause <= options.max_wait) {
+		if (again && head.tries < options.max_retries && pause <= options.max_wait) {
 			head.tries++;
 			head.looked = false;
 			wait = pause;
 			return;
 		}
-		const auto why = stopped && cancelled ? std::string("COMMIT was cancelled") : Why(reply);
+		const auto why = stopped && cancelled ? std::string("COMMIT was cancelled")
+		                 : halted.empty()     ? Why(reply)
+		                                      : halted;
 		for (auto i : step.changes) {
 			Skip(i, why, status);
 		}
@@ -1938,6 +2000,10 @@ struct Flush::State {
 			}
 			if (login_dead) {
 				return Redacted("Jira no longer accepts " + Login() + of_all());
+			}
+			if (!halted.empty() && skipped) {
+				const bool nothing = !change_reached && !applied;
+				return Redacted((nothing ? "Nothing was sent to Jira: " : "The COMMIT stopped: ") + halted + of_all());
 			}
 			if (!not_started.empty()) {
 				return Redacted("COMMIT could not reach Jira, so nothing was sent: " + not_started + of_all());

@@ -64,6 +64,7 @@ public:
 		administrator = rng.Int(0, 1) == 0;
 		open_to_nobody = rng.Int(0, 1) == 0;
 		lag = rng.Pick<int>({0, 0, 1500, 20000, 60000});
+		stopping = rng.Pick<int>({0, 0, 0, 3, 20});
 	}
 
 	std::vector<StagedChange> Stage() {
@@ -147,6 +148,11 @@ public:
 		auto reply = step.kind == Kind::SEND ? Change(step, changes, now) : Read(step, changes, now);
 		for (size_t i = 0; i < changes.size(); i++) {
 			held[i] = held[i] || Holds(changes[i]);
+		}
+		// no access token, or no scope: also, by mistake, on an answer that has nothing to do with it
+		if (Chance(stopping)) {
+			disturbed = true;
+			reply.stop = "jira: no access token for " + EMAIL + ":" + TOKEN + ".";
 		}
 		return reply;
 	}
@@ -371,7 +377,9 @@ private:
 			const int how = rng.Int(0, 14);
 			if (how == 0) {
 				InThePause(c);
-				return None(Reply::Kind::NOT_SENT);
+				auto reply = None(Reply::Kind::NOT_SENT);
+				reply.uncounted = step.look_again && rng.Int(0, 1);
+				return reply;
 			}
 			if (how == 1) {
 				return None(Reply::Kind::NOT_SENT, true);
@@ -630,7 +638,7 @@ private:
 	}
 
 	Rng &rng;
-	int faults, colleagues;
+	int faults, colleagues, stopping;
 	Millis lag;
 	bool cuts_headers, dying, open_to_nobody;
 	bool token = true;
@@ -723,6 +731,13 @@ void PlayOne(Rng &rng) {
 	Millis now = 1000;
 	size_t last_sent = 0;
 	std::map<std::string, std::string> status_read;
+	//! By change: the flush was told something else than NOT_SENT about its SEND, or nothing at all.
+	std::vector<bool> may_be_out(staged.size(), false);
+	const auto out = [&](const Step &step) {
+		for (auto i : step.kind == Kind::SEND ? step.changes : std::vector<size_t>()) {
+			may_be_out[i] = true;
+		}
+	};
 	int steps = 0;
 	std::string log;
 	for (;; steps++) {
@@ -794,6 +809,7 @@ void PlayOne(Rng &rng) {
 		now += rng.Pick<Millis>({0, 100, 100, 700, 40000});
 		if (rng.Int(0, 399) < stops) {
 			flush.GiveUp("out of memory");
+			out(step);
 			given_up = true;
 			world.disturbed = true;
 			continue;
@@ -803,12 +819,17 @@ void PlayOne(Rng &rng) {
 			world.disturbed = true;
 			world.stopped = world.stopped || step.kind == Kind::SEND;
 			if (rng.Int(0, 1)) {
+				out(step);
 				continue; // nobody says what became of it
 			}
 			reply = Reply();
 			reply.cause = "no answer";
 		}
 		cancelled = cancelled || reply.cancelled;
+		if (reply.kind != Reply::Kind::NOT_SENT) {
+			out(step);
+		}
+		world.stopped = world.stopped || (!reply.stop.empty() && !reply.cancelled);
 		flush.Done(step, reply, now);
 	}
 	REQUIRE(flush.Next(now).kind == Kind::DONE);
@@ -825,6 +846,8 @@ void PlayOne(Rng &rng) {
 		               << VerificationName(c.verification) << ": " << c.error_message);
 		REQUIRE(c.seq == staged[i].seq);
 		REQUIRE(c.status != Status::PENDING);
+		// what was surely not sent is never unknown
+		REQUIRE((may_be_out[i] || c.status != Status::UNKNOWN));
 		REQUIRE((c.verification == Verification::NONE) == (c.status != Status::APPLIED || c.op == ChangeOp::DELETE));
 		REQUIRE((!c.held_back || (c.status == Status::REJECTED && c.error_message.find("not sent: ") == 0)));
 		if (c.status == Status::APPLIED) {
