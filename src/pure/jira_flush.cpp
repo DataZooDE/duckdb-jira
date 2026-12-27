@@ -151,7 +151,7 @@ std::string KeyOf(const StagedChange &c) {
 std::string Name(const StagedChange &c) {
 	switch (c.op) {
 	case ChangeOp::INSERT:
-		return "insert of row " + std::to_string(c.seq) + " ('" + c.summary + "')";
+		return "insert of row " + std::to_string(c.seq) + " (" + Shown(c.summary) + ")";
 	case ChangeOp::UPDATE:
 		return "update of " + KeyOf(c);
 	case ChangeOp::TRANSITION:
@@ -163,7 +163,7 @@ std::string Name(const StagedChange &c) {
 	case ChangeOp::WORKLOG:
 		return "worklog on " + KeyOf(c);
 	case ChangeOp::UPLOAD:
-		return "upload of '" + c.filename + "' to " + KeyOf(c);
+		return "upload of " + Shown(c.filename) + " to " + KeyOf(c);
 	default:
 		return "link of " + KeyOf(c);
 	}
@@ -439,7 +439,7 @@ struct Flush::State {
 	}
 
 	static std::string LookForFile(const StagedChange &c) {
-		return "look for '" + c.filename + "' among the attachments of " + KeyOf(c) + " before you run it again";
+		return "look for " + Shown(c.filename) + " among the attachments of " + KeyOf(c) + " before you run it again";
 	}
 
 	// ---- outcomes
@@ -1235,7 +1235,8 @@ struct Flush::State {
 		if (changes[first].op == ChangeOp::UPLOAD && uploaded_to != brought.end()) {
 			std::vector<yyjson_val *> files;
 			if (!ReadFiles(uploaded_to->second, files)) {
-				fail("its attachments cannot be read");
+				// something about this issue, not about the site: the others get their files
+				HoldBack(first, "Jira could not read " + key + ": its attachments cannot be read");
 				return;
 			}
 			auto &before_it = issues[changes[first].issue_id].files;

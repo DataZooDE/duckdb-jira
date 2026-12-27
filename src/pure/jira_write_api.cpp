@@ -12,6 +12,8 @@ namespace jira {
 namespace {
 
 const char *const API = "/rest/api/3";
+//! A refusal is longer than a small file, and has to arrive all the same.
+const uint64_t ROOM_FOR_A_REFUSAL = 64 * 1024;
 
 //! An issue as a part of a path: an id or a key, nothing else.
 std::string Issue(const std::string &id_or_key) {
@@ -84,7 +86,7 @@ public:
 	}
 	Request Download(const std::string &attachment_id, uint64_t max_bytes) const override {
 		auto request = Send("GET", "/attachment/content/" + AttachmentId(attachment_id) + "?redirect=false", "");
-		request.max_body_bytes = max_bytes;
+		request.max_body_bytes = std::max<uint64_t>(max_bytes, ROOM_FOR_A_REFUSAL);
 		return request;
 	}
 

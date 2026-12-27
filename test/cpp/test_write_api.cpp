@@ -70,10 +70,11 @@ TEST_CASE("a file for an issue", "[write_api]") {
 TEST_CASE("what a COMMIT asks about files", "[write_api]") {
 	CHECK(Read(Api()->UploadSettings()) == "GET /rest/api/3/attachment/meta");
 	// from the site itself: else Jira sends us to another host (J-193)
-	const auto r = Api()->Download("10007", 5);
+	const auto r = Api()->Download("10007", 5000000);
 	CHECK(Read(r) == "GET /rest/api/3/attachment/content/10007?redirect=false");
-	CHECK(r.max_body_bytes == 5);
-	CHECK(Api()->Download("10007", 0).max_body_bytes == 0);
+	CHECK(r.max_body_bytes == 5000000);
+	// a refusal is longer than a small file, and has to arrive all the same
+	CHECK(Api()->Download("10007", 0).max_body_bytes == 64 * 1024);
 	for (std::string bad : {"", "..", "meta", "007", "1/2", "1?x=1", "1 2"}) {
 		CHECK_THROWS_AS(Api()->Download(bad, 5), std::invalid_argument);
 	}

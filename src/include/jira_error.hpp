@@ -40,6 +40,10 @@ std::string DescribeError(const JiraError &error, const FieldLabels &labels = {}
 //! As one line of clean UTF-8, cut after 300 bytes. Remove credentials first: nobody knows half a token.
 std::string OneLine(const std::string &text);
 
+//! A name that somebody else can have chosen, as of a file, in quotes for an error text: without what cannot be seen or
+//! turns the text around, and cut after 100 characters.
+std::string Shown(const std::string &name);
+
 //! "Jira 400 on POST /rest/api/3/issue: ..."
 std::string FormatError(const JiraError &error, const std::string &method, const std::string &path,
                         const FieldLabels &labels = {});

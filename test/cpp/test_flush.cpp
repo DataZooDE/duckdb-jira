@@ -1637,11 +1637,30 @@ TEST_CASE("an upload is sent only after a look at its issue", "[flush][upload]")
 		      R"("attachment":[{"filename":"a.xml"}])", R"("attachment":[{"id":""}])"}) {
 			INFO(files);
 			Play other({Upload("7"), Upload("8")});
-			other.Login().On(look, Answer(200, Issues({Issue("7", files)}))).End();
-			CHECK(other.Outcomes() == "skipped,skipped");
+			other.Login().On(look, Answer(200, Issues({Issue("7", files)})));
+			other.On("READ 2" + LOOK_FILES, Files("8", {})).On("SEND 2 look_again", Answer(200, "[" + File("5") + "]"));
+			CHECK(other.Rest().empty());
+			CHECK(other.Outcomes() == "rejected,applied matched");
 			CHECK(other.C(1).error_message == "not sent: Jira could not read SUP-7: its attachments cannot be read");
-			CHECK(other.C(2).error_message == "not sent: the COMMIT stopped, as SUP-7 could not be read");
+			CHECK((other.C(1).held_back && other.C(1).mailed == Mailed::NO));
+			CHECK(other.flush.ErrorText(false) ==
+			      "1 of 2 changes was not sent; 1 was applied and stays applied (Jira has no rollback). First: upload "
+			      "of 'a.xml' to SUP-7: Jira could not read SUP-7: its attachments cannot be read" +
+			          SEE);
 		}
+	}
+	SECTION("a list that cannot be read: no other file goes to this issue") {
+		Play other({Upload("7"), Upload("7"), Upload("8")});
+		other.Login().On(look, Answer(200, Issues({Issue("7", R"("summary":"x")")})));
+		other.On("READ 3" + LOOK_FILES, Files("8", {})).On("SEND 3 look_again", Answer(200, "[" + File("5") + "]"));
+		CHECK(other.Rest().empty());
+		CHECK(other.Outcomes() == "rejected,skipped,applied matched");
+		CHECK(other.C(2).error_message == "not sent: an earlier change of SUP-7 was not applied");
+	}
+	SECTION("no answer at all is about the site: the COMMIT stops") {
+		play.On(look, Answer(500, "")).End();
+		CHECK(play.Outcomes() == "skipped,skipped");
+		CHECK(play.C(2).error_message == "not sent: the COMMIT stopped, as SUP-7 could not be read");
 	}
 	SECTION("gone: the others go on") {
 		play.On(look, Answer(200, Issues({}))).On("READ 2" + LOOK_FILES, Files("8", {}));
@@ -1663,6 +1682,35 @@ TEST_CASE("an upload is sent only after a look at its issue", "[flush][upload]")
 		// its files were not in the answer
 		CHECK(play.C(1).error_message == "not sent: Jira could not read SUP-7: its attachments cannot be read");
 	}
+}
+
+TEST_CASE("a name that turns the text around, or is long, stands in no text as it is", "[flush][upload]") {
+	auto upload = Upload("7");
+	upload.filename = upload.summary = "a\xE2\x80\xAEgpj.xml" + std::string(120, 'x');
+	const std::string shown = "'agpj.xml" + std::string(92, 'x') + "...'";
+	Play play({upload});
+	play.Login().On("READ 1" + LOOK_FILES, Files("7", {}));
+	SECTION("refused") {
+		play.On("SEND 1 look_again", Answer(413, "Maximum upload size exceeded"));
+		play.Rest();
+		CHECK(play.C(1).status == ChangeStatus::REJECTED);
+		CHECK(play.flush.ErrorText(false).find("upload of " + shown + " to SUP-7: ") != std::string::npos);
+	}
+	SECTION("lost") {
+		play.On("SEND 1 look_again", Lost());
+		play.Rest();
+		CHECK(play.C(1).error_message.find("look for " + shown + " among") != std::string::npos);
+	}
+}
+
+TEST_CASE("the summary of a refused issue is shown like a file's name", "[flush][create]") {
+	Play play({Insert("a\xE2\x80\xAE\nb")});
+	play.Login();
+	const auto step = play.flush.Next(play.now);
+	REQUIRE(step.kind == Kind::SEND);
+	play.flush.Done(step, Answer(400, R"({"errorMessages":["No"],"errors":{}})"), play.now);
+	play.Rest();
+	CHECK(play.flush.ErrorText(false).find("insert of row 1 ('ab'): No") != std::string::npos);
 }
 
 TEST_CASE("an issue that moved gets no file", "[flush][upload]") {

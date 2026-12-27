@@ -27,5 +27,10 @@ bool NextCodePoint(const std::string &text, size_t &pos, uint32_t &code_point) {
 	return true;
 }
 
+bool IsUnseen(uint32_t cp) {
+	return cp < 0x20 || (cp >= 0x7F && cp < 0xA0) || cp == 0xAD || cp == 0x200B || cp == 0x200E || cp == 0x200F ||
+	       (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF;
+}
+
 } // namespace jira
 } // namespace duckdb

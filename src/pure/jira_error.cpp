@@ -45,7 +45,7 @@ std::string OneLine(const std::string &body) {
 	for (size_t pos = 0; pos < body.size();) {
 		const auto start = pos;
 		uint32_t cp;
-		if (!NextCodePoint(body, pos, cp) || cp <= 0x20 || cp == 0x7F) {
+		if (!NextCodePoint(body, pos, cp) || cp == ' ' || IsUnseen(cp)) {
 			gap = !out.empty();
 			continue;
 		}
@@ -57,6 +57,26 @@ std::string OneLine(const std::string &body) {
 		gap = false;
 	}
 	return out;
+}
+
+std::string Shown(const std::string &name) {
+	std::string out;
+	size_t at = 0, kept = 0;
+	while (at < name.size()) {
+		const auto from = at;
+		uint32_t code;
+		if (!NextCodePoint(name, at, code)) {
+			break;
+		}
+		if (IsUnseen(code)) {
+			continue;
+		}
+		if (kept++ == 100) {
+			return "'" + out + "...'";
+		}
+		out.append(name, from, at - from);
+	}
+	return "'" + out + "'";
 }
 
 void ReadErrorCollection(yyjson_val *value, JiraError &error) {
