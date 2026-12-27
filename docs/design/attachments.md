@@ -28,7 +28,8 @@ INSERT INTO w.uploads (issue_key, filename, content) SELECT 'DEV-4', parse_filen
 
 -- run a batch again after a COMMIT that failed in part: only what is not there yet
 INSERT INTO w.uploads (issue_key, filename, content)
-SELECT o.issue_key, o.filename, o.xml FROM outbox o ANTI JOIN j.attachments a ON a.issue_key = o.issue_key AND a.filename = o.filename;
+SELECT o.issue_key, o.filename, o.xml FROM outbox o ANTI JOIN (FROM w.attachments WHERE issue_key IN getvariable('keys')) a
+  ON a.issue_key = upper(o.issue_key) AND a.filename = o.filename; -- keys: upper(issue_key) of the outbox; moved issues: by issue_id
 ```
 
 ## 2. What was measured (team-managed project, 2026-12-27, issues of the run, all deleted)
