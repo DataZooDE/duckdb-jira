@@ -53,10 +53,13 @@ Checked by DuckDB Alone: contains(summary, 'Seal')
 
 "No" means that DuckDB filters the rows itself: the result is the same, but more issues are read.
 
+**Is the language of your Jira profile not English?** Then filters on the name or id of a status, type, priority or
+resolution are not sent, and every issue in `PROJECTS` is read. Use `status.category`, which is sent in every language, or
+[your own JQL](#your-own-jql).
+
 - Names of statuses, types, priorities and resolutions are matched with their case. Jira would find `'high'`, but DuckDB
   compares exactly, and nothing is sent for a name that Jira's list does not have. So `priority.name = 'high'` reads
   every issue and returns no row.
-- If your Jira language is not English, filters on these names and ids are not sent.
 - A value that Jira does not know is no error in a filter; the result is empty, as in SQL.
 - **A pushed filter can miss an issue that was changed seconds ago**, after bulk changes even minutes ago, because
   Jira's search lags behind its data. `SET jira_pushdown = false` avoids this for changed issues. A new issue can still be

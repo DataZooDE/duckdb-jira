@@ -18,6 +18,15 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 
 ## By error
 
+At the first `ATTACH`:
+
+| Message | What to do |
+|---|---|
+| `no Jira secret for <site>. Create one: CREATE SECRET (...)` | make the secret; without `PERSISTENT` it ends with DuckDB |
+| `several Jira secrets for <site>: acme, me. Name one: ATTACH ...` | add `SECRET acme` to the `ATTACH`, as the message shows |
+| `'<site>' is not the site of secret 'acme'` | correct the address, or name the right secret |
+| `project 'DEV' does not exist, or secret 'acme' may not see it` | choose from the projects that the message lists |
+
 A wrong token:
 
 ```sql

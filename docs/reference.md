@@ -28,10 +28,10 @@ ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 | `jira_describe(catalog, table)` | the columns of a table and the Jira fields behind them |
 | `jira_refresh_metadata(catalog)` | reads the fields again, so that a new or renamed field shows up |
 | `jira_request(catalog, method, path, body := , params := )` | one call of Jira's REST API: `http_status, headers, body` |
-| `jira_sync(catalog, table, target :=, query :=, fields :=, deletes :=, overlap :=, full :=, max_delete :=, reconcile_every :=, refresh_every :=, accept_missing_projects :=, accept_empty :=)` | brings a copy of `issues`, `comments`, `worklogs`, `changelog` or `links` up to date ([keep a copy](mirror.md)) |
+| `jira_sync(catalog, table, target :=, query :=, fields :=, deletes :=, overlap :=, full :=, max_delete :=, reconcile_every :=, refresh_every :=, accept_missing_projects :=, accept_empty :=)` | brings a copy of `issues`, `comments`, `worklogs`, `changelog` or `links` up to date ([keep a copy](mirror.md)): `run_id, target, mode, rows_read, inserted, updated, unchanged, left_query, deleted, restored, deletes_by, watermark, duration, conversion_failures, note` |
 | `jira_adf_text(document)` | the text of a rich text document |
-| `jira_last_commit()` | what became of each change of the last `COMMIT` of this connection, see [writing](#writing) |
-| `jira_conversion_failures()` | values that did not fit their column and were read as NULL |
+| `jira_last_commit()` | what became of each change of the last `COMMIT` of this connection: `commit_id, seq, site, table_name, op, id, key, summary, status, verification, may_have_mailed, http_status, error_message, error_detail`, see [writing](#writing) |
+| `jira_conversion_failures()` | values that did not fit their column and were read as NULL: `table_name, column_name, id, value, duckdb_type` |
 | `jira_version()` | the version of the extension |
 
 See [your own JQL](filters.md#your-own-jql) for `jira_query` and `jira_approximate_count`.
@@ -69,7 +69,8 @@ The scopes are from Atlassian's documentation; a real sign-in has confirmed them
 ## The rest of the REST API
 
 `jira_request` reaches what has no table. It is not limited by `PROJECTS`. A read-only catalog sends `GET` and the `POST`s that only
-read. One for [writing](#writing) also sends changes that cannot delete or replace a record, and one with `ALLOW_DELETE` sends all.
+read. One for [writing](#writing) also adds records and overwrites values of single ones, such as a `PUT` of an issue, a
+comment or a version. Calls that could remove or replace whole records need `ALLOW_DELETE true`.
 An answer that is not a success is an error with Jira's words, not a row. `jira_request` has no guard for service desks: a
 comment sent this way can reach a customer.
 A change goes out at once, once for each call: `ROLLBACK` does not take it back, and `jira_last_commit()` does not list it.
@@ -279,7 +280,13 @@ What is different from a database:
 - Only the named columns are sent. `NULL` clears a field. A list is replaced as a whole, and `NULL` empties it.
 - A new issue needs `project`, `issue_type` and `summary`. It starts in the first status of its workflow: an `INSERT` with a
   `status` is refused; `UPDATE` it after `COMMIT`.
-- `DELETE` needs a `WHERE` (`WHERE true` if you mean every issue).
+- `DELETE` needs a `WHERE` (`WHERE true` if you mean every issue). **`UPDATE` does not:** without one it changes every
+  issue in `PROJECTS`. Only a statement for more than `jira_max_write_rows` (1000) issues is refused. Run the `WHERE` as a
+  `SELECT` first.
+- Jira sets these itself, so they cannot be written: `id`, `key`, `created`, `updated`, `resolved`, `creator`, `subtasks`,
+  `issue_links`, `attachment`, `votes`, `watches` and the time tracking.
+- Text written to `description` replaces it. If the old one has formatting, lists or mentions, the `UPDATE` is refused
+  unless you attach with `RICH_TEXT 'adf'` and write the document, or `SET jira_overwrite_formatting = true`.
 - The extension never deletes sub-tasks by itself: name them in the same `DELETE`. The stories of a deleted epic stay,
   without a parent.
 - Comments are refused in projects that are not software or business projects, such as service desks: a customer could
@@ -311,6 +318,20 @@ WHERE i->>'$.properties."duckdb-jira".commit' = (SELECT any_value(commit_id) FRO
 │ DEV-40 │ 1   │
 └────────┴─────┘
 ```
+
+### Worklogs and links
+
+They are insert only, as comments are:
+
+<!-- runs -->
+```sql
+INSERT INTO w.worklogs (issue_key, time_spent_seconds, started, comment)
+VALUES ('DEV-4', 5400, TIMESTAMPTZ '2026-01-12 09:00:00+01', 'On site');
+INSERT INTO w.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6');
+```
+
+A worklog needs the issue and `time_spent_seconds`; `started` and `comment` are optional. `relation` is the wording that
+the table `links` shows, such as `blocks` or `is blocked by`.
 
 ### Uploading files
 
@@ -466,7 +487,7 @@ SELECT count(*) AS failures FROM jira_conversion_failures();
 | `jira_login_browser_command` | `''` | a program that gets the address as its only argument, instead of the default browser; an absolute path, `SET GLOBAL` only, not on Windows |
 | `jira_ca_cert_file` | `''` | CA bundle for TLS; empty: `SSL_CERT_FILE`, else the system's store |
 | `jira_allow_insecure_loopback` | `false` | allow `http://` on this computer, for a mock |
-| `jira_telemetry_enabled` | `true` | the only event is sent at `LOAD`, before this can be set; see [Telemetry](../README.md#telemetry) |
+| `jira_telemetry_enabled` | `true` | events are sent only at `LOAD`, before this can be set; see [Telemetry](../README.md#telemetry) |
 
 For [writing](#writing):
 

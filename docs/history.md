@@ -41,7 +41,6 @@ ORDER BY created, id::BIGINT;
 ├──────────┼───────────┼─────────────┼────────────────────────────┤
 │ status   │ To Do     │ In Progress │ 2026-01-05 09:30:17.345+00 │
 └──────────┴───────────┴─────────────┴────────────────────────────┘
-
 ```
 
 The category of the status that a change led to comes from `statuses`, joined by the id. That is also right for a status
@@ -59,7 +58,6 @@ WHERE c.issue_key = 'DEV-1' AND c.field_id = 'status';
 ├───────────┼─────────────┼───────────────┤
 │ To Do     │ In Progress │ indeterminate │
 └───────────┴─────────────┴───────────────┘
-
 ```
 
 ### Time in status
@@ -103,7 +101,6 @@ SELECT status, since, until FROM stays WHERE issue_key = 'DEV-1' ORDER BY since,
 │ To Do       │ 2026-01-05 07:30:12.345+00 │ 2026-01-05 09:30:17.345+00 │
 │ In Progress │ 2026-01-05 09:30:17.345+00 │ NULL                       │
 └─────────────┴────────────────────────────┴────────────────────────────┘
-
 ```
 
 For the time spent per status, count an open stay up to now:

@@ -52,7 +52,8 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
   give all statuses that project `X` uses.
 - **Join statuses by `id`, not by name.** The same name can occur with several ids, as when team-managed projects make
   their own "To Do". `GROUP BY name` adds them up, which is often wanted; `GROUP BY id` does not.
-- `statuses.category` is Jira's key, as `status.category` of an issue: `new`, `indeterminate`, `done` or `undefined`.
+- `statuses.category` is Jira's key, as `status.category` of an issue: `new`, `indeterminate`, `done`, or
+  `undefined` for a status without a category.
   The words on Jira's screen are refused.
 - With `PROJECTS`, `statuses` shows the statuses of these projects and all shared ones. Jira does not say there which
   projects use a shared status, so some can belong to workflows outside. A status of a team-managed project outside is

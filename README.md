@@ -8,21 +8,47 @@
 </p>
 
 A DuckDB extension that attaches a Jira Cloud site as a SQL catalog: issues, projects, users, versions, components,
-boards, sprints, statuses, comments, worklogs, attachments, links and the history of changes are tables. You filter, join and aggregate them with
-DuckDB, and filters are sent to Jira where that cannot lose rows. You change issues with `INSERT`, `UPDATE` and `DELETE`,
-and `jira_sync` keeps a copy of issues and what belongs to them in your own database.
+boards, sprints, statuses, comments, worklogs, attachments, links and the history of changes are tables. You filter, join
+and aggregate them with DuckDB, and filters are sent to Jira where that cannot lose rows. You change issues with `INSERT`,
+`UPDATE` and `DELETE`, and `jira_sync` keeps a copy of issues, comments, worklogs, links and history in your own database.
+
+[Quick start](#quick-start), [Change issues](#change-issues), [Attachments](#attachments),
+[Claude Code plugin](#claude-code-plugin), [What it does not do yet](#what-it-does-not-do-yet),
+[Key features](#key-features), [Install](#install), [Connect](#connect), [Examples](#examples), [Guides](#guides),
+[Limits](#limits), [Build and test](#build-and-test), [Telemetry](#telemetry), [License](#license)
 
 ## Quick start
 
-Make an [API token](#connect), put it into the environment variable `JIRA_TOKEN`, and start the CLI with
-`duckdb -unsigned`: the files are [not signed](#install). Install the extension once:
+You need the [DuckDB CLI](https://duckdb.org/docs/installation/), version 2.0.1 or 1.5.6 (`duckdb --version`), and an
+[API token](#connect). Put the token into the environment variable `JIRA_TOKEN`, in a way that leaves it in no history: run
+this line, then paste the token and press Enter. Nothing is shown. On Linux and macOS, in bash or zsh:
+
+```bash
+read -rs JIRA_TOKEN && export JIRA_TOKEN
+```
+
+On Windows, in PowerShell:
+
+```powershell
+$env:JIRA_TOKEN = [Net.NetworkCredential]::new('', (Read-Host 'Token' -AsSecureString)).Password
+```
+
+Start DuckDB in the same terminal. `-unsigned` is needed because the files are [not signed](#install):
+
+```bash
+duckdb -unsigned
+```
+
+Install the extension once:
 
 <!-- not run: installs from a repository -->
 ```sql
 INSTALL jira FROM 'https://get.erpl.io';
 ```
 
-Then:
+Then load it and log in. Replace `acme.atlassian.net`, the e-mail address and, further down, the project keys `DEV` and
+`SUP` with yours. The results shown here are invented: they are of a pump maker. (`getenv` is a function of the CLI; for
+Python see [connect](docs/connect.md#the-api-token).)
 
 <!-- runs -->
 ```sql
@@ -69,11 +95,12 @@ ORDER BY ALL;
 └─────────┴───────────────┴────────┘
 ```
 
-The data here is invented: a pump maker with the projects `DEV` and `SUP`.
-
 `status.category` is `new`, `indeterminate` (in progress) or `done`, in every language.
 
 ## Change issues
+
+**This changes a real issue: take a test project and an issue of your own.** Jira may send mails about it. New issues,
+comments, new statuses, links, files and deletes cannot be sent silently, and edits only if you administer the project.
 
 An `ATTACH` is read-only until it says `READ_ONLY false`. This one writes to the project `DEV` only:
 
@@ -99,7 +126,8 @@ SELECT key, status, verification, error_message FROM jira_last_commit();
 └───────┴─────────┴──────────────┴───────────────┘
 ```
 
-Nothing is sent before `COMMIT`, and `ROLLBACK` drops it. What Jira took cannot be rolled back. New issues, deletes,
+Nothing is sent before `COMMIT`, and `ROLLBACK` drops it. What Jira took cannot be rolled back. An `UPDATE` without
+`WHERE` changes every issue in `PROJECTS`, so run the `WHERE` as a `SELECT` first. New issues, deletes,
 comments and the values of each column: [writing](docs/reference.md#writing).
 
 ## Attachments
@@ -203,16 +231,9 @@ It adds four skills: connecting, querying, writing and mirroring. Their SQL and 
 
 **Tested**
 - DuckDB 2.0.1 and 1.5.6
-- Every test runs against a mock Jira and a mock of Atlassian's sign-in; ten of the 17 user stories also ran on a real Jira Cloud site. What the mock takes
-  for granted
-  is in [docs/assumptions.md](docs/assumptions.md)
+- Every test runs against a mock Jira and a mock of Atlassian's sign-in; the user stories that fit any site also ran on a
+  real Jira Cloud site. What the mock takes for granted is in [docs/assumptions.md](docs/assumptions.md)
 - The SQL examples of this page and the guides run as tests
-
-## Contents
-
-[Quick start](#quick-start), [Change issues](#change-issues), [Attachments](#attachments), [Claude Code plugin](#claude-code-plugin),
-[Install](#install), [Connect](#connect), [Examples](#examples), [Guides](#guides),
-[Limits](#limits), [Build and test](#build-and-test), [Telemetry](#telemetry), [License](#license)
 
 ## Install
 
@@ -306,9 +327,12 @@ SELECT key FROM mine.issues WHERE key = 'DEV-1';
 ```
 
 The login is renewed by itself and kept in the secret, **unencrypted** on disk for a `PERSISTENT` one; use a secret
-without `PERSISTENT` where that matters. Creating the secret again removes the login. A copied secret file is a second user
-of one login, and the two end it for each other. Whether two sign-ins of one person with one app disturb each other is not
-checked; a service account avoids the question. With DuckDB 1.5.6, a process that is killed while it writes can lose the file of a secret.
+without `PERSISTENT` where that matters. Creating the secret again removes the login. Do not copy the file of the secret to
+another computer: the two would end the login for each other. Sign in on each computer instead.
+
+`me` is there in every later session. If you also make a secret `acme` for the same site, name one in each `ATTACH`, as in
+`(TYPE jira, SECRET acme)`, or remove the stored one with `DROP PERSISTENT SECRET me`. More on both:
+[docs/connect.md](docs/connect.md#sign-in-with-a-browser).
 
 ## Examples
 
@@ -450,10 +474,14 @@ tag of the `duckdb` submodule.
 
 ## Telemetry
 
-When it loads, the extension sends a usage event: its version, the DuckDB version, the operating system and processor
-architecture, and whether it runs in CI or a container, under an id that is a hash of the machine's id. No Jira data, SQL
-or login is in it. Set `DATAZOO_DISABLE_TELEMETRY=1` before you start DuckDB to prevent it. A database opened with
-`enable_external_access = false` does not send it either.
+When it loads, the extension tells DataZoo (through PostHog) that it was loaded, and whether it showed the notice below:
+its version, the DuckDB version, the operating system and processor architecture, whether it runs in CI or a container, an
+id of the session and one that is a hash of the machine's id. No Jira data, SQL or login is in it. Set
+`DATAZOO_DISABLE_TELEMETRY=1` before you start DuckDB to prevent it. A database opened with
+`enable_external_access = false` sends nothing either.
+
+In a terminal, `LOAD` shows a notice with the address of this project, at most once a day. `DATAZOO_NO_BANNER=1` before the
+start turns it off.
 
 ## License
 

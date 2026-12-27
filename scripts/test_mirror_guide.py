@@ -120,16 +120,18 @@ def nightly() -> None:
     script = block("nightly")
     calls = re.findall(r"jira_sync\('j', '(\w+)', target := '([\w.]+)'\)", script)
     assert [table for table, _ in calls] == ["issues", "comments", "worklogs", "changelog", "links"]
+    # the script has a database of its own
+    own = ["DETACH lake;", re.search(r"ATTACH '\w+\.duckdb' AS lake;", script)[0]]
     with reader() as site:
         for night in (1, 2):
             r = site.run([script])
             assert r.returncode == 0, f"night {night}:\n{r.stderr}"
         for table, target in calls:
-            same = succeeds(site, TWO, ".mode csv",
+            same = succeeds(site, *own, TWO, ".mode csv",
                             f"SELECT (SELECT count(*) FROM {target}) = (SELECT count(*) FROM j.{table}) "
                             f"AND (SELECT count(*) FROM {target}) > 0;").split()[-1]
             assert same == "true", f"{target} does not have the rows of {table}"
-        modes = succeeds(site, ".mode list", ".headers off",
+        modes = succeeds(site, *own, ".mode list", ".headers off",
                          "SELECT \"table\" || ' ' || string_agg(mode || ' ' || committed, ', ' ORDER BY started) "
                          "FROM lake._jira.sync_runs JOIN lake._jira.sync_state USING (target) GROUP BY \"table\";")
         for table, _ in calls:

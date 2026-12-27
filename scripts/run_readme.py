@@ -53,8 +53,8 @@ def parse(text: str) -> tuple[list[dict], list[dict]]:
                 last = examples[-1] if examples else None
                 if last and last["shown"] is None and not "".join(lines[last["end"] + 1:i]).strip():
                     last["shown"] = body
-            elif language != "bash":
-                raise Failure(f"line {at}: a fence of another kind than sql, text or bash: {line}")
+            elif language not in ("bash", "powershell"):
+                raise Failure(f"line {at}: a fence of another kind than sql, text, bash or powershell: {line}")
             i, mark = end, None
         elif line.startswith("|") and mark:
             rows = []
