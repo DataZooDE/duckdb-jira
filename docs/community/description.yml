@@ -2,7 +2,7 @@
 # README by scripts/test_description.py. Before it is sent: fill in the two refs (docs/release.md).
 extension:
   name: jira
-  version: 2026.12.23
+  version: 2026.12.28
   description: Jira Cloud as a SQL catalog -- issues with custom fields as columns, projects, boards, sprints, statuses, comments, worklogs, links and the history of changes; filters run in Jira where that cannot lose rows; INSERT, UPDATE and DELETE sent at COMMIT, read-only by default
   language: C++
   build: cmake
@@ -59,8 +59,8 @@ docs:
     `jira_sync` keeps a copy of issues, comments, worklogs, changelog or links up to date in a table of your own database:
     it reads what changed, removes what was deleted, and stops before a mass deletion.
 
-    Logins: an API token, a user signed in with a browser, or a service account. The last two are tested against a
-    simulated Atlassian, not yet a real one.
+    Logins: an API token, a user signed in with a browser, or a service account. The last is tested against a simulated
+    Atlassian, not yet a real one.
 
     Limits of this version: Jira Cloud only, not Server or Data Center.
     Built for DuckDB 2.0.1 and 1.5.6.

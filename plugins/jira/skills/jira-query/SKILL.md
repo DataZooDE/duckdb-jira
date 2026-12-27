@@ -7,7 +7,7 @@ description: >
   changelog, attached files (attachments, jira_attachment_content), custom fields and jira_describe, jira_request for reading the REST API, why a count differs from Jira and
   how to read large sites cheaply. Use when writing a SELECT against an attached Jira catalog, when a query is slow,
   errors on a struct or list column, or returns too few rows.
-version: 2026.12.23
+version: 2026.12.28
 user-invocable: false
 ---
 

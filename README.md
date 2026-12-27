@@ -163,8 +163,8 @@ It adds four skills: connecting, querying, writing and mirroring. Their SQL and 
 ## What it does not do yet
 
 - **Jira Cloud only**, not Jira Server or Data Center.
-- **Sign-in only tested against a simulation.** The browser sign-in and the service account logins have run against a
-  simulated Atlassian, not yet a real one.
+- **Service accounts only tested against a simulation.** Their logins have run against a simulated Atlassian, not yet a
+  real one. The browser sign-in has been tried on one real site, but not for attachments.
 - **No ready-made download.** It is not in any extension repository; you build it.
 
 ## Key features

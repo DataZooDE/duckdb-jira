@@ -7,7 +7,7 @@ description: >
   accept_missing_projects, the periodic refresh, the notes of a run, the state tables _jira.sync_state and
   _jira.sync_runs, and a nightly cron job. Use when the user wants a nightly load, a local copy for reporting or a data
   lake feed from Jira, or asks why a mirror run was refused, removed rows or shows stale values.
-version: 2026.12.23
+version: 2026.12.28
 user-invocable: false
 ---
 

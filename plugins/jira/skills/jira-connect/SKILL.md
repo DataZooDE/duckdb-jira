@@ -8,7 +8,7 @@ description: >
   certificates and proxies, telemetry. Use when someone installs the extension, connects DuckDB to Jira for the first
   time, gets a 401, "no Jira secret", "several Jira secrets" or "project does not exist" error, or asks which secret or
   ATTACH options there are.
-version: 2026.12.23
+version: 2026.12.28
 user-invocable: false
 ---
 
@@ -39,7 +39,7 @@ LOAD 'build/release/extension/jira/jira.duckdb_extension';
 SELECT jira_version();
 ```
 
-These skills describe version 2026.12.23. If the function does not exist or the version is older, build the current
+These skills describe version 2026.12.28. If the function does not exist or the version is older, build the current
 sources.
 
 ## Step 2: the API token
@@ -94,8 +94,9 @@ Writing needs an attach that says so. Make a second catalog only when the user w
 | `service_account` | `API_TOKEN` | a service account |
 | `oauth_client_credentials` | `CLIENT_ID`, `CLIENT_SECRET` | a service account |
 
-They are tested against a simulated Atlassian, not yet a real one: say so to the user. For jobs that run alone take
-`service_account`, unless a policy asks for OAuth credentials; a service account is a user of its own.
+The two service account logins are tested against a simulated Atlassian, not yet a real one: say so to
+the user. For jobs that run alone take `service_account`, unless a policy asks for OAuth credentials; a service account
+is a user of its own.
 
 For the browser sign-in the user makes an OAuth 2.0 (3LO) app in Atlassian's developer console, with the callback URL
 `http://localhost:65000/` and the scopes `read:jira-work`, `read:jira-user`, and `write:jira-work` for changes:

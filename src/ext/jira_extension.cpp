@@ -18,7 +18,7 @@
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 
 // The extension's own version, CalVer YYYY.MM.DD like the release tag: the one place that names it.
-static constexpr const char *JIRA_VERSION = "2026.12.23";
+static constexpr const char *JIRA_VERSION = "2026.12.28";
 
 static const datazoo::BannerInfo JIRA_BANNER {"jira", JIRA_VERSION, "https://github.com/DataZooDE/duckdb-jira"};
 

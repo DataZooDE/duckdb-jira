@@ -33,9 +33,9 @@ Make a new token and `CREATE OR REPLACE SECRET`.
 
 ## Signing in
 
-The logins and their secrets: [connect](connect.md#four-ways-to-log-in). These are tested against a simulated Atlassian,
-not yet against a real one. In the texts `acme` or `me` is the name of your secret, `<words>` is what Atlassian,
-DuckDB or the system says, and secrets and tokens are never part of it.
+The logins and their secrets: [connect](connect.md#four-ways-to-log-in). The service account logins
+are tested against a simulated Atlassian, not yet against a real one. In the texts `acme` or `me` is the name of your
+secret, `<words>` is what Atlassian, DuckDB or the system says, and secrets and tokens are never part of it.
 
 ```sql
 CALL jira_login('acme');

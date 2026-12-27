@@ -63,7 +63,8 @@ between `site` and `url` empty; `redirect_url := '<the address the browser ended
 | every change | `write:jira-work` |
 | `boards`, `sprints` | scopes of Jira Software, such as `read:board-scope:jira-software` |
 
-The scopes are from Atlassian's documentation and are not yet checked against a real sign-in.
+The scopes are from Atlassian's documentation; a real sign-in has confirmed them for some requests only (J-188 in
+[assumptions](assumptions.md)).
 
 ## The rest of the REST API
 
