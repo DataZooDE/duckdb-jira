@@ -24,8 +24,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-#: as the page writes it for a reader who built the extension
-LOAD = "LOAD 'build/release/extension/jira/jira.duckdb_extension';"
+#: as the page writes it for a reader who installed the extension
+LOAD = "LOAD jira;"
 ERROR = re.compile(r"^[A-Z][A-Za-z ]* Error: ")
 
 

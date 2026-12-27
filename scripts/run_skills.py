@@ -188,7 +188,7 @@ def reset_mock() -> None:
 def preamble(own: str) -> list[str]:
     """The preamble's statements for a skill that says `own`. One that loads the extension starts a session of its own;
     otherwise the catalogs that it attaches itself are left out."""
-    if re.search(r"\bLOAD '", own):
+    if re.search(r"\bLOAD jira;", own):
         return []
     statements = [s.strip().rstrip(";") + ";" for s in PREAMBLE.read_text().split(";\n") if s.strip()]
     return [s for s in statements

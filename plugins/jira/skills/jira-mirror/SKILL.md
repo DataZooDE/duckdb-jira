@@ -111,7 +111,7 @@ Save `LOAD`, the `CREATE SECRET` with `getenv('JIRA_TOKEN')`, the `ATTACH ... AS
 ```
 
 - `/srv/mirror/token.sh` exports `JIRA_TOKEN` (mode 600, or the scheduler's secret store; never in the SQL file).
-- Absolute paths everywhere, also in `LOAD` and for `duckdb`: cron starts in the home directory with a short `PATH`.
+- Absolute paths everywhere, also for `duckdb`, which needs `-unsigned`: cron starts in the home directory with a short `PATH`.
 - `-bail` stops at the first error and exits non-zero. Watch the exit code: a run that is refused before it starts (a bad
   parameter, another binding) writes no row to `sync_runs`.
 

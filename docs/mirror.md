@@ -6,12 +6,12 @@
 or links. Run it every night, and your reports read the copy instead of waiting for Jira. It only reads from Jira.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
-the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+the projects `DEV` and `SUP`. You need the [extension installed](../README.md#install) and your API token in the
 environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 ATTACH 'jira.duckdb' AS lake;
@@ -84,7 +84,7 @@ Each table has its own call. Save this as `nightly.sql`:
 <!-- nightly -->
 <!-- not run: a file of its own, in a session of its own; the tests run it twice -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE 'acme.atlassian.net',
   API_TOKEN getenv('JIRA_SERVICE_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, SECRET robot, PROJECTS ['DEV', 'SUP']);

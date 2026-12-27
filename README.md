@@ -14,12 +14,19 @@ and `jira_sync` keeps a copy of issues and what belongs to them in your own data
 
 ## Quick start
 
-The extension is not in an extension repository yet, so first [build it](#install). Make an [API token](#connect), put it
-into the environment variable `JIRA_TOKEN`, and start the CLI with `duckdb -unsigned`.
+Make an [API token](#connect), put it into the environment variable `JIRA_TOKEN`, and start the CLI with
+`duckdb -unsigned`: the files are [not signed](#install). Install the extension once:
+
+<!-- not run: installs from a repository -->
+```sql
+INSTALL jira FROM 'https://get.erpl.io';
+```
+
+Then:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ```
 
@@ -165,7 +172,7 @@ It adds four skills: connecting, querying, writing and mirroring. Their SQL and 
 - **Jira Cloud only**, not Jira Server or Data Center.
 - **Service accounts only tested against a simulation.** Their logins have run against a simulated Atlassian, not yet a
   real one. The browser sign-in has been tried on one real site, but not for attachments.
-- **No ready-made download.** It is not in any extension repository; you build it.
+- **No signed files.** DuckDB has to be started with `-unsigned`.
 
 ## Key features
 
@@ -209,19 +216,31 @@ It adds four skills: connecting, querying, writing and mirroring. Their SQL and 
 
 ## Install
 
-The extension is not in an extension repository yet, so you build it. It needs a C++ toolchain, CMake, Ninja and
-[vcpkg](https://github.com/microsoft/vcpkg) for OpenSSL and zlib. The build is for DuckDB 2.0.1; the code is also
-tested with DuckDB 1.5.6 (`scripts/test_on_1.5.6.sh`).
+Releases are at get.erpl.io, for DuckDB 2.0.1 and 1.5.6 on Linux (x86-64 and ARM), macOS on ARM and Windows on x86-64:
+
+<!-- not run: installs from a repository -->
+```sql
+INSTALL jira FROM 'https://get.erpl.io';
+LOAD jira;
+```
+
+These files are not signed, so start DuckDB with `duckdb -unsigned`, which turns off the signature check for every
+extension that the process loads. In Python: `duckdb.connect(config={'allow_unsigned_extensions': 'true'})`. A newer
+release comes with `FORCE INSTALL` instead of `INSTALL`; `SELECT jira_version();` says which one is loaded.
+
+### Build it yourself
+
+It needs a C++ toolchain, CMake, Ninja and [vcpkg](https://github.com/microsoft/vcpkg) for OpenSSL and zlib. The build is
+for DuckDB 2.0.1; the code is also tested with DuckDB 1.5.6 (`scripts/test_on_1.5.6.sh`).
 
 ```bash
 git clone --recurse-submodules https://github.com/DataZooDE/duckdb-jira
 cd duckdb-jira
 VCPKG_TOOLCHAIN_PATH=/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake GEN=ninja make release
-duckdb -unsigned     # a DuckDB CLI of the same version; your own build is not signed
+duckdb -unsigned     # a DuckDB CLI of the same version; your own build is not signed either
 ```
 
-`-unsigned` turns off the signature check for every extension that this process loads. In Python:
-`duckdb.connect(config={'allow_unsigned_extensions': 'true'})`.
+Load it with its path instead of `LOAD jira;`: `LOAD 'build/release/extension/jira/jira.duckdb_extension';`.
 
 ## Connect
 

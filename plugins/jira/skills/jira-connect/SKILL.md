@@ -29,18 +29,18 @@ and Data Center are not supported.
 
 ## Step 1: load it and check the version
 
-The extension is not in an extension repository yet: it is built from source (`GEN=ninja make release` in a clone with
-submodules, with vcpkg) and loaded from the build. Your own build is not signed, so start the CLI with `duckdb -unsigned`
-(Python: `duckdb.connect(config={'allow_unsigned_extensions': 'true'})`), which turns off the signature check for every
-extension of that process.
+The extension is installed once with `INSTALL jira FROM 'https://get.erpl.io';`, for DuckDB 2.0.1 and 1.5.6. Its files are
+not signed, so start the CLI with `duckdb -unsigned` (Python:
+`duckdb.connect(config={'allow_unsigned_extensions': 'true'})`), which turns off the signature check for every extension
+of that process: tell the user.
 
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 SELECT jira_version();
 ```
 
-These skills describe version 2026.12.28. If the function does not exist or the version is older, build the current
-sources.
+These skills describe version 2026.12.28. If the function does not exist or the version is older, run
+`FORCE INSTALL jira FROM 'https://get.erpl.io';` and start DuckDB again.
 
 ## Step 2: the API token
 
