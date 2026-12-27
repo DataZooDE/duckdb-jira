@@ -557,6 +557,9 @@ TEST_CASE("every fault at every request: an error or all rows", "[scan][faults]"
 					string error;
 					const bool complete = db.Read(query, ids, error);
 					INFO(error);
+					if (complete != c.passes) { // was the fault met, and by whom?
+						UNSCOPED_INFO("the mock got: " << db.One("SELECT jira_mock('GET', '/__mock/requests')"));
+					}
 					CHECK(complete == c.passes);
 					if (complete) {
 						CHECK(ids == all);

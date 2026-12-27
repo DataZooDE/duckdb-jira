@@ -137,6 +137,8 @@ TEST_CASE("a scan over three token lives brings every row", "[renewal][scan]") {
 		}
 	}
 	SECTION("one search, whose nextPageToken goes on with the next access token (J-185)") {
+		// one request at a time: beside the search, an issue/bulkfetch could meet both ends, which are an hour apart
+		db.Do("SET jira_max_streams = 1");
 		db.Control("/__mock/config", R"({"max_id_page": 100})");
 		std::atomic<int> pages {0};
 		db.Watch([&](const string &, const string &path, Between::Fault &) {
