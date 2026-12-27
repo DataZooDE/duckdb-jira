@@ -10,7 +10,8 @@ a fault. One change or a list of them, each a verb with its argument:
 {"add_issues": 120, "project": "DEV"}
 {"add_link": "DEV-1", "to": "DEV-2", "type": "Blocks"}   (DEV-1 blocks; "to" can be a list, and name DEV-1 itself)
 {"delete_link": "DEV-1", "to": "DEV-2"}
-{"add_attachment": "SUP-2", "filename": "photo.jpg"}                        (only update and /__mock/attachments see it)
+{"add_attachment": "SUP-2", "filename": "photo.jpg"}      (moves `updated`; no history, no mail)
+    also "content": "text" or "content_base64": "AAE=", "mime_type": "image/jpeg" (without: none), "author": account id
 {"delete_project": "OLD"}                                                (its issues stay)
 {"rename_project": "SUP", "to": "KUN"}                                   (the keys of its issues stay)
 {"project_type": "SUP", "type": "service_desk"}
@@ -34,6 +35,8 @@ The administrator makes them, and the search sees them after the index lag, like
 
 from __future__ import annotations
 
+import base64
+import binascii
 import datetime as dt
 import json
 from typing import Any
@@ -82,6 +85,34 @@ def bump(store, issue_id: int) -> None:
     with store.lock:
         store.con.execute("UPDATE issue SET updated = ? WHERE id = ?", [now(), issue_id])
         store.touched(issue_id)
+
+
+def add_file(store, issue_id: int, filename: str, content: bytes, mime_type: str | None, author: str,
+             history: bool = False) -> int:
+    with store.lock:
+        newest = store.con.execute("SELECT coalesce(max(id), 10000) FROM attachment").fetchone()[0]
+        store.last_file = max(newest, store.last_file) + 1
+        at = now()
+        store.insert("attachment", id=store.last_file, issue_id=issue_id, filename=filename, content=content,
+                     mime_type=mime_type, author=author, created=at)
+        if history:  # J-197
+            item = {"field": "Attachment", "fieldtype": "jira", "fieldId": "attachment", "from": None, "fromString": None,
+                    "to": str(store.last_file), "toString": filename}
+            store.insert("changelog", issue_id=issue_id, author=author, created=at,
+                         items=json.dumps([item], ensure_ascii=False))
+        store.con.execute("UPDATE issue SET updated = ? WHERE id = ?", [at, issue_id])
+        store.filed(issue_id)
+        return store.last_file
+
+
+def file_of(store, file_id: int | str) -> dict[str, Any] | None:
+    """A file without its bytes."""
+    return store.one("SELECT * EXCLUDE (content), octet_length(content) AS size FROM attachment WHERE id::VARCHAR = ?",
+                     [str(file_id)])
+
+
+def bytes_of(store, file_id: int) -> bytes:
+    return store.one("SELECT content FROM attachment WHERE id = ?", [file_id])["content"]
 
 
 def delete(store, issue_id: int) -> None:
@@ -350,7 +381,13 @@ def apply(store, changes: Any) -> None:
             if not store.rows("UPDATE project SET type = ? WHERE key = ? RETURNING key", [wanted.get("type"), wanted["project_type"]]):
                 raise ApiError(400, f"no project '{wanted['project_type']}'")
         elif "add_attachment" in wanted:
-            store.insert("attachment", issue_id=issue(wanted["add_attachment"])["id"], filename=wanted.get("filename", "file"))
+            try:
+                content = (base64.b64decode(wanted["content_base64"], validate=True) if "content_base64" in wanted
+                           else wanted.get("content", "").encode())
+            except (binascii.Error, ValueError):
+                raise ApiError(400, "content_base64 is not base64") from None
+            add_file(store, issue(wanted["add_attachment"])["id"], wanted.get("filename", "file"), content,
+                     wanted.get("mime_type"), wanted.get("author", ADMIN.account_id))
         elif "add_projects" in wanted:
             add_projects(store, wanted["add_projects"])
         elif "delete_project" in wanted:

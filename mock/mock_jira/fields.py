@@ -11,7 +11,7 @@ TYPES = "com.atlassian.jira.plugin.system.customfieldtypes:"
 class Field:
     id: str
     name: str
-    kind: str  # text, adf, number, date, datetime, user, name, option, options, labels, names, sprints, issue, project, json, category, subtasks, links
+    kind: str  # text, adf, number, date, datetime, user, name, option, options, labels, names, sprints, issue, project, json, category, subtasks, links, files
     schema: dict | None
     clauses: tuple[str, ...] = ()
     options: tuple[str, ...] = ()
@@ -80,6 +80,7 @@ FIELDS = [
     _system("timespent", "Time Spent", "number", "number", screen=False),
     _system("comment", "Comment", "json", "comments-page", screen=False),
     _system("worklog", "Log Work", "json", "array", "", "worklog", screen=False),
+    _system("attachment", "Attachment", "files", "array", "attachments", "attachment", screen=False),
     _custom(10016, "Story Points", "number", "number", "float"),
     _custom(10020, "Sprint", "sprints", "array", "com.pyxis.greenhopper.jira:gh-sprint", "json"),
     _custom(10030, "Customer Tier", "option", "option", "select", options=("Bronze", "Silver", "Gold")),
@@ -101,4 +102,4 @@ SQL_TYPES = {
     "name": "BIGINT", "option": "VARCHAR", "options": "VARCHAR[]", "labels": "VARCHAR[]", "names": "BIGINT[]",
     "sprints": "BIGINT[]", "issue": "BIGINT", "project": "BIGINT",
 }
-STORED = [f for f in FIELDS if f.kind not in ("json", "category", "subtasks", "links") and f.id != "issuekey"]  # the others are computed
+STORED = [f for f in FIELDS if f.kind not in ("json", "category", "subtasks", "links", "files") and f.id != "issuekey"]  # the others are computed

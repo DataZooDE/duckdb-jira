@@ -9,7 +9,7 @@ from email.utils import format_datetime
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import changes, control, issues, metadata, oauth, permissions, search, seed, support, workflow
+from . import attachments, changes, control, issues, metadata, oauth, permissions, search, seed, support, workflow
 from .auth import ADMIN, ANONYMOUS, BadBearer, Logins
 from .control import Control
 from .errors import ApiError, error
@@ -110,7 +110,9 @@ def create_app(data: str = "default") -> Flask:
                             (20 if site.control.comments_inside is None else site.control.comments_inside,
                              site.control.worklogs_inside))
         g.render.user, g.render.hidden_ends, g.render.linking = g.user, site.control.hidden_ends, site.control.linking
-        unknown = sorted(set(request.args) - PARAMETERS - ({"id"} if request.path == "/rest/api/3/project/search" else set()))
+        more = {"id"} if request.path == "/rest/api/3/project/search" else set()
+        more |= {"redirect"} if request.path.startswith("/rest/api/3/attachment/content/") else set()
+        unknown = sorted(set(request.args) - PARAMETERS - more)
         if g.strict and unknown:
             return error(400, f"mock strict mode: unknown parameter '{unknown[0]}'")
         return None
@@ -166,6 +168,7 @@ def create_app(data: str = "default") -> Flask:
     search.register(app, site)
     issues.register(app, site)
     workflow.register(app, site)
+    attachments.register(app, site)
     permissions.register(app, site)
     oauth.register(app, site)
     return app

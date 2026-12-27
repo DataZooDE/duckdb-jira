@@ -121,6 +121,10 @@ class Renderer:
     def value(self, field: Field, row: dict[str, Any]) -> Any:
         if field.kind == "json":
             return self.children(field.id, row["id"])
+        if field.kind == "files":  # J-195: all of them, a plain list
+            return [self.file(r) for r in self.store.rows(
+                "SELECT * EXCLUDE (content), octet_length(content) AS size FROM attachment WHERE issue_id = ? ORDER BY id",
+                [row["id"]])]
         if field.kind == "subtasks":
             return [self.stub(r["id"]) for r in self.store.rows(
                 "SELECT i.id FROM issue i JOIN issuetype t ON t.id = i.issuetype WHERE i.parent = ? AND t.subtask ORDER BY i.id",
@@ -212,6 +216,12 @@ class Renderer:
         start = max(0, len(rows) - limit) if what == "comment" else 0
         return {what + "s": [getattr(self, what)(r) for r in rows[start:start + limit]], "maxResults": limit, "total": len(rows),
                 "startAt": start}
+
+    def file(self, row: dict[str, Any]) -> dict[str, Any]:
+        out = {"self": f"{self.base}/attachment/{row['id']}", "id": str(row["id"]), "filename": row["filename"],
+               "author": self.person(row["author"]), "created": self.time(row["created"]), "size": row["size"]}
+        out |= {} if row["mime_type"] is None else {"mimeType": row["mime_type"]}  # no type is guessed
+        return out | {"content": f"{self.base}/attachment/content/{row['id']}"}
 
     def comment(self, row: dict[str, Any]) -> dict[str, Any]:
         author = self.person(row["author"])

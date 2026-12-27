@@ -62,10 +62,12 @@ def test_links_are_added_and_removed(client, url):
 def test_an_attachment_can_be_removed(client, mock, url):
     key = url.rsplit("/", 1)[1]
     mock.post("/change", json={"add_attachment": key, "filename": "photo.jpg"}).raise_for_status()
-    (file,) = mock.get("/attachments").json()
-    assert (file["issue"], file["filename"]) == (key, "photo.jpg")
+    def of_the_issue():
+        return [f for f in mock.get("/attachments").json() if f["issue"] == key]
+    (file,) = of_the_issue()
+    assert file["filename"] == "photo.jpg"
     assert edit(client, url, attachment=[{"remove": {"id": file["id"]}}]).status_code == 204
-    assert mock.get("/attachments").json() == []
+    assert of_the_issue() == []
 
 
 @pytest.mark.assumption("J-148")

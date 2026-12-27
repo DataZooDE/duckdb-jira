@@ -4,7 +4,7 @@ do (changes made before the request is carried out, see changes.py), revoke (the
 request on), issue_errors (ids or keys that an issue/bulkfetch cannot deliver; only a request that asks for one of them counts; with
 message), omit (ids or keys that an issue/bulkfetch or changelog/bulkfetch leaves out without saying so; only a request
 that asks for one of them counts), status (with headers, message), html, drop ("before" or "after" the request is carried out), cut (bytes of the body that
-arrive), set (members of the JSON answer to replace; null removes one), delay_ms.
+arrive; with "drop": "after": the answer promises the whole body and the connection closes behind them), set (members of the JSON answer to replace; null removes one), delay_ms.
 
 status and html answer instead of the request; with "after": true it is carried out first, and they replace its answer.
 
@@ -64,7 +64,7 @@ class Fault:
 
     def change(self, response: Response) -> Response:
         if self.spec.get("drop") == "after":
-            return _dropped()
+            return _cut_off(response, self.spec["cut"]) if "cut" in self.spec else _dropped()
         if self.spec.get("after") and (instead := self.answer()) is not None:
             for name, value in response.headers.items():
                 if name.startswith("X-") and name not in instead.headers:
@@ -108,6 +108,18 @@ class Faults:
                 f["times"] -= 1
                 return Fault(f)
         return None
+
+
+def _cut_off(response: Response, arrive: int) -> Response:
+    """The answer as it is, but the connection closes in the middle of its body."""
+    data = response.get_data()
+
+    def stream():
+        yield data[:arrive]
+        raise ConnectionAbortedError("mock fault: connection dropped")
+    out = Response(stream(), response.status_code, response.headers.copy())
+    out.headers["Content-Length"] = str(len(data))
+    return out
 
 
 def _dropped() -> Response:
