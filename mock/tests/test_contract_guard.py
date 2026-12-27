@@ -327,6 +327,45 @@ def test_only_files_of_the_run_are_read():
     g.check("GET", f"{API}/attachment/meta", {}, None)
 
 
+@pytest.mark.parametrize("path, params", [
+    (f"{API}/attachment/content/7", {}), (f"{API}/attachment/content/7", {"redirect": "true"}),
+    (f"{API}/attachment/content/7", {"redirect": "false", "x": "1"}), (f"{API}/attachment/content/8", {"redirect": "false"}),
+    (f"{API}/attachment/8", {}), (f"{API}/attachment/7", {"redirect": "false"}), (f"{API}/attachment/thumbnail/7", {}),
+])
+def test_the_proxy_downloads_only_files_of_the_run_and_without_a_redirect(path, params):
+    g = files_guard()
+    g.strict = True
+    g.attachments.add("7")
+    with pytest.raises(Forbidden):
+        g.admit("GET", path, params, None)
+
+
+def test_what_the_proxy_may_ask_of_files():
+    g = files_guard()
+    g.strict = True
+    g.attachments.add("7")
+    g.admit("GET", f"{API}/attachment/content/7", {"redirect": "false"}, None)
+    g.admit("GET", f"{API}/attachment/7", {}, None)
+    g.admit("GET", f"{API}/attachment/meta", {}, None)
+    for method, path in (("DELETE", f"{API}/attachment/7"), ("POST", f"{API}/issue/10001/attachments")):
+        with pytest.raises(Forbidden):  # an upload is no JSON request: check_upload decides on it
+            g.admit(method, path, {}, {} if method == "POST" else None)
+
+
+def test_which_files_an_answer_makes_the_runs_own():
+    g = files_guard()
+    g.strict = True
+    g.listed |= {"10002"}
+    g.learn("POST", f"{API}/issue/10001/attachments", {}, None, 200, [{"id": "1"}, {"id": "2"}])
+    g.learn("POST", f"{API}/issue/10001/attachments", {}, None, 413, [{"id": "3"}])
+    g.learn("POST", f"{API}/issue/bulkfetch", {}, {}, 200, {"issues": [
+        {"id": "10001", "fields": {"attachment": [{"id": "4"}]}},
+        {"id": "10002", "fields": {"attachment": [{"id": "5"}]}}]})  # listed, not of the run
+    g.learn("POST", f"{API}/search/jql", {}, {"jql": "x"}, 200, {"issues": [
+        {"id": "10002", "fields": {"attachment": [{"id": "6"}]}}]})
+    assert g.attachments == {"1", "2", "4"}
+
+
 def files_guard() -> Guard:
     g = Guard("DUCKT", "run-1")
     g.issues |= {"10001", "DUCKT-1"}
