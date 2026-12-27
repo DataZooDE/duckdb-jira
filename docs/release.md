@@ -6,7 +6,9 @@ The first release reads, writes and keeps copies. A release is a tag `vYYYY.MM.D
 
 - [ ] The repository `DataZooDE/duckdb-jira` is public, with `main` pushed.
 - [ ] Repository variables: `DEPLOY_S3_BUCKET` (the bucket behind get.erpl.io) and `DEPLOY_ROLE_ARN` (the AWS role the
-      deploy assumes through OIDC). The role's trust policy must accept this repository. No repository secret is needed.
+      deploy assumes through OIDC). Both are those of the sibling extensions, whose workflows name the role. The role's
+      trust policy must accept this repository: check it before the tag, a refusal shows only in the deploy job. No
+      repository secret is needed.
 - [ ] Only maintainers can push tags `v*`: a tag publishes.
 
 ## The version
@@ -81,6 +83,8 @@ merged. `make test_readme` accepts the `INSTALL` blocks: they are marked as not 
       build; after `INSTALL` write `LOAD jira;`." Keep the block with the `LOAD` of the build: the tests run it. Say that
       `-unsigned` is needed for get.erpl.io or a build only.
 - [ ] "What it does not do yet": remove "No ready-made download".
+- [ ] `plugins/jira/skills/jira-connect/SKILL.md`, step 1, says that the extension is built from source: name the
+      installed extension there too.
 - [ ] The guides in `docs/` say "You need a build of the extension" above their first block: name the installed extension
       there too.
 - [ ] Badges: add the community extension and release badges once their targets exist.
@@ -120,6 +124,8 @@ Say so in the release notes; none of it has been tried on a real site.
   against the mock only).
 - Archived projects.
 - Jira Data Center and Server: not supported.
+- The service account logins (M-13); a consent that is taken back (M-14k); one consent for several sites.
+- Attachments with a browser sign-in, and a project that hides the attachment field.
 
 Of writing, in particular:
 

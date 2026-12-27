@@ -29,8 +29,9 @@ The `PROVIDER` of the secret says how the extension logs in.
 All but `api_token` send their requests to Atlassian's gateway, `https://api.atlassian.com`, not to the site itself. The
 `SITE` of the secret stays the address of your site.
 
-**The sign-in with a browser and the service account logins are tested against a simulated Atlassian, not yet against a
-real one.** Where this page says how long something lasts, that is what Atlassian's documentation and forum say.
+**The service account logins are tested against a simulated Atlassian, not yet against a real one.** The sign-in with a
+browser has been tried on one real site, but not for attachments. How long something lasts is in part only what
+Atlassian's documentation and forum say; [assumptions](assumptions.md) has what was measured.
 
 ## The API token
 

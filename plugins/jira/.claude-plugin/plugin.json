@@ -1,7 +1,7 @@
 {
   "name": "jira",
   "description": "Jira Cloud in DuckDB from SQL: skills for the jira extension: API token and ATTACH, queries with JQL pushdown, writes at COMMIT, and incremental mirrors with jira_sync.",
-  "version": "2026.12.23",
+  "version": "2026.12.28",
   "author": {
     "name": "DataZoo GmbH",
     "url": "https://github.com/DataZooDE"

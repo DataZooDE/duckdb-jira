@@ -7,7 +7,7 @@ description: >
   limits jira_max_write_rows and jira_max_delete_rows, bulk updates from a local table, and writing with jira_request.
   Use when the user asks to create, update, close, assign, comment on, log work on, link or delete Jira issues, imports
   issues from another system, attaches files to issues, or asks what a COMMIT did or why it failed.
-version: 2026.12.23
+version: 2026.12.28
 user-invocable: false
 ---
 
