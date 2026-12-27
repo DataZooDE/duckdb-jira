@@ -1,6 +1,7 @@
 // jira_attachment_content when something goes wrong on the way, and what it holds of many large files. Against the
 // mock: test/duckdb/run.sh. What the files are and what is refused: test/sql/mock/attachment_content.test.
 #include "jira_attachments.hpp"
+#include "jira_json.hpp"
 #include "site_db.hpp"
 
 #include "core_functions_extension.hpp"
@@ -168,4 +169,70 @@ TEST_CASE("of many large files no more are asked for than are used", "[attachmen
 	}
 	CHECK(rows == 100);
 	CHECK(asked() == 100);
+}
+
+TEST_CASE("an issue without the field attachment is named, and not taken for one without files", "[attachments]") {
+	Files db;
+	db.Faults(R"([{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", )"
+	          R"("fields": {"project": {"id": "10000", "key": "DEV"}}}]}}])");
+	CHECK_THAT(db.ErrorOf("SELECT id FROM jira_attachment_content('j', 'DEV-1')"),
+	           Is("Jira's issue DEV-1 came without its list of attachments (the field may be hidden in project DEV)"));
+}
+
+TEST_CASE("a block of issues that is too heavy is halved for jira_attachment_content too", "[attachments][faults]") {
+	const string sql = "SELECT count(*) FROM jira_attachment_content('j', ['SUP-2', 'SUP-4', 'SUP-5', 'DEV-4'])";
+	Files db;
+	const auto files = db.One(sql);
+	// more than a request may bring, and a gateway's time-out: both are asked again in halves, at once
+	const string fault =
+	    GENERATE(string(R"("set": {"padding": ")") + string(size_t(65) << 20, 'x') + "\"}", string(R"("status": 504)"));
+	db.Fault("/rest/api/3/issue/bulkfetch", fault);
+	CHECK(db.One(sql) == files);
+	CHECK(db.Asked("/rest/api/3/issue/bulkfetch") == 3); // four, two, two
+}
+
+TEST_CASE("a small memory_limit has fewer files under way at a time", "[attachments][memory]") {
+	Files db;
+	// its own address: the 429s of other tests leave the first one with fewer requests at a time
+	db.Secret("j", "admin@example.com", "mock-token", Env("JIRA_MOCK_URL2"));
+	db.Do("DETACH j");
+	db.Do("DETACH sup");
+	db.Do("ATTACH '' AS j (TYPE jira, SECRET j)");
+	const string content(5000000, 'x');
+	for (int i = 0; i < 6; i++) {
+		db.Do("SELECT jira_mock('POST', '/__mock/change', '[{\"add_attachment\": \"DEV-4\", \"content\": \"" + content +
+		      "\"}]')");
+	}
+	db.Do("SET jira_max_streams = 4");
+	const string sql =
+	    "SELECT count(*) || ' ' || sum(octet_length(content)) FROM jira_attachment_content('j', 'DEV-4')";
+	//! The most downloads that began within the delay of one, so were under way together.
+	const auto peak = [&] {
+		db.Fault("/rest/api/3/attachment/content/", R"("delay_ms": 500, "times": 100)");
+		CHECK(db.One(sql) == "6 30000000");
+		const auto log = db.One("SELECT jira_mock('GET', '/__mock/requests')");
+		auto doc = ReadJson(log);
+		std::vector<double> began;
+		size_t i, n;
+		duckdb_yyjson::yyjson_val *entry;
+		yyjson_arr_foreach(JsonRoot(doc), i, n, entry) {
+			if (JsonText(entry, "path").find("/attachment/content/") != string::npos) {
+				began.push_back(duckdb_yyjson::yyjson_get_num(JsonMember(entry, "ts")));
+			}
+		}
+		REQUIRE(began.size() == 6);
+		int most = 0;
+		for (auto from : began) {
+			int together = 0;
+			for (auto other : began) {
+				together += other >= from && other < from + 0.4;
+			}
+			most = std::max(most, together);
+		}
+		return most;
+	};
+	CHECK(peak() > 2);
+	// room for two files of 5 MB, each held twice
+	db.Do("SET memory_limit = '25MB'");
+	CHECK(peak() == 2);
 }

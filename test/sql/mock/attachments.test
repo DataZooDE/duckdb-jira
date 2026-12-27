@@ -148,6 +148,17 @@ EXPLAIN (FORMAT json) SELECT id FROM j.attachments WHERE issue_key IN ('SUP-2', 
 ----
 physical_plan	<REGEX>:(?s).*"Reads": "attachments: a request per 100 issues".*
 
+# the filter that the error about a hidden field names reaches Jira, a <> does not
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.attachments WHERE project_key IN ('SUP', 'OPS');
+----
+physical_plan	<REGEX>:(?s).*"JQL": "project IN .*
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.attachments WHERE project_key <> 'DEV';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none .*
+
 # --- more issues than a block, many files on one
 
 statement ok
@@ -168,7 +179,7 @@ SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfet
 statement error
 SELECT id FROM j.attachments;
 ----
-Jira's attachments of issue 10001 came without a list, so some could be missing
+Jira's issue DEV-1 came without its list of attachments (the field may be hidden in project DEV): name the other projects you need, as in WHERE project_key IN ('ABC', 'XYZ'). A <> or NOT IN does not keep DEV from being read
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "attachment": {"total": 0}}}]}}]');

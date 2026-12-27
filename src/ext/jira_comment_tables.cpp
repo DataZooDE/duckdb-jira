@@ -432,7 +432,12 @@ private:
 				throw IOException("Jira's issue/bulkfetch: issue " + issue->id + " came without its project");
 			}
 			if (scan->table.complete) {
-				for (auto &row : ReadFiles(fields, issue->id)) {
+				// a <> is not sent to the search, so it would not keep the project from being read
+				const auto way_on =
+				    ": name the other projects you need, as in WHERE project_key IN ('ABC', 'XYZ'). A <> or "
+				    "NOT IN does not keep " +
+				    issue->project_key + " from being read";
+				for (auto &row : ReadFiles(fields, issue->id, issue->key, issue->project_key, way_on)) {
 					held.rows.push_back({issue, row});
 				}
 				continue;
