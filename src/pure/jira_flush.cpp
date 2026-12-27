@@ -28,6 +28,8 @@ const char *OpName(ChangeOp op) {
 		return "transition";
 	case ChangeOp::DELETE:
 		return "delete";
+	case ChangeOp::UPLOAD:
+		return "upload";
 	default:
 		return "insert"; // the table tells an issue from a comment
 	}
@@ -84,6 +86,14 @@ std::string Object(const char *name, const std::string &text) {
 	auto root = yyjson_mut_obj(doc.get());
 	yyjson_mut_doc_set_root(doc.get(), root);
 	yyjson_mut_obj_add_strn(doc.get(), root, name, text.data(), text.size());
+	size_t size = 0;
+	std::unique_ptr<char, void (*)(void *)> written(yyjson_mut_write(doc.get(), 0, &size), std::free);
+	return written ? std::string(written.get(), size) : std::string("null");
+}
+
+std::string Quoted(const std::string &text) {
+	std::unique_ptr<yyjson_mut_doc, void (*)(yyjson_mut_doc *)> doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
+	yyjson_mut_doc_set_root(doc.get(), yyjson_mut_strn(doc.get(), text.data(), text.size()));
 	size_t size = 0;
 	std::unique_ptr<char, void (*)(void *)> written(yyjson_mut_write(doc.get(), 0, &size), std::free);
 	return written ? std::string(written.get(), size) : std::string("null");
@@ -154,6 +164,8 @@ std::string Name(const StagedChange &c) {
 		return "comment on " + KeyOf(c);
 	case ChangeOp::WORKLOG:
 		return "worklog on " + KeyOf(c);
+	case ChangeOp::UPLOAD:
+		return "upload of '" + c.filename + "' to " + KeyOf(c);
 	default:
 		return "link of " + KeyOf(c);
 	}
@@ -173,9 +185,10 @@ bool IsText(const SentField &field) {
 
 //! What was read of the issue right before must still be so when this is sent.
 bool MustLook(const StagedChange &c) {
-	// a comment: its issue may have moved to where customers see it; a link: whether it is there already
+	// a comment or file: its issue may have moved to where customers see it; a link: whether it is there already; a
+	// file: which ones are there before it
 	return c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION || c.op == ChangeOp::COMMENT ||
-	       c.op == ChangeOp::LINK ||
+	       c.op == ChangeOp::LINK || c.op == ChangeOp::UPLOAD ||
 	       (c.op == ChangeOp::UPDATE && std::any_of(c.fields.begin(), c.fields.end(), IsText));
 }
 
@@ -241,6 +254,42 @@ bool FindLink(yyjson_val *issue, const StagedChange &c, std::string &id) {
 	return true;
 }
 
+//! The files of an issue. False if their list is missing or malformed, which does not mean that there are none.
+bool ReadFiles(yyjson_val *issue, std::vector<yyjson_val *> &files) {
+	auto list = JsonMember(JsonMember(issue, "fields"), "attachment");
+	files.clear();
+	size_t i, n;
+	yyjson_val *file;
+	yyjson_arr_foreach(list, i, n, file) {
+		if (JsonText(file, "id").empty()) {
+			return false;
+		}
+		files.push_back(file);
+	}
+	return yyjson_is_arr(list);
+}
+
+//! What an answer or a list says of the file that was sent. Without our account nobody can say whose it is.
+std::vector<SentField> SentFile(const StagedChange &c, const std::string &account_id) {
+	std::vector<SentField> fields(3);
+	fields[0].id = "filename";
+	fields[0].kind = FieldKind::TEXT;
+	fields[0].json = Quoted(c.filename);
+	fields[1].id = "size";
+	fields[1].kind = FieldKind::NUMBER;
+	fields[1].json = std::to_string(c.content->bytes.size());
+	fields[2].id = "author";
+	fields[2].kind = FieldKind::USER;
+	fields[2].json = account_id.empty() ? "" : Object("accountId", account_id);
+	return fields;
+}
+
+//! The answer to an upload: a list of the one file that was sent. Null if it is not.
+yyjson_val *NewFile(const JsonDoc &doc) {
+	auto file = yyjson_arr_get_first(JsonRoot(doc));
+	return yyjson_arr_size(JsonRoot(doc)) == 1 && !JsonText(file, "id").empty() ? file : nullptr;
+}
+
 //! What an answer to a change says, before it is known whose login it was for (P-8).
 enum class Meaning { MADE, REFUSED, PUT_OFF, UNCLEAR };
 
@@ -260,6 +309,8 @@ enum class Purpose {
 	SETTLE_PROJECT, //
 	SETTLE_CREATED, //
 	SETTLE_CHILD,   //
+	SETTLE_FILES,   //!< a lost upload: the files of its issue
+	SETTLE_BYTES,   //!< and the content of the one that can be it
 	CHECK_MOVED,    //!< transitions, at the end
 	CHECK_LINKS,    //
 	CHECK_CREATED   //
@@ -267,7 +318,8 @@ enum class Purpose {
 
 bool IsSettling(Purpose purpose) {
 	return purpose == Purpose::SETTLE_VALUES || purpose == Purpose::SETTLE_GONE || purpose == Purpose::SETTLE_PROJECT ||
-	       purpose == Purpose::SETTLE_CREATED || purpose == Purpose::SETTLE_CHILD;
+	       purpose == Purpose::SETTLE_CREATED || purpose == Purpose::SETTLE_CHILD || purpose == Purpose::SETTLE_FILES ||
+	       purpose == Purpose::SETTLE_BYTES;
 }
 
 struct Question {
@@ -285,6 +337,7 @@ struct IssueState {
 	std::string project_key;
 	SeenIssue present;
 	std::map<std::string, std::string> own_texts; //!< as they are stored after our changes
+	std::set<std::string> files;                  //!< their ids, right before our upload
 	bool own_status = false;
 	std::string status_id, status_name; //!< after our transition
 	bool unchecked = false;             //!< this transition was made and not read back
@@ -308,6 +361,8 @@ struct Settling {
 	int rounds = 0, pages = 0;
 	bool ask_project = false;
 	std::string token;
+	std::string file;                                  //!< the id of the only one that can be the lost upload
+	std::string uncompared = "there was no time left"; //!< why its content is not known
 	size_t start_at = 0;
 	std::set<std::string> tokens;                               //!< of this round
 	std::map<size_t, std::map<std::string, std::string>> found; //!< of this round: seq to ids and keys
@@ -385,6 +440,10 @@ struct Flush::State {
 		return "row " + std::to_string(c.seq) + " of commit " + options.commit_id;
 	}
 
+	static std::string LookForFile(const StagedChange &c) {
+		return "look for '" + c.filename + "' among the attachments of " + KeyOf(c) + " before you run it again";
+	}
+
 	// ---- outcomes
 
 	void Say(size_t i, const std::string &message) {
@@ -433,7 +492,8 @@ struct Flush::State {
 		causes[i] = Redacted(cause);
 		Say(i, c.op == ChangeOp::INSERT
 		           ? cause + "; it may exist in Jira: look for " + RowInJira(c) + " before you run it again"
-				   : cause);
+			   : c.op == ChangeOp::UPLOAD ? cause + "; it may be in Jira: " + LookForFile(c)
+				                          : cause);
 		End(i, ChangeStatus::UNKNOWN, http_status);
 		if (unknown_cause.empty()) {
 			unknown_cause = causes[i];
@@ -737,6 +797,11 @@ struct Flush::State {
 			             ", where a new comment may be shown to a customer. If it may, send only this comment again");
 			return false;
 		}
+		if (c.op == ChangeOp::UPLOAD && issue.present.project_id != c.seen.project_id) {
+			HoldBack(i, KeyOf(c) + " is now in project " + ProjectName(issue) +
+			                ", where a new file may be shown to a customer. If it may, send only this file again");
+			return false;
+		}
 		if (c.op == ChangeOp::LINK && !OtherEndAllows(i)) {
 			return false;
 		}
@@ -858,6 +923,8 @@ struct Flush::State {
 		step.fields = {"project"};
 		if (c.op == ChangeOp::TRANSITION) {
 			step.fields.push_back("status");
+		} else if (c.op == ChangeOp::UPLOAD) {
+			step.fields.push_back("attachment");
 		} else if (c.op != ChangeOp::DELETE) {
 			step.fields.push_back("updated");
 		}
@@ -1166,6 +1233,19 @@ struct Flush::State {
 		if (changes[first].op == ChangeOp::LINK && !LookedAtLink(first, brought, page, fail)) {
 			return;
 		}
+		const auto uploaded_to = brought.find(changes[first].issue_id);
+		if (changes[first].op == ChangeOp::UPLOAD && uploaded_to != brought.end()) {
+			std::vector<yyjson_val *> files;
+			if (!ReadFiles(uploaded_to->second, files)) {
+				fail("its attachments cannot be read");
+				return;
+			}
+			auto &before_it = issues[changes[first].issue_id].files;
+			before_it.clear();
+			for (auto file : files) {
+				before_it.insert(JsonText(file, "id"));
+			}
+		}
 		head.looked = true;
 	}
 
@@ -1286,6 +1366,9 @@ struct Flush::State {
 		if (c.op == ChangeOp::LINK) {
 			return status == 201; // without a body
 		}
+		if (c.op == ChangeOp::UPLOAD) {
+			return status == 200 && NewFile(ReadJson(reply.body));
+		}
 		if (status != (c.op == ChangeOp::UPDATE ? 200 : 201)) {
 			return false;
 		}
@@ -1294,10 +1377,22 @@ struct Flush::State {
 		return c.op == ChangeOp::UPDATE ? id == c.issue_id : !id.empty();
 	}
 
+	//! Jira refuses a file also in plain text or as problem+json (J-199). That it was Jira is known by our account in
+	//! the answer; a page is a proxy's all the same.
+	static bool RefusesFile(const Reply &reply) {
+		const int status = reply.http_status;
+		return (status == 400 || status == 404 || status == 413) && reply.login == LoginVerdict::PROVEN &&
+		       ParseError(status, reply.body).kind != ErrorKind::NOT_JSON;
+	}
+
 	Meaning MeaningOf(const Step &step, const Reply &reply) const {
 		const int status = reply.http_status;
 		if (reply.kind == Reply::Kind::NOT_SENT) {
 			return Meaning::PUT_OFF;
+		}
+		if (reply.kind == Reply::Kind::ANSWERED && changes[step.changes[0]].op == ChangeOp::UPLOAD &&
+		    RefusesFile(reply)) {
+			return Meaning::REFUSED;
 		}
 		if (reply.kind != Reply::Kind::ANSWERED || status < 200 || (status >= 300 && status < 400) || status >= 500 ||
 		    (!reply.json && status != 204 &&
@@ -1367,7 +1462,9 @@ struct Flush::State {
 		} else if (dead && meaning == Meaning::REFUSED) { // the login, not the row
 			Skip(first, "Jira no longer accepts " + Login(), status);
 		} else if (meaning == Meaning::REFUSED) {
-			Say(first, Words(reply, labels));
+			const auto words = Words(reply, labels);
+			// what is not JSON is cut already
+			Say(first, changes[first].op == ChangeOp::UPLOAD && reply.json ? OneLine(words) : words);
 			End(first, ChangeStatus::REJECTED, status);
 		} else {
 			End(first, ChangeStatus::APPLIED, status);
@@ -1478,6 +1575,10 @@ struct Flush::State {
 				to_check = true;
 				check = i;
 			}
+		} else if (c.op == ChangeOp::UPLOAD) {
+			const auto doc = ReadJson(reply.body);
+			c.child_id = JsonText(NewFile(doc), "id");
+			Compare(i, SentFile(c, options.account_id), "{\"fields\":" + Write(NewFile(doc)) + "}");
 		} else { // the fields are members of the answer itself
 			auto doc = ReadJson(reply.body);
 			c.child_id = JsonText(JsonRoot(doc), "id");
@@ -1731,6 +1832,7 @@ struct Flush::State {
 		settling.pages = 0;
 		settling.start_at = 0;
 		settling.token.clear();
+		settling.file.clear();
 		settling.tokens.clear();
 		settling.found.clear();
 		settling.ask_project = false;
@@ -1746,6 +1848,11 @@ struct Flush::State {
 		}
 		const auto first = positions[0];
 		auto &c = changes[first];
+		if (c.op == ChangeOp::UPLOAD && options.account_id.empty()) {
+			Note(first, "it could not be looked for: the account of the login is not known");
+			settling.over = true;
+			return false;
+		}
 		if (!settling.on) {
 			settling.on = true;
 			settling.until = now + options.settle;
@@ -1773,6 +1880,15 @@ struct Flush::State {
 			auto step = Ask(Step::Kind::FIND_CHILD, {first});
 			step.start_at = settling.start_at;
 			Give(Purpose::SETTLE_CHILD, step);
+		} else if (c.op == ChangeOp::UPLOAD && !settling.file.empty()) {
+			auto step = Ask(Step::Kind::DOWNLOAD, {first});
+			step.attachment_id = settling.file;
+			step.max_bytes = c.content->bytes.size();
+			Give(Purpose::SETTLE_BYTES, step);
+		} else if (c.op == ChangeOp::UPLOAD) {
+			auto step = Ask(Step::Kind::READ_BACK, {first});
+			step.fields = {"attachment"};
+			Give(Purpose::SETTLE_FILES, step);
 		} else if (settling.ask_project) {
 			auto step = Ask(Step::Kind::PROJECT);
 			step.project_id = issues[c.issue_id].present.project_id;
@@ -1819,9 +1935,19 @@ struct Flush::State {
 			return;
 		}
 		const auto i = what.step.changes[0];
+		if (what.purpose == Purpose::SETTLE_BYTES) {
+			CompareBytes(i, reply, now);
+			return;
+		}
 		auto &c = changes[i];
 		FetchedPage page;
 		std::string error;
+		if (what.purpose == Purpose::SETTLE_FILES) {
+			if (!Fetch(what.step, reply, page, error) || page.issues.empty() || !FindFile(i, page.issues[0])) {
+				NewRound(now);
+			}
+			return;
+		}
 		if (Fetch(what.step, reply, page, error)) {
 			if (what.purpose == Purpose::SETTLE_GONE) {
 				if (login == LoginVerdict::PROVEN && page.gone == 1) {
@@ -1845,6 +1971,74 @@ struct Flush::State {
 			}
 		}
 		NewRound(now);
+	}
+
+	//! A file carries no marker: it is new, by our account, and has our name and size. False: there is none yet.
+	bool FindFile(size_t i, yyjson_val *issue) {
+		auto &c = changes[i];
+		std::vector<yyjson_val *> files;
+		if (!ReadFiles(issue, files)) {
+			return false;
+		}
+		auto known = issues[c.issue_id].files;
+		for (auto &other : changes) {
+			if (other.op == ChangeOp::UPLOAD) {
+				known.insert(other.child_id);
+			}
+		}
+		const auto sent_file = SentFile(c, options.account_id);
+		std::set<std::string> found;
+		for (auto file : files) {
+			const auto id = JsonText(file, "id");
+			if (!known.count(id) &&
+			    CompareStored(sent_file, "{\"fields\":" + Write(file) + "}").verification == Verification::MATCHED) {
+				found.insert(id);
+			}
+		}
+		if (found.size() > 1) {
+			settling.doubled.insert(i);
+			Say(i, causes[i] + "; " + std::to_string(found.size()) + " new files on " + KeyOf(c) +
+			           " have its name and size: look at them before you run it again");
+		} else if (!found.empty()) {
+			settling.file = *found.begin();
+			NotCompared(i);
+		}
+		return !found.empty();
+	}
+
+	static std::string NewFileOn(const StagedChange &c) {
+		return "a new file on " + KeyOf(c) + " has its name";
+	}
+
+	//! Stays, unless a later round finds out more.
+	void NotCompared(size_t i) {
+		Say(i, causes[i] + "; " + NewFileOn(changes[i]) + " and size, but it could not be compared (" +
+		           settling.uncompared + "): look at it before you run it again");
+	}
+
+	void CompareBytes(size_t i, const Reply &reply, Millis now) {
+		auto &c = changes[i];
+		const bool whole = reply.kind == Reply::Kind::ANSWERED && reply.http_status == 200 &&
+		                   reply.body.size() == c.content->bytes.size();
+		if (!whole) {
+			// the body of a 2xx is the content of the file: not for a text
+			settling.uncompared =
+			    reply.kind == Reply::Kind::ANSWERED && reply.http_status < 400
+			        ? "Jira's answer " + std::to_string(reply.http_status) + " does not bring all of it"
+			        : Why(reply);
+			NotCompared(i);
+			NewRound(now);
+			return;
+		}
+		if (reply.body != c.content->bytes) {
+			settling.over = true;
+			Say(i, causes[i] + "; " + NewFileOn(c) + " and size, but another content: look at the attachments of " +
+			           KeyOf(c) + " before you run it again");
+			return;
+		}
+		Found(i, NewFileOn(c) + ", size and content");
+		c.verification = Verification::MATCHED;
+		c.child_id = settling.file;
 	}
 
 	//! One page of the search. False if it cannot be used.
@@ -1928,6 +2122,7 @@ struct Flush::State {
 	std::string ErrorText(bool strict) const {
 		size_t applied = 0, rejected = 0, held_back = 0, unknown = 0, skipped = 0, different = 0;
 		size_t lost_creates = 0;
+		const StagedChange *lost_file = nullptr;
 		const StagedChange *first_rejected = nullptr, *first_held = nullptr, *first_skipped = nullptr;
 		for (auto &c : changes) {
 			switch (c.status) {
@@ -1938,6 +2133,7 @@ struct Flush::State {
 			case ChangeStatus::UNKNOWN:
 				unknown++;
 				lost_creates += c.op == ChangeOp::INSERT;
+				lost_file = c.op == ChangeOp::UPLOAD ? &c : lost_file;
 				break;
 			case ChangeStatus::REJECTED:
 				(c.held_back ? held_back : rejected)++;
@@ -1982,6 +2178,7 @@ struct Flush::State {
 			text += lost_creates ? std::string(one ? ". It may exist in Jira: do not run it"
 			                                       : ". They may exist in Jira: do not run them") +
 			                           " again before you have looked for commit " + options.commit_id
+			        : lost_file  ? ": " + LookForFile(*lost_file) + ", as that would attach it a second time"
 			                     : std::string(one ? ": check the issue before you run it again"
 			                                       : ": check the issues before you run them again");
 			return Redacted(text + (others.empty() ? "" : ". Of the others, " + Listed(others)) + SEE);

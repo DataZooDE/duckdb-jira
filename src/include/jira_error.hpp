@@ -37,6 +37,9 @@ using FieldLabels = std::map<std::string, std::string>;
 //! All messages in one line; never empty.
 std::string DescribeError(const JiraError &error, const FieldLabels &labels = {});
 
+//! As one line of clean UTF-8, cut after 300 bytes. Remove credentials first: nobody knows half a token.
+std::string OneLine(const std::string &text);
+
 //! "Jira 400 on POST /rest/api/3/issue: ..."
 std::string FormatError(const JiraError &error, const std::string &method, const std::string &path,
                         const FieldLabels &labels = {});

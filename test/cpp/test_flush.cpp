@@ -176,7 +176,7 @@ Reply Answer(int status, const std::string &body = "", LoginVerdict login = Logi
 	reply.kind = Reply::Kind::ANSWERED;
 	reply.http_status = status;
 	reply.body = body;
-	reply.json = !body.empty() && body[0] == '{';
+	reply.json = !body.empty() && (body[0] == '{' || body[0] == '[');
 	reply.login = login;
 	return reply;
 }
@@ -219,8 +219,8 @@ std::string Join(const std::vector<std::string> &parts) {
 
 //! "READ 1,2 [project,updated]", with the seq of the changes.
 std::string Line(const Step &step, const Flush &flush) {
-	static const char *const names[] = {"LOGIN",     "RIGHTS",       "PROJECT",      "READ",       "WAYS", "SEND",
-	                                    "READ_BACK", "READ_MARKERS", "FIND_CREATED", "FIND_CHILD", "DONE"};
+	static const char *const names[] = {"LOGIN",     "RIGHTS",       "PROJECT",      "READ",       "WAYS",     "SEND",
+	                                    "READ_BACK", "READ_MARKERS", "FIND_CREATED", "FIND_CHILD", "DOWNLOAD", "DONE"};
 	std::string out = step.wait ? "after " + std::to_string(step.wait) + " " : "";
 	out += names[static_cast<int>(step.kind)];
 	std::vector<std::string> changes;
@@ -231,6 +231,7 @@ std::string Line(const Step &step, const Flush &flush) {
 	out += step.project_id.empty() ? "" : " " + step.project_id;
 	out += step.project_ids.empty() ? "" : " in " + Join(step.project_ids) + " " + std::to_string(step.minutes) + "m";
 	out += step.page_token.empty() ? "" : " page " + step.page_token;
+	out += step.attachment_id.empty() ? "" : " " + step.attachment_id + " of " + std::to_string(step.max_bytes);
 	out += step.start_at ? " from " + std::to_string(step.start_at) : "";
 	out += step.fields.empty() ? "" : " [" + Join(step.fields) + "]";
 	return out + (step.silent ? " silent" : "") + (step.look_again ? " look_again" : "");
@@ -252,6 +253,7 @@ struct Play {
 		options.site = "acme.atlassian.net";
 		options.projects.ids = {"10000"};
 		options.projects.keys = {"SUP"};
+		options.account_id = "me";
 		options.notify_users = true; // most tests are not about mails
 		return options;
 	}
@@ -323,6 +325,7 @@ TEST_CASE("the names of the log", "[flush]") {
 	CHECK(std::string(OpName(ChangeOp::COMMENT)) == "insert");
 	CHECK(std::string(OpName(ChangeOp::WORKLOG)) == "insert");
 	CHECK(std::string(OpName(ChangeOp::LINK)) == "insert");
+	CHECK(std::string(OpName(ChangeOp::UPLOAD)) == "upload");
 	CHECK(std::string(StatusName(Status::PENDING)).empty());
 	CHECK(std::string(StatusName(Status::UNKNOWN)) == "unknown");
 	CHECK(std::string(VerificationName(Verification::NONE)).empty());
@@ -1526,6 +1529,376 @@ TEST_CASE("a link and a delete of one of its ends in one COMMIT", "[flush][link]
 		play.Rest();
 		CHECK(play.Outcomes() == "applied unverifiable,unknown");
 		CHECK(play.C(1).error_message == "not read back: it is not known whether this COMMIT has deleted SUP-" + end);
+	}
+}
+
+// ---- files
+
+StagedChange Upload(const std::string &number, const std::string &bytes = "<a/>", const std::string &name = "a.xml") {
+	auto c = Change(ChangeOp::UPLOAD, number);
+	c.table = "uploads";
+	c.filename = c.summary = name;
+	c.media_type = "text/xml";
+	auto content = std::make_shared<FileContent>();
+	content->bytes = bytes;
+	c.content = content;
+	return c;
+}
+
+std::string File(const std::string &id, const std::string &name = "a.xml", size_t size = 4,
+                 const std::string &account = "me") {
+	return R"({"id":")" + id + R"(","filename":")" + name + R"(","author":{"accountId":")" + account + R"("},"size":)" +
+	       std::to_string(size) + "}";
+}
+
+std::string FilesOf(const std::string &number, const std::vector<std::string> &files) {
+	return Issue(number, R"("attachment":[)" + Joined(files) + "]");
+}
+
+TEST_CASE("an upload that is lost before Jira has it stays unknown", "[flush][upload]") {
+	Play play({Upload("7")});
+	play.Login();
+	for (auto step = play.flush.Next(play.now); step.kind != Kind::DONE; step = play.flush.Next(play.now)) {
+		play.now += step.wait + 100;
+		play.flush.Done(step, step.kind == Kind::SEND ? Lost() : Answer(200, Issues({FilesOf("7", {})})), play.now);
+	}
+	CHECK(play.Outcomes() == "unknown");
+}
+
+const std::string LOOK_FILES = " [project,attachment]", FILES_AGAIN = "READ_BACK 1 [attachment]";
+
+Reply Files(const std::string &number, const std::vector<std::string> &files) {
+	return Answer(200, Issues({FilesOf(number, files)}));
+}
+
+Reply Content(const std::string &bytes) {
+	auto reply = Answer(200, bytes);
+	reply.json = false;
+	return reply;
+}
+
+TEST_CASE("an upload is verified by its answer", "[flush][upload]") {
+	Play play({Upload("7")});
+	play.Login().On("READ 1" + LOOK_FILES, Files("7", {File("4")}));
+	SECTION("as sent") {
+		play.On("SEND 1 look_again", Answer(200, "[" + File("5") + "]")).End();
+		CHECK(play.Outcomes() == "applied matched");
+		CHECK((play.C(1).child_id == "5" && play.C(1).http_status == 200 && play.C(1).mailed == Mailed::YES));
+		CHECK(play.C(1).error_message.empty());
+		CHECK(play.flush.ErrorText(true).empty());
+		CHECK(play.flush.TouchedIssues() == std::vector<std::string> {"1007"});
+	}
+	SECTION("under another name") {
+		play.On("SEND 1 look_again", Answer(200, "[" + File("5", "a (1).xml") + "]")).End();
+		CHECK(play.Outcomes() == "applied different");
+		CHECK(play.C(1).child_id == "5");
+		CHECK(play.C(1).error_message == "Jira stored something else than was sent for filename");
+		CHECK(play.C(1).error_detail == R"([{"field":"filename","sent":"a.xml","stored":"a (1).xml"}])");
+		CHECK(play.flush.ErrorText(false).empty());
+		CHECK(play.flush.ErrorText(true) ==
+		      "Jira stored 1 of 1 changes differently than sent; it stays applied, do not run it again" + SEE);
+	}
+	SECTION("cut off, or by somebody else") {
+		play.On("SEND 1 look_again", Answer(200, "[" + File("5", "a.xml", 3, "you") + "]")).End();
+		CHECK(play.C(1).error_message == "Jira stored something else than was sent for size, author");
+	}
+	SECTION("only the id") {
+		play.On("SEND 1 look_again", Answer(200, R"([{"id":"5"}])")).End();
+		CHECK(play.Outcomes() == "applied unverifiable");
+		CHECK(play.C(1).child_id == "5");
+	}
+}
+
+TEST_CASE("without our account an upload is made, but its author cannot be checked", "[flush][upload]") {
+	auto options = Play::Options();
+	options.account_id.clear();
+	Play play({Upload("7")}, options);
+	play.Login().On("READ 1" + LOOK_FILES, Files("7", {}));
+	SECTION("made") {
+		play.On("SEND 1 look_again", Answer(200, "[" + File("5") + "]")).End();
+		CHECK(play.Outcomes() == "applied unverifiable");
+	}
+	SECTION("lost: nothing can be proven, so nothing is asked") {
+		play.On("SEND 1 look_again", Lost()).End();
+		CHECK(play.Outcomes() == "unknown");
+		CHECK(play.C(1).error_message ==
+		      "the connection was closed; it may be in Jira: look for 'a.xml' among the attachments of SUP-7 before "
+		      "you run it again; it could not be looked for: the account of the login is not known");
+	}
+}
+
+TEST_CASE("an upload is sent only after a look at its issue", "[flush][upload]") {
+	Play play({Upload("7"), Upload("8")});
+	play.Login();
+	const std::string look = "READ 1" + LOOK_FILES;
+	SECTION("a list that is missing or malformed is not an empty one") {
+		for (std::string files :
+		     {R"("summary":"x")", R"("attachment":null)", R"("attachment":{})", R"("attachment":[7])",
+		      R"("attachment":[{"filename":"a.xml"}])", R"("attachment":[{"id":""}])"}) {
+			INFO(files);
+			Play other({Upload("7"), Upload("8")});
+			other.Login().On(look, Answer(200, Issues({Issue("7", files)}))).End();
+			CHECK(other.Outcomes() == "skipped,skipped");
+			CHECK(other.C(1).error_message == "not sent: Jira could not read SUP-7: its attachments cannot be read");
+			CHECK(other.C(2).error_message == "not sent: the COMMIT stopped, as SUP-7 could not be read");
+		}
+	}
+	SECTION("gone: the others go on") {
+		play.On(look, Answer(200, Issues({}))).On("READ 2" + LOOK_FILES, Files("8", {}));
+		CHECK(play.C(1).error_message == "not sent: SUP-7 is gone, or this login may no longer see it");
+		CHECK((play.C(1).held_back && play.C(1).mailed == Mailed::NO));
+	}
+	SECTION("again after a 429") {
+		play.On(look, Files("7", {}))
+		    .On("SEND 1 look_again", Busy())
+		    .On("after 1000 " + look, Files("7", {File("4")}))
+		    .On("SEND 1 look_again", Lost())
+		    .On(FILES_AGAIN, Files("7", {File("4")})); // of a colleague's program with our login, in the pause
+		CHECK(play.Rest().empty());
+		CHECK(play.Outcomes() == "unknown,skipped");
+	}
+	SECTION("outside PROJECTS") {
+		play.On(look, Answer(200, Issues({InHr("7")})));
+		CHECK(play.Rest().empty());
+		// its files were not in the answer
+		CHECK(play.C(1).error_message == "not sent: Jira could not read SUP-7: its attachments cannot be read");
+	}
+}
+
+TEST_CASE("an issue that moved gets no file", "[flush][upload]") {
+	const std::string look = "READ 1" + LOOK_FILES;
+	SECTION("outside PROJECTS") {
+		Play play({Upload("7")});
+		play.Login()
+		    .On(look, Answer(200, Issues({R"({"id":"1007","key":"HR-9","fields":{"project":{"id":"10002",)"
+			                              R"("key":"HR"},"attachment":[]}})"})))
+		    .End();
+		CHECK(play.C(1).error_message == "not sent: SUP-7 is now in project HR");
+		CHECK((play.C(1).held_back && play.Outcomes() == "rejected"));
+	}
+	SECTION("to another project: there may be customers") {
+		auto upload = Upload("7");
+		upload.seen.project_id = "10001"; // where the statement saw it
+		Play play({upload});
+		play.Login().On(look, Files("7", {})).End();
+		CHECK(play.C(1).error_message == "not sent: SUP-7 is now in project SUP, where a new file may be shown to a "
+		                                 "customer. If it may, send only this file again");
+		CHECK((play.C(1).held_back && play.Outcomes() == "rejected"));
+	}
+}
+
+TEST_CASE("each answer to an upload", "[flush][upload][answers]") {
+	struct Case {
+		Reply reply;
+		std::string outcome, message;
+	};
+	const auto unnamed = LoginVerdict::NOT_KNOWN;
+	const std::string html = "expected JSON, got HTML (a wrong site address, a login page or a proxy?)",
+	                  too_large = "Maximum upload size exceeded",
+	                  problem = R"({"title":"Payload Too Large","detail":"Maximum upload size exceeded"})",
+	                  look = "; it may be in Jira: look for 'a.xml' among the attachments of SUP-7 before you run it "
+	                         "again";
+	std::vector<Case> cases = {
+	    {Answer(200, "[]"), "unknown", "Jira's answer 200 does not show the change" + look},
+	    {Answer(200, "{}"), "unknown", "Jira's answer 200 does not show the change" + look},
+	    {Answer(200, "[{}]"), "unknown", "Jira's answer 200 does not show the change" + look},
+	    {Answer(200, "[" + File("5") + "," + File("6") + "]"), "unknown",
+		 "Jira's answer 200 does not show the change" + look},
+	    {Answer(201, "[" + File("5") + "]"), "unknown", "Jira's answer 201 does not show the change" + look},
+	    {Answer(204), "unknown", "Jira's answer 204 does not show the change" + look},
+	    {Answer(200, PAGE_OF_A_PROXY), "unknown", "Jira answered 200: " + html + look},
+	    {Answer(413, PAGE_OF_A_PROXY), "unknown", "Jira answered 413: " + html + look},
+	    {Answer(413, too_large, unnamed), "unknown", "Jira answered 413: " + too_large + look},
+	    {Answer(413, problem, unnamed), "unknown", "Jira answered 413: Payload Too Large: " + too_large + look},
+	    {Answer(413, too_large, LoginVerdict::DEAD), "unknown", "Jira answered 413: " + too_large + look},
+	    {Answer(401, "Who?"), "unknown", "Jira answered 401: Who?" + look},
+	    {Answer(403, "No"), "unknown", "Jira answered 403: No" + look},
+	    {Answer(302), "unknown", "Jira answered 302: status 302 with an empty body" + look},
+	    {Answer(503, Refusal("Down")), "unknown", "Jira answered 503: Down" + look},
+	    {Answer(401, Refusal("Who?")), "skipped", "not sent: Jira no longer accepts the login of secret 'j'"},
+	    {Answer(429, Refusal("Later")), "skipped", "not sent: Jira answered 429: Later"},
+	    {NotSent(), "skipped", "not sent: the connection was refused"},
+	    {Answer(403, Refusal("You may not.")), "rejected", "You may not."},
+	    {Answer(413, too_large), "rejected", too_large},
+	    {Answer(413, problem), "rejected", "Payload Too Large: " + too_large},
+	    {Answer(400, "The name\r\n is \x01 too long "), "rejected", "The name is too long"},
+	    {Answer(404, "XSRF check failed"), "rejected", "XSRF check failed"},
+	    {Answer(404, Refusal(GONE)), "rejected", GONE},
+	    {Answer(400), "rejected", "status 400 with an empty body"},
+	    {Answer(400, "{}"), "rejected", "status 400 without a message"},
+	};
+	auto options = Play::Options();
+	options.max_retries = 0;
+	for (auto &c : cases) {
+		INFO(c.reply.http_status << " " << c.reply.body);
+		Play play({Upload("7")}, options);
+		play.Login().On("READ 1" + LOOK_FILES, Files("7", {})).On("SEND 1 look_again", c.reply);
+		CHECK(play.Rest().empty());
+		CHECK(play.Outcomes() == c.outcome);
+		CHECK(play.C(1).error_message == c.message);
+		CHECK(play.C(1).http_status == c.reply.http_status);
+		CHECK_FALSE(play.C(1).held_back);
+	}
+}
+
+TEST_CASE("what Jira says about a file is short and holds no token", "[flush][upload][texts]") {
+	auto options = Play::Options();
+	options.redact = [](const std::string &text) {
+		auto out = text;
+		for (size_t at; (at = out.find("s3cret-token")) != std::string::npos;) {
+			out.replace(at, 12, "***");
+		}
+		return out;
+	};
+	const std::string filler(294, 'x');
+	for (auto &body : {filler + "s3cret-token and more", R"({"detail":")" + filler + R"(s3cret\u002dtoken and more"})",
+	                   Refusal(filler + R"(s3cret\u002dtoken and more)")}) {
+		Play play({Upload("7")}, options);
+		play.Login().On("READ 1" + LOOK_FILES, Files("7", {})).On("SEND 1 look_again", Answer(413, body)).End();
+		CHECK(play.C(1).error_message == filler + "*** an...");
+	}
+}
+
+TEST_CASE("a lost upload", "[flush][upload][settle]") {
+	Play play({Upload("7"), Upload("8")});
+	play.Login().On("READ 1" + LOOK_FILES, Files("7", {File("4")})).On("SEND 1 look_again", Lost());
+	const std::string load = "DOWNLOAD 1 5 of 4", again = "after 2000 " + FILES_AGAIN;
+	const std::string lost = "the connection was closed; ", ours = "a new file on SUP-7 has its name and size";
+	const std::string look = lost + "it may be in Jira: look for 'a.xml' among the attachments of SUP-7 before you run "
+	                                "it again";
+	SECTION("Jira had it") {
+		play.On(FILES_AGAIN, Files("7", {File("4")}))
+		    .On(again, Files("7", {File("4"), File("5")}))
+		    .On(load, Content("<a/>"))
+		    .End();
+		CHECK(play.Outcomes() == "applied matched,skipped");
+		CHECK((play.C(1).child_id == "5" && play.C(1).mailed == Mailed::YES));
+		CHECK(play.C(1).error_message == lost + "a new file on SUP-7 has its name, size and content");
+	}
+	SECTION("it was there before, or is somebody else's") {
+		play.On(FILES_AGAIN, Files("7", {File("4"), File("5", "a.xml", 4, "you"), File("6", "b.xml"),
+		                                 File("8", "a.xml", 5), R"({"id":"9","filename":"a.xml","size":4})"}));
+		CHECK(play.Rest().empty());
+		CHECK(play.Outcomes() == "unknown,skipped");
+		CHECK(play.C(1).error_message == look);
+		CHECK((play.C(1).child_id.empty() && play.C(1).mailed == Mailed::NOT_KNOWN));
+		CHECK(play.flush.ErrorText(true) ==
+		      "The outcome of 1 change is unknown (the connection was closed): look for 'a.xml' among the attachments "
+		      "of SUP-7 before you run it again, as that would attach it a second time. Of the others, 1 was skipped "
+		      "(not sent)" +
+		          SEE);
+	}
+	SECTION("other bytes") {
+		play.On(FILES_AGAIN, Files("7", {File("5")})).On(load, Content("<b/>")).End();
+		CHECK(play.Outcomes() == "unknown,skipped");
+		CHECK(play.C(1).error_message ==
+		      lost + ours + ", but another content: look at the attachments of SUP-7 before you run it again");
+		CHECK(play.C(1).child_id.empty());
+	}
+	SECTION("several") {
+		play.On(FILES_AGAIN, Files("7", {File("5"), File("6")})).End();
+		CHECK(play.Outcomes() == "unknown,skipped");
+		CHECK(play.C(1).error_message ==
+		      lost + "2 new files on SUP-7 have its name and size: look at them before you run it again");
+	}
+	SECTION("the download fails, and works later") {
+		play.On(FILES_AGAIN, Files("7", {File("5")}))
+		    .On(load, Answer(503, Refusal("Down")))
+		    .On(again, Files("7", {File("5")}))
+		    .On(load, Content("<a/>"))
+		    .End();
+		CHECK(play.Outcomes() == "applied matched,skipped");
+	}
+	SECTION("the download never works") {
+		struct Case {
+			Reply reply;
+			std::string why;
+		};
+		for (auto &c : std::vector<Case> {
+		         {Lost(), "the connection was closed"},
+		         {NotSent(), "the connection was refused"},
+		         {Answer(404, Refusal("Gone")), "Jira answered 404: Gone"},
+		         {Content("<a/"), "Jira's answer 200 does not bring all of it"}, // and the text shows no content
+		         {Answer(303), "Jira's answer 303 does not bring all of it"},
+		         {Answer(206, "<a/>"), "Jira's answer 206 does not bring all of it"}}) {
+			Play other({Upload("7")});
+			other.Login().On("READ 1" + LOOK_FILES, Files("7", {})).On("SEND 1 look_again", Lost());
+			int downloads = 0;
+			for (auto step = other.flush.Next(other.now); step.kind != Kind::DONE; step = other.flush.Next(other.now)) {
+				REQUIRE((step.kind == Kind::DOWNLOAD || step.kind == Kind::READ_BACK));
+				CHECK(step.until == 5000 + 300 + 30000);
+				downloads += step.kind == Kind::DOWNLOAD;
+				other.now += step.wait + 100;
+				other.flush.Done(step, step.kind == Kind::DOWNLOAD ? c.reply : Files("7", {File("5")}), other.now);
+			}
+			CHECK((downloads > 3 && downloads < 12));
+			CHECK(other.Outcomes() == "unknown");
+			CHECK(other.C(1).error_message ==
+			      lost + ours + ", but it could not be compared (" + c.why + "): look at it before you run it again");
+		}
+	}
+	SECTION("a list that cannot be read is not one without the file") {
+		play.On(FILES_AGAIN, Answer(200, Issues({Issue("7")})))
+		    .On(again, Files("7", {File("5"), "7"}))
+		    .On("after 4000 " + FILES_AGAIN, Files("7", {File("5")}))
+		    .On(load, Content("<a/>"))
+		    .End();
+		CHECK(play.Outcomes() == "applied matched,skipped");
+	}
+	SECTION("cancelled while looking: it is looked for all the same") {
+		play.On(FILES_AGAIN, Files("7", {File("5")})).On(load, Stopped());
+		play.On(again, Files("7", {File("5")}));
+		SECTION("once") {
+			play.On(load, Content("<a/>")).End();
+			CHECK(play.Outcomes() == "applied matched,skipped");
+		}
+		SECTION("twice") {
+			play.On(load, Stopped()).End();
+			CHECK(play.Outcomes() == "unknown,skipped");
+		}
+	}
+	SECTION("the login dies") {
+		play.On(FILES_AGAIN, Files("7", {File("5")})).On(load, Answer(401, "", LoginVerdict::DEAD)).End();
+		CHECK(play.Outcomes() == "unknown,skipped");
+	}
+}
+
+TEST_CASE("an empty file is compared like any other", "[flush][upload][settle]") {
+	Play play({Upload("7", "")});
+	play.Login().On("READ 1" + LOOK_FILES, Files("7", {})).On("SEND 1 look_again", Lost());
+	play.On(FILES_AGAIN, Files("7", {File("5", "a.xml", 0)})).On("DOWNLOAD 1 5 of 0", Content("")).End();
+	CHECK(play.Outcomes() == "applied matched");
+}
+
+TEST_CASE("two equal uploads to one issue", "[flush][upload]") {
+	Play play({Upload("7"), Upload("7")});
+	play.Login().On("READ 1" + LOOK_FILES, Files("7", {}));
+	const std::string look = "READ 2" + LOOK_FILES, files = "READ_BACK 2 [attachment]";
+	SECTION("the second is lost: the first one's file does not stand for it") {
+		play.On("SEND 1 look_again", Answer(200, "[" + File("5") + "]"));
+		play.On(look, Files("7", {})); // Jira does not show the first one yet
+		play.On("SEND 2 look_again", Lost()).On(files, Files("7", {File("5")}));
+		SECTION("and never comes") {
+			CHECK(play.Rest().empty());
+			CHECK(play.Outcomes() == "applied matched,unknown");
+		}
+		SECTION("and comes") {
+			play.On("after 2000 " + files, Files("7", {File("5"), File("6")}))
+			    .On("DOWNLOAD 2 6 of 4", Content("<a/>"))
+			    .End();
+			CHECK(play.Outcomes() == "applied matched,applied matched");
+			CHECK((play.C(1).child_id == "5" && play.C(2).child_id == "6"));
+			CHECK(play.flush.ErrorText(true).empty());
+		}
+	}
+	SECTION("the first is refused: the second is skipped") {
+		play.On("SEND 1 look_again", Answer(413, "Maximum upload size exceeded")).End();
+		CHECK(play.Outcomes() == "rejected,skipped");
+		CHECK(play.C(2).error_message == "not sent: an earlier change of SUP-7 was not applied");
+		CHECK(play.flush.ErrorText(false) ==
+		      "Jira rejected 1 of 2 changes; none was applied and 1 was skipped (not sent). First rejected: upload of "
+		      "'a.xml' to SUP-7: Maximum upload size exceeded" +
+		          SEE);
 	}
 }
 

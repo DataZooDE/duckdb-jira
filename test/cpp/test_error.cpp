@@ -41,6 +41,11 @@ TEST_CASE("other shapes of errors", "[error]") {
 	      "invalid_grant: Token expired");
 	CHECK(DescribeError(ParseError(400, R"(["You are requesting to load too many issues.",5,"Second."])")) ==
 	      "You are requesting to load too many issues. Second."); // issue/bulkfetch
+	CHECK(DescribeError(ParseError(413, R"({"type":"about:blank","title":"Payload Too Large","status":413,)"
+	                                    R"("detail":"Maximum upload size exceeded"})")) ==
+	      "Payload Too Large: Maximum upload size exceeded"); // application/problem+json
+	CHECK(DescribeError(ParseError(404, R"({"title":"Not Found"})")) == "Not Found");
+	CHECK(DescribeError(ParseError(404, R"({"title":7,"detail":"No such file"})")) == "No such file");
 	CHECK(DescribeError(ParseError(500, "")) == "status 500 with an empty body");
 	CHECK(DescribeError(ParseError(500, "{}")) == "status 500 without a message");
 	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[],"errors":{}})")) == "status 400 without a message");

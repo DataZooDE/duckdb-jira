@@ -37,8 +37,9 @@ ErrorKind KindFor(int status) {
 	}
 }
 
-//! A body that is not JSON, as one line of clean UTF-8.
-std::string Snippet(const std::string &body) {
+} // namespace
+
+std::string OneLine(const std::string &body) {
 	std::string out;
 	bool gap = false;
 	for (size_t pos = 0; pos < body.size();) {
@@ -57,8 +58,6 @@ std::string Snippet(const std::string &body) {
 	}
 	return out;
 }
-
-} // namespace
 
 void ReadErrorCollection(yyjson_val *value, JiraError &error) {
 	size_t i, n;
@@ -90,7 +89,7 @@ JiraError ParseError(int http_status, const std::string &body) {
 		if (first != std::string::npos && body[first] == '<') {
 			e.kind = ErrorKind::NOT_JSON;
 			e.messages.push_back("expected JSON, got HTML (a wrong site address, a login page or a proxy?)");
-		} else if (auto text = Snippet(body); !text.empty()) {
+		} else if (auto text = OneLine(body); !text.empty()) {
 			e.messages.push_back(text);
 		}
 		return e;
@@ -102,6 +101,11 @@ JiraError ParseError(int http_status, const std::string &body) {
 		const auto text = oauth.empty() ? JsonText(root, "message") : oauth + (detail.empty() ? "" : ": ") + detail;
 		if (!text.empty()) {
 			e.messages.push_back(text);
+			return e;
+		}
+		const auto title = JsonText(root, "title"), more = JsonText(root, "detail"); // application/problem+json
+		if (!title.empty() || !more.empty()) {
+			e.messages.push_back(title + (title.empty() || more.empty() ? "" : ": ") + more);
 		}
 	}
 	return e;
