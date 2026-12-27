@@ -119,14 +119,18 @@ FROM jira_attachment_content('j', 'SUP-2', filename := '*.XML');
 - `filename` is a glob (`*`, `?`, `[...]`) without regard to case, or the name as it is, such as `scan [1].pdf`.
 - `ids` takes only these files. With `filename` too, both must hold. An id that no file of the issues has is an error.
 - `[]` gives no row. A NULL is an error, never "no filter": `coalesce(..., [])` where a lookup may find nothing.
-- An issue that does not exist, or is outside `PROJECTS`, is an error. A moved issue answers to its old key.
+- An issue that does not exist, or is outside `PROJECTS`, is an error. A moved issue answers to its old key. An issue that
+  leaves `PROJECTS` while its files are downloaded gives fewer rows, without an error.
+
+To find files, filter on `filename` (`filename ILIKE '%.xml'`), not on `mime_type`. That is what the uploader said, or NULL: an
+XML file that this extension uploaded is `text/xml`, one from another program often `application/xml`.
 
 The files that a query found, across issues, need one variable:
 
 <!-- runs -->
 ```sql
-SET VARIABLE f = (SELECT {'issues': list(DISTINCT issue_key), 'ids': list(id)}
-                  FROM j.attachments WHERE project_key = 'SUP' AND mime_type = 'application/pdf');
+SET VARIABLE f = (SELECT {'issues': coalesce(list(DISTINCT issue_key), []), 'ids': coalesce(list(id), [])}
+                  FROM j.attachments WHERE project_key = 'SUP' AND filename ILIKE '%.pdf');
 ```
 
 ```sql
@@ -141,11 +145,11 @@ SELECT issue_key, filename FROM jira_attachment_content('j', getvariable('f').is
 └───────────┴────────────┘
 ```
 
-Functions that take a path, such as `read_csv`, read a file that `COPY` wrote. For many files, partition by `id`: then no
-name that a stranger chose becomes a path (`inbox/id=10001/data_0.blob`).
+Functions that take a path, such as `read_csv`, read a file that `COPY` wrote. `COPY ... (FORMAT blob)` writes all rows
+into **one** file, and Jira allows several files with one name on an issue. So take one file by its id:
 
 ```sql
-COPY (SELECT content FROM jira_attachment_content('j', 'SUP-2', filename := 'pressures.csv'))
+COPY (SELECT content FROM jira_attachment_content('j', 'SUP-2', ids := ['10001']))
 TO 'pressures.csv' (FORMAT blob);
 SELECT pump, bar FROM read_csv('pressures.csv') ORDER BY pump;
 ```
@@ -160,10 +164,31 @@ SELECT pump, bar FROM read_csv('pressures.csv') ORDER BY pump;
 └───────┴─────┘
 ```
 
+For many files, partition by `id`: each gets a folder of its own (`inbox/id=10001/data_0.blob`), and no name that a
+stranger chose becomes a path. Keep a list of what the ids stand for:
+
 <!-- runs -->
 ```sql
+CREATE TABLE saved AS SELECT id, issue_key, filename FROM j.attachments WHERE issue_key IN ['SUP-2', 'SUP-5'];
 COPY (SELECT id, content FROM jira_attachment_content('j', ['SUP-2', 'SUP-5']))
 TO 'inbox' (FORMAT blob, PARTITION_BY (id), OVERWRITE_OR_IGNORE);
+```
+
+```sql
+SELECT s.issue_key, s.filename, octet_length(f.content) AS bytes
+FROM read_blob('inbox/**') f JOIN saved s ON s.id = regexp_extract(f.filename, 'id=(\d+)', 1)
+ORDER BY s.id;
+```
+
+```text
+┌───────────┬───────────────┬───────┐
+│ issue_key │   filename    │ bytes │
+├───────────┼───────────────┼───────┤
+│ SUP-2     │ pressures.csv │ 51    │
+│ SUP-2     │ invoice.xml   │ 141   │
+│ SUP-5     │ log.txt       │ 10    │
+│ SUP-5     │ log.txt       │ 11    │
+└───────────┴───────────────┴───────┘
 ```
 
 What it costs:
@@ -173,8 +198,8 @@ What it costs:
 - `jira_attachment_content` takes a request for each 100 issues given, and one for each file whose bytes are read. With
   `PROJECTS` one more for each file, to see that its issue is still in them.
 - A file that a `WHERE` on another column leaves out is not asked for. Without `content` in the query, none is.
-- Up to `jira_max_streams` files are under way at a time, and no more are held. What a query keeps of them is DuckDB's
-  memory, as for any table.
+- Up to `jira_max_streams` files are downloaded at a time, only as far as the memory limit allows. What a query keeps of
+  them is DuckDB's memory, as for any table.
 - A file longer than `jira_max_attachment_bytes` is refused before anything is downloaded; the error says which `SET`
   would read it.
 - The bytes are those that Jira has: nothing is converted or repaired.
@@ -219,7 +244,7 @@ SELECT seq, table_name, op, key, status, verification FROM jira_last_commit() OR
 | `unknown` | the answer was lost and the change was not found within 30 seconds. Look into Jira before you run it again |
 
 `verification` compares what Jira stored with what was sent: `matched`, `different` or `unverifiable`. `may_have_mailed` says whether Jira
-may have sent mails: new issues, comments, new statuses, links and deletes have no silent way.
+may have sent mails: new issues, comments, new statuses, links, files and deletes have no silent way.
 
 What is different from a database:
 
@@ -311,6 +336,28 @@ SELECT key, summary AS filename, status, verification FROM jira_last_commit() OR
 └───────┴──────────┴─────────┴──────────────┘
 ```
 
+A report of a query as a CSV file: `COPY` writes it, `read_blob` reads it back.
+
+<!-- runs -->
+```sql
+COPY (SELECT project.key AS project, status.category AS category, count(*) AS issues FROM j.issues GROUP BY ALL ORDER BY ALL)
+TO 'open-issues.csv';
+INSERT INTO w.uploads (issue_key, filename, content)
+SELECT 'DEV-4', parse_filename(filename), content FROM read_blob('open-issues.csv');
+```
+
+An invoice from a function that returns text (`VARCHAR`) or bytes (`BLOB`), such as those of `erpl_edi`, goes in as it is:
+
+<!-- not run: needs the extension erpl_edi and a table of yours -->
+```sql
+INSERT INTO w.uploads (issue_key, filename, content)
+SELECT issue_key, number || '.xml', to_xrechnung(b) FROM billing b;
+INSERT INTO w.uploads (issue_key, filename, content)
+SELECT issue_key, number || '.pdf', to_zugferd_pdf(b) FROM billing b;
+```
+
+A `JSON` value is refused, as DuckDB would take it apart: cast it, `content::VARCHAR`.
+
 Files from a folder. `parse_filename` takes the folders off, as Jira would write `_` for each `/`:
 
 <!-- not run: needs files of yours -->
@@ -319,25 +366,68 @@ INSERT INTO w.uploads (issue_key, filename, content)
 SELECT 'DEV-4', parse_filename(filename), content FROM read_blob('out/*.edi');
 ```
 
-Jira keeps two files with the same name. To run a batch again after a `COMMIT` that failed in part, leave out what is there:
+Jira keeps two files with the same name. To run a batch again after a `COMMIT` that failed in part, leave out what is
+there. Say `outbox` is your table of what should be attached; `RE-1.xml` is on `DEV-4` already:
 
-<!-- not run: needs a table of yours -->
+<!-- runs -->
 ```sql
+CREATE TABLE outbox AS SELECT * FROM (VALUES
+  ('dev-4', 'RE-1.xml', '<Invoice>1</Invoice>'),
+  ('DEV-4', 'RE-2.xml', '<Invoice>2</Invoice>')) t(issue_key, filename, xml);
+SET VARIABLE keys = (SELECT list(DISTINCT upper(issue_key)) FROM outbox);
 INSERT INTO w.uploads (issue_key, filename, content)
 SELECT o.issue_key, o.filename, o.xml
-FROM outbox o ANTI JOIN j.attachments a ON a.issue_key = o.issue_key AND a.filename = o.filename;
+FROM outbox o ANTI JOIN (FROM w.attachments WHERE issue_key IN getvariable('keys')) a
+ON a.issue_key = upper(o.issue_key) AND a.filename = o.filename;
 ```
+
+```sql
+SELECT key, summary AS filename, status FROM jira_last_commit();
+```
+
+```text
+┌───────┬──────────┬─────────┐
+│  key  │ filename │ status  │
+├───────┼──────────┼─────────┤
+│ DEV-4 │ RE-2.xml │ applied │
+└───────┴──────────┴─────────┘
+```
+
+`uploads` takes a key in lower case, `attachments.issue_key` holds it as Jira writes it: hence `upper`. The `WHERE` reads the
+lists of these issues only. A file with the same name but new content is left out, too.
+
+An issue that was moved to another project has a new key. `uploads` still takes the old one, but the join does not find
+it, and the file would be attached twice. Where that can happen, look up the ids once, keep them in the table, and use
+`issue_id`:
+
+<!-- runs -->
+```sql
+ALTER TABLE outbox ADD COLUMN issue_id VARCHAR;
+UPDATE outbox SET issue_id = i.id FROM (SELECT id, key FROM w.issues WHERE key IN getvariable('keys')) i
+WHERE i.key = upper(outbox.issue_key);
+SET VARIABLE ids = (SELECT list(DISTINCT issue_id) FROM outbox);
+INSERT INTO w.uploads (issue_id, filename, content)
+SELECT o.issue_id, o.filename, o.xml
+FROM outbox o ANTI JOIN (FROM w.attachments WHERE issue_id IN getvariable('ids')) a
+ON a.issue_id = o.issue_id AND a.filename = o.filename;
+```
+
+Jira's search is behind its data: an issue created seconds ago by somebody else may be missing from `attachments` of a
+project or of the whole site, and its files with it. A filter on `issue_key` or `issue_id` asks for the issues by name.
 
 - **Text is sent as UTF-8, bytes as they are.** But where your query puts both into one column itself, with `UNION ALL` or `CASE`,
   DuckDB makes bytes of the text first: it refuses `ü` and turns the four characters `\x41` into `A`. Write `encode(text)` there.
-- `mime_type` can be left out. Then the extension decides (`.xml`, `.csv`, `.json`, `.txt`, `.html`, `.pdf`, `.zip`, `.xlsx`, `.docx`, `.png`, `.jpg`),
-  else it is `text/plain` for text and `application/octet-stream` for bytes.
+- `mime_type` can be left out. Then the extension decides by the end of the name: `.xml` is `text/xml`, `.csv` `text/csv`, `.txt`
+  `text/plain`, `.html` `text/html`, `.json` `application/json`, `.pdf` `application/pdf`, `.zip` `application/zip`, `.png`
+  `image/png`, `.jpg` and `.jpeg` `image/jpeg`, `.xlsx` and `.docx` the types of Office. Else it is `text/plain` for text and
+  `application/octet-stream` for bytes.
 - A name that Jira would change is refused, and so is a file that is larger than the site allows.
 - If Jira refuses a file, the later files for that issue are `skipped`; those for other issues are sent.
 - One transaction holds 256 MB, in memory. Upload larger batches in several transactions.
 - Files are refused in projects that are not software or business projects, as comments are: a customer could see them.
-- If the answer to an upload is lost, the extension looks for a new file of yours with this name and size, and downloads it to compare
-  the bytes. It never sends a file twice. If it finds none, or several, the status is `unknown`.
+- If the answer to an upload is lost, the file counts as `applied` if exactly one new file of your login has its name, size and
+  bytes; else the status is `unknown`. It is never sent twice. Another program with the same login that attached the same file
+  at that moment cannot be told apart.
 - Ctrl-C waits for the file that is on its way. On a slow line that takes as long as the file does.
 - `uploads` cannot be read: the files are in `attachments`. The extension deletes no files. `jira_request` can, in a catalog with
   `ALLOW_DELETE`.

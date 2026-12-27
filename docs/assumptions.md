@@ -1,4 +1,4 @@
-# API assumptions J-1 … J-191: what has been checked
+# API assumptions J-1 … J-203: what has been checked
 
 What the extension and the mock take for granted about Jira Cloud. Each one has an id; tests carry it as
 `@pytest.mark.assumption("J-x")`. The contract suite (`mock/contract`) runs the same tests against the mock
@@ -86,7 +86,7 @@ except for the entries `env.*`, which are measurements and change from run to ru
 | J-44 | The bulk changelog takes at most 10 field ids; the error text is invented. | 10 are accepted, 11 are 400 (measured); the text is not recorded | `test_children.py` |
 | J-45 | Every answer to a logged-in request has `X-AACCOUNTID`, the account id of `/myself`, also an empty search; with a wrong token or without login it is missing (M-12). | Measured: search, `bulkfetch`, `/field`, `/jql/parse`, `/issue/<id>`, `/myself` (2026-12-25). `/project/search`: seen by `jira_sync` in the story `nightly_mirror`, which would end with an error without it. "Wrong" was a wrong token with an e-mail address that is no user's | `test_every_answer_of_a_login…` |
 | J-46 | Everybody an issue shows is in `/users/search`, with the same `displayName` (M-22). | Measured for **one person** only (assignee, reporter and creator of all test issues). Inactive users and customers **not checked** | none |
-| J-47 | A new comment, a new worklog, a transition and an edit move `updated`; an edit that stores the same value does not; a child that gets a parent or is edited leaves the parent's `updated` (M-9). | Measured. The new `updated` is exactly the `created` of a comment, and 5 to 9 ms after that of a worklog (8 of each), never before it. That a new parent leaves the parent's `updated` was seen again on 2026-12-25; whether it writes into the parent's history was not read (M-28). Comments and worklogs that are edited or deleted: J-72; links: J-63, J-73. Attachments, versions and sprints are **not checked** | `test_what_moves_updated`, `test_an_issue_is_never_older…` |
+| J-47 | A new comment, a new worklog, a transition and an edit move `updated`; an edit that stores the same value does not; a child that gets a parent or is edited leaves the parent's `updated` (M-9). | Measured. The new `updated` is exactly the `created` of a comment, and 5 to 9 ms after that of a worklog (8 of each), never before it. That a new parent leaves the parent's `updated` was seen again on 2026-12-25; whether it writes into the parent's history was not read (M-28). Comments and worklogs that are edited or deleted: J-72; links: J-63, J-73. An upload moves it (J-197); whether deleting a file does, and versions and sprints, are **not checked** | `test_what_moves_updated`, `test_an_issue_is_never_older…` |
 | J-48 | `PUT /issue/<id>?returnIssue=true` answers 200 with an issue that has only the edited fields (all of them for an empty edit), as they are stored; `returnIssue=false` is 204 (M-7). | Measured | `test_return_issue_answers…` |
 | J-49 | `properties` can be set with a create, an edit, a comment and a worklog. A search and `bulkfetch` return those named in `properties`; comments and worklogs only with `expand=properties`, never inside an issue (M-5). A search shows a new issue with its marker after about a second. | Measured (6 creates, 1.1 to 1.2 s) | `test_a_marker_in_the_properties` |
 | J-50 | `resolution IS EMPTY` is true exactly where `resolution` is null, also after a transition to Done and back (M-4). | Measured (team); depends on the workflow | `test_status_category_by_id…` |
@@ -204,6 +204,28 @@ search and not on a real account; "forum" is reports in Atlassian's community. T
 | J-190 | A login ends after 90 days without use. | documentation |
 | J-191 | A login ends after 365 days, however much it is used. | forum; the mock does not simulate it |
 | J-192 | `GET /priority/search` needs `manage:jira-configuration` at the gateway, the deprecated `GET /priority` only `read:jira-work`. | probe 2026-12-26 (M-14h) for the first; the second, Atlassian's OpenAPI document |
+
+## Files of issues (J-193 to J-203)
+
+Measured (team, 2026-12-27) on issues of the run, all deleted; **not** in a company-managed project, as a second user or through the
+gateway. The contract tests are `mock/contract/test_attachments_contract.py`, the mock's own `mock/tests/test_attachments.py`.
+
+| Id | Assumption | Status | Tests |
+|---|---|---|---|
+| J-193 | `GET attachment/content/<id>` answers 303 to another host; with `redirect=false` 200 with the bytes, their type and `X-AACCOUNTID`. Text comes packed with gzip for a client that takes it, and then without a length; unpacked it has `Content-Length`. `Range` gives 206. An HTML file comes as `text/html`. | Measured | `test_a_download_redirects_to_another_host_unless_told_not_to` |
+| J-194 | A missing file is a 404 in Jira's error form that names our account; a wrong login gets **403**, also in that form. | Measured | `test_a_missing_file_and_a_wrong_login` |
+| J-195 | `bulkfetch` with `attachment` brings a plain list without a total: all 115 of 115. The same in a search and in a single issue. It takes 100 issues at a time (J-66). The files of one upload are **not** in the order of their ids. | Measured | `test_the_field_is_a_plain_list_of_all_files` |
+| J-196 | An attachment has `id`, `filename`, `author`, `created`, `size`, `mimeType`, `content`, `self`: **not its issue**. | Measured | `test_a_file_does_not_name_its_issue` |
+| J-197 | An upload answers 200 with a list of the new files, seen at once in `bulkfetch`; it moves `updated` and is in the history as `Attachment`. The same name again makes a second file. | Measured | `test_an_upload_moves_updated_and_is_in_the_history` |
+| J-198 | Without `X-Atlassian-Token: no-check`: 404 with a text that is not JSON. | Measured | `test_without_the_header_an_upload_is_not_found` |
+| J-199 | Names, measured with raw bytes: `/ \ < > : \| ? *` and `"` become `_`; all else stays, also `&`, `%22`, umlauts, emoji and a tab. More than 255 characters: 400, text that is not JSON. The head of a part, with its line ends and the blank line, may have 512 bytes; more is a 413 `Maximum upload size exceeded`. Both name our account. A second `filename=` in the head is ignored. | Measured | `test_which_names_are_taken_and_how` |
+| J-200 | An empty file is taken. 60 files in one request: 413; 20 are taken. | Measured; where between 20 and 60 the limit is, is **not checked** | `test_an_empty_file_is_taken_and_sixty_files_are_not` |
+| J-201 | `attachment/meta` gives `{enabled, uploadLimit}`, 1 GiB there. | Measured | `test_the_site_says_how_large_a_file_may_be` |
+| J-202 | JQL `attachments IS NOT EMPTY` finds an issue 0.8 s after its first file. | Measured | `test_jql_knows_whether_an_issue_has_files` |
+| J-203 | A part without a type: the file has no `mimeType`. Jira does not guess. | Measured | `test_which_names_are_taken_and_how` |
+
+Open: the same behind the gateway (documented scopes: `read:jira-work`, `write:jira-work`), whether customers of a service desk
+see such a file, and whether deleting a file moves `updated`.
 
 ## Not covered
 

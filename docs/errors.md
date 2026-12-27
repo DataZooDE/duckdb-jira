@@ -233,9 +233,6 @@ Other messages:
 | `several Jira secrets for` | name one with `SECRET` in `ATTACH` |
 | `no field 'issuelinks'` | issue linking is switched off on the site, or your user may not see it; `links` has nothing to read |
 | `Jira's links of issue`, `Jira's link ... of issue` | Jira's answer could lose a link: run it again, and report it if it stays |
-| `Jira would store '...' as '...'` | a name for `uploads`: `parse_filename(filename)` for a path, `replace` for another character |
-| `this transaction would hold more than 256 MB` | upload [fewer files](reference.md#uploading-files) in one transaction |
-| `where the customer may see a new file` | files are not sent to service desks: attach it in Jira |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
 
 Errors of files ([files of issues](reference.md#files-of-issues)):
@@ -250,6 +247,21 @@ Errors of files ([files of issues](reference.md#files-of-issues)):
 | `is not there any more`, `its list says` | the file changed or went away while the statement ran: run it again |
 | `Jira's attachments of issue` | Jira's answer could lose a file: run it again, and report it if it stays. Attachments may be switched off on the site |
 | `attachments is not supported` | add a file with `INSERT INTO <catalog>.uploads`; delete one with `jira_request` in a catalog with `ALLOW_DELETE` |
+| `a value of DuckDB holds at most` | the file is too long to be read into DuckDB: leave it out with a `WHERE` on `size` |
+| `uploads only takes INSERT` | read `attachments`, or `jira_attachment_content` for the bytes |
+| `UPDATE uploads is not supported`, `DELETE FROM uploads is not supported` | Jira cannot change a file: delete it with `jira_request` in a catalog with `ALLOW_DELETE`, and insert it anew |
+| `MERGE and ON CONFLICT are not supported for uploads` | leave out the files that are there with an [anti-join](reference.md#uploading-files) |
+| `the files are known after COMMIT` | `RETURNING` is not supported: `SELECT id, key FROM jira_last_commit()` |
+| `needs issue_key or issue_id, filename, and content` | name the missing column, or filter out the rows where it is NULL |
+| `is not the key of an issue`, `is not the id of an issue`, `name two different issues` | correct `issue_key` or `issue_id` |
+| `Jira would store '...' as '...'` | a name for `uploads`: `parse_filename(filename)` for a path, `replace` for another character |
+| `the filename is empty`, `has a control character`, `not valid UTF-8`, `characters; Jira takes at most`, `bytes in UTF-8` | give the file a shorter or a clean name |
+| `is not a media type` | `mime_type` such as `application/xml`, without parameters, or leave it out |
+| `content is JSON` | cast it: `content::VARCHAR` |
+| `attachments are switched off on this site` | an administrator of Jira can switch them on |
+| `this site takes at most` | the file is larger than the site allows: leave it out, or have the limit raised |
+| `a transaction holds at most 256 MB`, `would hold more than 256 MB` | upload [fewer files](reference.md#uploading-files) in one transaction; one file over 256 MB cannot be uploaded from here |
+| `where the customer may see a new file`, `where a customer may see a new file`, `may be shown to a customer` | files are not sent to service desks: attach it in Jira |
 
 Errors of `jira_sync` begin with `jira_sync: `. When it refuses or fails, the copy is as it was
 ([keep a copy](mirror.md)):
