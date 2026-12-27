@@ -19,8 +19,6 @@ namespace jira {
 
 namespace {
 
-constexpr idx_t MAX_STAGED_BYTES = idx_t(256) << 20;
-
 idx_t Limit(ClientContext &context, const char *name) {
 	Value value;
 	duckdb_compat::TryGetContextSetting(context, name, value);
@@ -35,7 +33,8 @@ void CheckBytes(idx_t bytes) {
 }
 
 idx_t BytesOf(const StagedChange &change) {
-	auto bytes = sizeof(change) + change.summary.size();
+	auto bytes = sizeof(change) + change.summary.size() + change.filename.size() + change.media_type.size();
+	bytes += change.content ? change.content->bytes.size() : 0;
 	for (auto &field : change.fields) {
 		bytes += sizeof(field) + field.id.size() + field.label.size() + field.json.size() + field.names.size();
 	}
@@ -147,6 +146,11 @@ idx_t Staging::Room(ClientContext &context) const {
 	const idx_t held = In(context).staged.size() + changes.size();
 	const idx_t most = Limit(context, "jira_max_write_rows");
 	return held < most ? most - held : 0;
+}
+
+idx_t Staging::BytesLeft(ClientContext &context) const {
+	const auto held = In(context).staged_bytes + bytes;
+	return held < MAX_STAGED_BYTES ? MAX_STAGED_BYTES - held : 0;
 }
 
 bool Staging::TakesMore(ClientContext &context, ChangeOp op) {

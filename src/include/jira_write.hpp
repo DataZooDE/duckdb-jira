@@ -41,6 +41,9 @@ public:
 	idx_t rows = 0;    //!< that became `staged`: an UPDATE of a status can make several changes of one
 };
 
+//! Of the values of one transaction.
+constexpr idx_t MAX_STAGED_BYTES = idx_t(256) << 20;
+
 //! What a statement writes to, as it was when it was planned.
 struct WriteTarget {
 	Attached attached;
@@ -57,6 +60,8 @@ public:
 	const shared_ptr<Site> &Login(ClientContext &context);
 	//! How many more changes jira_max_write_rows allows: for rows that cost a request each.
 	idx_t Room(ClientContext &context) const;
+	//! How many bytes more the transaction can hold: for values that are large enough to look before they are copied.
+	idx_t BytesLeft(ClientContext &context) const;
 	//! False: jira_max_write_rows or jira_max_delete_rows is reached. The row is only counted, for the error of
 	//! CheckLimits, so it need not be made. All rows of a statement have the same `op`.
 	bool TakesMore(ClientContext &context, ChangeOp op = ChangeOp::INSERT);

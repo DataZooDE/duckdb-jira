@@ -30,6 +30,14 @@ std::string ProjectId(const std::string &id) {
 	return id;
 }
 
+std::string AttachmentId(const std::string &id) {
+	uint64_t number;
+	if (!ParseIssueId(id, number)) { // the same kind of number
+		throw std::invalid_argument("jira: not the id of an attachment");
+	}
+	return id;
+}
+
 const char *Silently(bool silent, const char *first) {
 	return !silent ? "" : first;
 }
@@ -68,6 +76,15 @@ public:
 			return body->Read(offset, data, size);
 		};
 		datazoo::http::ValidateRequest(request);
+		return request;
+	}
+
+	Request UploadSettings() const override {
+		return Send("GET", "/attachment/meta", "");
+	}
+	Request Download(const std::string &attachment_id, uint64_t max_bytes) const override {
+		auto request = Send("GET", "/attachment/content/" + AttachmentId(attachment_id) + "?redirect=false", "");
+		request.max_body_bytes = max_bytes;
 		return request;
 	}
 

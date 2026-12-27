@@ -30,6 +30,7 @@ struct TableSpec {
 	std::function<unique_ptr<FunctionData>(ClientContext &, const Attached &)> bind;
 	std::function<TableFunction()> function;
 	vector<string> rich_text; //!< columns that are JSON documents with RICH_TEXT 'adf'
+	string comment;           //!< of the table; empty: none
 
 	LogicalType TypeOf(idx_t column, RichText wanted) const {
 		const bool document =
@@ -45,8 +46,11 @@ void AddCommentTables(vector<TableSpec> &out);  // 4A comments, worklogs
 void AddChangelogTable(vector<TableSpec> &out); // 4B
 void AddStatusTable(vector<TableSpec> &out);    // jira_status_table.cpp
 void AddLinkTable(vector<TableSpec> &out);      // jira_link_table.cpp
+void AddUploadTable(vector<TableSpec> &out);    // jira_upload_table.cpp
 //! All of the above, collected once (jira_extension.cpp).
 const vector<TableSpec> &FixedTables();
+//! Throws if the table is uploads, which has nothing to read.
+void RefuseReading(const TableCatalogEntry &table);
 
 void RegisterSettings(ExtensionLoader &loader);
 void RegisterSecrets(ExtensionLoader &loader);            // 1C, jira_secret.cpp

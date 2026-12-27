@@ -23,6 +23,7 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
@@ -234,6 +235,9 @@ public:
 	    : SchemaCatalogEntry(catalog, info), attached(attached_p) {
 		for (auto &spec : FixedTables()) {
 			auto table = TableInfo(spec.name);
+			if (!spec.comment.empty()) {
+				table->comment = Value(spec.comment);
+			}
 			for (idx_t i = 0; i < spec.columns.size(); i++) {
 				table->columns.AddColumn(ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]),
 				                                          spec.TypeOf(i, attached.options.rich_text)));
@@ -518,6 +522,11 @@ private:
 		const auto name = duckdb_compat::Str(table.name);
 		if (IsChildTable(table)) {
 			const auto only = "Jira " + name + " can only be inserted here. ";
+			if (name == "uploads") {
+				throw BinderException(only + "Jira cannot change a file. To replace one, delete it and insert it anew: "
+				                             "jira_request('<catalog>', 'DELETE', '/rest/api/3/attachment/<id>'), in a "
+				                             "catalog with ALLOW_DELETE");
+			}
 			if (name == "links") { // Jira has no call that changes a link
 				throw BinderException(only + "To change one, delete it and insert it anew: jira_request('<catalog>', "
 				                             "'DELETE', '/rest/api/3/issueLink/<id>'), in a catalog with ALLOW_DELETE");
@@ -577,6 +586,12 @@ void CheckWrites(LogicalOperator &op) {
 	auto table = Written(op);
 	if (table && table->ParentCatalog().GetCatalogType() == "jira") {
 		static_cast<JiraCatalog &>(table->ParentCatalog()).CheckWrite(op);
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		table = op.Cast<LogicalGet>().GetTable();
+		if (table && table->ParentCatalog().GetCatalogType() == "jira") {
+			RefuseReading(*table);
+		}
 	}
 	for (auto &child : op.children) {
 		CheckWrites(*child);

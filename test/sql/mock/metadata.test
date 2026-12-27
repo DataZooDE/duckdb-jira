@@ -46,6 +46,7 @@ links
 projects
 sprints
 statuses
+uploads
 users
 versions
 worklogs
@@ -62,6 +63,7 @@ links	BASE TABLE
 projects	BASE TABLE
 sprints	BASE TABLE
 statuses	BASE TABLE
+uploads	BASE TABLE
 users	BASE TABLE
 versions	BASE TABLE
 worklogs	BASE TABLE

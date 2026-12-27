@@ -1,10 +1,11 @@
-// What INSERT INTO comments, worklogs and links stage (docs/design/writes.md). Every row names issues that exist: they
-// are read while staging, so that nothing is staged for an issue outside PROJECTS, and no comment for an issue whose
-// project may have customers.
+// What INSERT INTO comments, worklogs, links and uploads stage (docs/design/writes.md, attachments.md). Every row names
+// issues that exist: they are read while staging, so that nothing is staged for an issue outside PROJECTS, and no
+// comment or file for an issue whose project may have customers.
 #include "jira_write_children.hpp"
 
 #include "jira_answers.hpp"
 #include "jira_json.hpp"
+#include "jira_upload.hpp"
 #include "jira_write_api.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb_compat.hpp"
+#include "duckdb_compat/struct_vector.hpp"
 
 #include <algorithm>
 #include <map>
@@ -24,7 +26,9 @@ namespace jira {
 
 namespace {
 
-constexpr idx_t MOST_AT_A_TIME = 100; //!< of issue/bulkfetch
+constexpr idx_t MOST_AT_A_TIME = 100;  //!< of issue/bulkfetch
+constexpr idx_t BESIDE_CONTENT = 4096; //!< what a file needs in a transaction at most, besides its bytes
+constexpr const char *CONTENT = "content";
 
 //! What the INSERT of one table takes. A group is one value that either of two columns can give.
 struct Shape {
@@ -55,7 +59,13 @@ const std::vector<Shape> &Shapes() {
 		 {{"issue_key", "issue_id"}, {"relation"}, {"linked_issue_key", "linked_issue_id"}},
 		 {},
 		 "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id",
-		 "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id"}};
+		 "issue_key or issue_id, relation, and linked_issue_key or linked_issue_id"},
+	    {"uploads",
+		 ChangeOp::UPLOAD,
+		 {{"issue_key", "issue_id"}, {"filename"}, {CONTENT}},
+		 {"mime_type"},
+		 "issue_key or issue_id, filename, and content",
+		 "issue_key or issue_id, filename, content and mime_type"}};
 	return shapes;
 }
 
@@ -77,8 +87,49 @@ struct LinkType {
 	string name, outward, inward;
 };
 
-//! The values of one row, by column name; only what the INSERT names and is not NULL.
+//! The values of one row, by column name; only what the INSERT names and is not NULL. Of the content of a file only
+//! that it is there: its bytes stay where DuckDB has them until they are staged, as a Value would be one more copy.
 using Row = std::map<string, Value>;
+
+//! The column content of a chunk: UNION("text" VARCHAR, bytes BLOB).
+class Contents {
+public:
+	struct Entry {
+		string_t bytes;
+		bool is_text;
+	};
+
+	Contents(DataChunk &chunk, idx_t column) {
+		if (chunk.data[column].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			chunk.Flatten();
+		}
+		// a union is a struct of the number of its member and all members
+		auto &parts = StructVector::GetEntries(chunk.data[column]);
+		duckdb_compat::ToUnifiedFormat(duckdb_compat::StructChild(parts[0]), chunk.size(), tags);
+		for (idx_t member = 0; member < 2; member++) {
+			duckdb_compat::ToUnifiedFormat(duckdb_compat::StructChild(parts[member + 1]), chunk.size(),
+			                               members[member]);
+		}
+	}
+	//! False: NULL, or a member that is NULL.
+	bool Get(idx_t row, Entry &out) const {
+		const auto tag_at = tags.sel->get_index(row);
+		if (!tags.validity.RowIsValid(tag_at)) {
+			return false;
+		}
+		const auto tag = UnifiedVectorFormat::GetData<union_tag_t>(tags)[tag_at];
+		auto &member = members[tag];
+		const auto at = member.sel->get_index(row);
+		if (!member.validity.RowIsValid(at)) {
+			return false;
+		}
+		out = {UnifiedVectorFormat::GetData<string_t>(member)[at], tag == 0};
+		return true;
+	}
+
+private:
+	UnifiedVectorFormat tags, members[2];
+};
 
 struct ChildState : public GlobalSinkState {
 	ChildState(Catalog &catalog, const WriteTarget &target) : staging(catalog, target) {
@@ -87,6 +138,8 @@ struct ChildState : public GlobalSinkState {
 	std::map<string, Named> issues; //!< by what was written: "key DEV-1", "id 10001"
 	std::map<string, string> types; //!< project id to projectTypeKey; empty: not to be found out
 	std::vector<LinkType> link_types;
+	bool asked_site = false; //!< what it takes: the next member
+	uint64_t largest_file = 0;
 	idx_t rows = 0;
 	bool reported = false;
 };
@@ -123,9 +176,18 @@ public:
 		std::vector<Row> rows(chunk.size());
 		std::vector<std::pair<string, string>> wanted; // column family and text of the issues that are not known yet
 		const auto room = state.staging.Room(context.client); // nothing is asked for the rows beyond the limit
+		const auto content = written.find(CONTENT);
+		const auto contents = content == written.end() ? nullptr : make_uniq<Contents>(chunk, content->second);
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			const auto number = ++state.rows;
 			for (auto &column : written) {
+				if (column.first == CONTENT) {
+					Contents::Entry there;
+					if (contents->Get(i, there)) {
+						rows[i].emplace(CONTENT, Value::BOOLEAN(true));
+					}
+					continue;
+				}
 				auto value = chunk.GetValue(column.second, i);
 				if (!value.IsNull()) {
 					rows[i].emplace(column.first, std::move(value));
@@ -140,11 +202,19 @@ public:
 				}
 			}
 		}
+		if (contents) {
+			RequireSpace(context.client, state, rows, *contents, room);
+		}
 		Resolve(context.client, state, wanted);
-		for (auto &row : rows) {
-			if (state.staging.TakesMore(context.client)) {
-				state.staging.Add(context.client, ChangeOf(context.client, state, row));
+		for (idx_t i = 0; i < rows.size(); i++) {
+			if (!state.staging.TakesMore(context.client)) {
+				continue;
 			}
+			auto change = ChangeOf(context.client, state, rows[i]);
+			if (contents) {
+				AddFile(context.client, state, rows[i], i, *contents, change);
+			}
+			state.staging.Add(context.client, std::move(change));
 		}
 		return SinkResultType::NEED_MORE_INPUT;
 	}
@@ -288,7 +358,7 @@ private:
 		return named;
 	}
 
-	// ---- a comment that a customer could see
+	// ---- a comment or file that a customer could see
 
 	//! Only the kinds of project that are known to have no customers: a new one could have them.
 	void RequireNoCustomers(ClientContext &context, ChildState &state, const Named &issue) const {
@@ -310,11 +380,15 @@ private:
 		if (type == "software" || type == "business") {
 			return;
 		}
-		const auto why = type == "service_desk"
-		                     ? " is in a service desk, where a new comment is shown to the customer"
-		                     : " is in a project of the type " +
-		                           (type.empty() ? string("that Jira does not name") : "'" + type + "'") +
-		                           ", where a new comment may be shown to a customer";
+		const auto kind = " is in a project of the type " +
+		                  (type.empty() ? string("that Jira does not name") : "'" + type + "'") + ", where ";
+		if (shape.op == ChangeOp::UPLOAD) { // jira_request sends no files
+			throw InvalidInputException(Prefix() + issue.key +
+			                            (type == "service_desk" ? " is in a service desk, where the" : kind + "a") +
+			                            " customer may see a new file. Nothing was staged. Attach it in Jira");
+		}
+		const auto why = type == "service_desk" ? " is in a service desk, where a new comment is shown to the customer"
+		                                        : kind + "a new comment may be shown to a customer";
 		throw InvalidInputException(
 		    Prefix() + issue.key + why +
 		    ". Nothing was staged. To write an internal one: SELECT * FROM jira_request('" +
@@ -385,6 +459,78 @@ private:
 		                            " have it. Make this link with jira_request");
 	}
 
+	// ---- files
+
+	//! Before a byte is copied: the files of one chunk can be gigabytes.
+	void RequireSpace(ClientContext &context, const ChildState &state, const std::vector<Row> &rows,
+	                  const Contents &contents, idx_t room) const {
+		auto left = state.staging.BytesLeft(context);
+		for (idx_t i = 0; i < rows.size() && i < room; i++) {
+			Contents::Entry file;
+			contents.Get(i, file);
+			const idx_t size = file.bytes.GetSize();
+			if (size + BESIDE_CONTENT > MAX_STAGED_BYTES) {
+				throw InvalidInputException(Prefix() + "'" + rows[i].at("filename").ToString() + "' has " +
+				                            to_string(size) +
+				                            " bytes; a transaction holds at most 256 MB, so this file cannot be "
+				                            "uploaded from here");
+			}
+			if (size + BESIDE_CONTENT > left) {
+				throw InvalidInputException(Prefix() + "this transaction would hold more than 256 MB: upload fewer "
+				                                       "files in one statement, or COMMIT in between");
+			}
+			left -= size + BESIDE_CONTENT;
+		}
+	}
+
+	//! What the site takes, once for a statement.
+	void AskSite(ClientContext &context, ChildState &state) const {
+		auto &site = *state.staging.Login(context);
+		const auto request = CloudWriteApi(site.Base())->UploadSettings();
+		const auto answer = site.Send(context, request);
+		const auto doc = ReadJson(answer.body);
+		const auto enabled = JsonMember(JsonRoot(doc), "enabled"), limit = JsonMember(JsonRoot(doc), "uploadLimit");
+		if (yyjson_is_false(enabled)) {
+			throw InvalidInputException(Prefix() + "attachments are switched off on this site. An administrator of "
+			                                       "Jira can switch them on");
+		}
+		if (!yyjson_is_true(enabled) || !yyjson_is_uint(limit)) {
+			throw IOException("Jira answered GET /rest/api/3/attachment/meta without enabled and uploadLimit");
+		}
+		state.largest_file = yyjson_get_uint(limit);
+		state.asked_site = true;
+	}
+
+	void AddFile(ClientContext &context, ChildState &state, const Row &row, idx_t number, const Contents &contents,
+	             StagedChange &change) const {
+		Contents::Entry file;
+		contents.Get(number, file);
+		change.filename = change.summary = row.at("filename").ToString();
+		const auto type = row.find("mime_type");
+		change.media_type = type == row.end() ? TypeOfFile(change.filename, file.is_text) : type->second.ToString();
+		if (!IsMediaType(change.media_type)) {
+			throw InvalidInputException("INSERT uploads.mime_type: '" + change.media_type +
+			                            "' is not a media type such as application/xml, without parameters. Leave "
+			                            "mime_type out for the type of the file's extension");
+		}
+		const auto mistake = FileNameMistake(change.filename, change.media_type);
+		if (!mistake.empty()) {
+			throw InvalidInputException(Prefix() + mistake);
+		}
+		if (!state.asked_site) {
+			AskSite(context, state);
+		}
+		if (file.bytes.GetSize() > state.largest_file) {
+			throw InvalidInputException(Prefix() + "'" + change.filename + "' has " + to_string(file.bytes.GetSize()) +
+			                            " bytes; this site takes at most " + to_string(state.largest_file) +
+			                            " in one file");
+		}
+		auto content = std::make_shared<FileContent>();
+		content->bytes.assign(file.bytes.GetData(), file.bytes.GetSize()); // the one copy, until it is sent
+		content->is_text = file.is_text;
+		change.content = std::move(content);
+	}
+
 	// ---- one row
 
 	void AddField(StagedChange &change, const Row &row, const string &column, const string &member, const string &label,
@@ -418,6 +564,8 @@ private:
 			AddField(change, row, "time_spent_seconds", "timeSpentSeconds", "Time spent", FieldKind::NUMBER);
 			AddField(change, row, "started", "started", "Started", FieldKind::TIMESTAMP);
 			AddField(change, row, "comment", "comment", "Comment", FieldKind::RICH_TEXT);
+		} else if (shape.op == ChangeOp::UPLOAD) {
+			RequireNoCustomers(context, state, issue);
 		} else {
 			const auto other = IssueOf(state, row, "linked_issue_key", "linked_issue_id");
 			if (other.id == issue.id) {

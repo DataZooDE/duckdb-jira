@@ -60,7 +60,8 @@ struct Case {
 	bool hit = false, on_write = false;
 };
 
-const std::vector<string> CHANGES = {"new", "newer", "edited", "moved", "deleted", "comment", "worklog", "link"};
+const std::vector<string> CHANGES = {"new",     "newer",   "edited", "moved", "deleted",
+                                     "comment", "worklog", "link",   "upload"};
 
 struct FaultDb : Db {
 	FaultDb() {
@@ -117,6 +118,8 @@ public:
 		    ", 600, '" + one.name + "'");
 		Run("INSERT INTO " + name + ".links (issue_id, relation, linked_issue_id) SELECT " + id("talked") +
 		    ", 'blocks', " + id("linked"));
+		Run("INSERT INTO " + name + ".uploads (issue_id, filename, content) SELECT " + id("talked") + ", '" + one.name +
+		    " upload', '" + one.name + "'");
 		between.Break([&](const string &method, const string &path, Fault &fault) {
 			std::lock_guard<std::mutex> guard(lock);
 			const auto number = static_cast<int>(one.requests.size());
@@ -222,6 +225,7 @@ std::map<string, int> Truth(FaultDb &db) {
 	    "LIKE '% talked'");
 	add("SELECT replace(i.name, 'talked', 'link') FROM ids i JOIN jt.links l ON l.issue_id = i.id WHERE i.name LIKE '% "
 	    "talked' AND l.relation = 'blocks'");
+	add("SELECT unnest(regexp_extract_all(jira_mock('GET', '/__mock/attachments'), '\"filename\": *\"([^\"]*)\"', 1))");
 	return made;
 }
 
@@ -236,7 +240,7 @@ TEST_CASE("a fault at each request of a COMMIT with every kind of change", "[com
 	REQUIRE(dry[0].text.empty());
 	const auto requests = dry[0].requests;
 	CHECK(std::count_if(requests.begin(), requests.end(),
-	                    [](const std::pair<string, string> &r) { return IsWrite(r.first, r.second); }) == 7);
+	                    [](const std::pair<string, string> &r) { return IsWrite(r.first, r.second); }) == 8);
 	REQUIRE(dry[0].log.size() == CHANGES.size());
 	for (auto &row : dry[0].log) {
 		CHECK(row[0] == "applied");
@@ -365,7 +369,8 @@ TEST_CASE("Ctrl-C while a statement reads what it needs", "[commit][commit_fault
 	    "DELETE FROM jw.issues WHERE key = 'DEV-4'",
 	    "INSERT INTO jw.comments (issue_key, body) VALUES ('DEV-4', 'x')",
 	    "INSERT INTO jw.worklogs (issue_key, time_spent_seconds) VALUES ('DEV-4', 60)",
-	    "INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6')"};
+	    "INSERT INTO jw.links (issue_key, relation, linked_issue_key) VALUES ('DEV-4', 'blocks', 'DEV-6')",
+	    "INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-4', 'x.txt', 'x')"};
 	for (auto &statement : statements) {
 		INFO(statement);
 		for (int i = 0;; i++) {
