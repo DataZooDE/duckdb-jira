@@ -37,8 +37,13 @@ def upload(client, key: str, *parts: bytes) -> list[dict]:
     return r.json()
 
 
+def by_id(files: list[dict]) -> list[dict]:
+    """Those of one request come in any order."""
+    return sorted(files, key=lambda f: int(f["id"]))
+
+
 def files(client, key: str) -> list[dict]:
-    return client.get(f"{API}/issue/{key}", params={"fields": "attachment"}).json()["fields"]["attachment"]
+    return by_id(client.get(f"{API}/issue/{key}", params={"fields": "attachment"}).json()["fields"]["attachment"])
 
 
 def fresh(client) -> str:
@@ -229,16 +234,16 @@ def test_the_limit_and_the_switch_are_settings(client, mock):
 
 # ------------------------------------------------------------------ the field
 @pytest.mark.assumption("J-195")
-def test_the_field_is_a_plain_list_by_id_wherever_an_issue_is_read(client):
+def test_the_field_is_a_plain_list_wherever_an_issue_is_read(client):
     key = fresh(client)
     made = upload(client, key, part("b"), part("a"))
     assert [int(f["id"]) for f in made] == sorted(int(f["id"]) for f in made)
     assert files(client, key) == made
     search = client.post(f"{API}/search/jql", json={"jql": f"key = {key}", "fields": ["attachment"]}).json()
-    assert search["issues"][0]["fields"]["attachment"] == made
+    assert by_id(search["issues"][0]["fields"]["attachment"]) == made
     bulk = client.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": [key], "fields": ["attachment"]}).json()
-    assert bulk["issues"][0]["fields"]["attachment"] == made
-    assert client.get(f"{API}/issue/{key}").json()["fields"]["attachment"] == made
+    assert by_id(bulk["issues"][0]["fields"]["attachment"]) == made
+    assert by_id(client.get(f"{API}/issue/{key}").json()["fields"]["attachment"]) == made
     assert files(client, fresh(client)) == []
     field = next(f for f in client.get(f"{API}/field").json() if f["id"] == "attachment")
     assert field["clauseNames"] == ["attachments"] and field["schema"]["type"] == "array"
@@ -259,7 +264,10 @@ def test_a_download_redirects_unless_told_not_to(client):
     assert r.status_code == 303 and httpx.URL(r.headers["Location"]).host != client.base_url.host
     r = client.get(url, params={"redirect": "false"})
     assert (r.status_code, r.content) == (200, b"<p>0123</p>")
-    assert r.headers["Content-Type"] == "text/html" and r.headers["Content-Length"] == "11"
+    assert r.headers["Content-Type"] == "text/html"
+    assert (r.headers["Content-Encoding"], r.headers.get("Content-Length")) == ("gzip", None)  # as httpx takes it
+    r = client.get(url, params={"redirect": "false"}, headers={"Accept-Encoding": "identity"})
+    assert (r.content, r.headers["Content-Length"]) == (b"<p>0123</p>", "11")
     assert r.headers["Accept-Ranges"] == "bytes" and r.headers["X-AACCOUNTID"] == ADMIN_ID
     assert r.headers["Content-Disposition"] == "attachment; filename*=UTF-8''Ma%C3%9F%201%3B%25.html"
 
@@ -272,7 +280,7 @@ def test_a_download_redirects_unless_told_not_to(client):
 ])
 def test_a_range_of_a_download(client, asked, status, body, range_):
     (made,) = upload(client, fresh(client), part("d", b"0123456789"))
-    r = bytes_of(client, made["id"], Range=asked)
+    r = bytes_of(client, made["id"], Range=asked, **{"Accept-Encoding": "identity"})
     assert r.status_code == status and r.headers.get("Content-Range") == range_
     assert body is None or (r.content == body and r.headers["Content-Length"] == str(len(body)))
 

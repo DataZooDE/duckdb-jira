@@ -123,7 +123,8 @@ class Renderer:
             return self.children(field.id, row["id"])
         if field.kind == "files":  # J-195: all of them, a plain list
             return [self.file(r) for r in self.store.rows(
-                "SELECT * EXCLUDE (content), octet_length(content) AS size FROM attachment WHERE issue_id = ? ORDER BY id",
+                "SELECT * EXCLUDE (content), octet_length(content) AS size FROM attachment WHERE issue_id = ? "
+                "ORDER BY date_trunc('second', created), md5(id::VARCHAR)",  # measured: those of one request in any order
                 [row["id"]])]
         if field.kind == "subtasks":
             return [self.stub(r["id"]) for r in self.store.rows(

@@ -98,7 +98,10 @@ def register(app: Flask, site) -> None:
             first, last = wanted
             headers["Content-Range"] = f"bytes {first}-{last}/{len(data)}"
             status, data = 206, data[first:last + 1]
-        return Response(data, status, headers, content_type=row["mime_type"] or "application/octet-stream")
+        kind = row["mime_type"] or "application/octet-stream"
+        if status == 200 and kind.startswith("text/") and "gzip" in request.headers.get("Accept-Encoding", ""):
+            headers["Content-Encoding"] = "gzip"  # server.py packs it, so that a fault cuts the text and not the packed bytes
+        return Response(data, status, headers, content_type=kind)
 
 
 def byte_range(asked: str | None, size: int) -> tuple | None:

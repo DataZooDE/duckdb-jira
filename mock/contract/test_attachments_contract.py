@@ -55,7 +55,11 @@ def test_a_download_redirects_to_another_host_unless_told_not_to(writable, issue
             urlsplit(r.headers["Location"]).hostname != urlsplit(s.url).hostname)
     r = s.download(made["id"], redirect="false")
     assert (r.status_code, r.content) == (200, content)
-    assert r.headers["Content-Type"].startswith("text/html") and r.headers["Content-Length"] == str(len(content))
+    assert r.headers["Content-Type"].startswith("text/html")
+    # text is packed for a client that takes it, and then nothing says how long it is
+    assert (r.headers.get("Content-Encoding"), r.headers.get("Content-Length")) == ("gzip", None)
+    r = s.download(made["id"], headers={"Accept-Encoding": "identity"}, redirect="false")
+    assert (r.content, r.headers.get("Content-Encoding"), r.headers["Content-Length"]) == (content, None, str(len(content)))
     assert r.headers["X-AACCOUNTID"] == me(s)
     r = s.download(made["id"], headers={"Range": "bytes=3-6"}, redirect="false")
     assert (r.status_code, r.content) == (206, content[3:7])
@@ -76,18 +80,21 @@ def test_a_missing_file_and_a_wrong_login(writable, observe):
 
 
 @pytest.mark.assumption("J-195")
-def test_the_field_is_a_plain_list_of_all_files_by_id(writable, issue):
+def test_the_field_is_a_plain_list_of_all_files(writable, issue, observe):
     s = writable
     made = uploaded(s, issue, *((f"{n}.txt", b"x", PLAIN) for n in range(20)))
     made += uploaded(s, issue, *((f"{n}.txt", b"x", PLAIN) for n in range(20, 25)))
-    ids = sorted((f["id"] for f in made), key=int)
+    ids = {f["id"] for f in made}
+    assert len(ids) == 25
     fetched = s.post(f"{API}/issue/bulkfetch", {"issueIdsOrKeys": [issue], "fields": ["attachment"]}).json()["issues"]
-    assert [f["id"] for f in fetched[0]["fields"]["attachment"]] == ids
-    assert [f["id"] for f in listed(s, issue)] == ids
+    came = [f["id"] for f in fetched[0]["fields"]["attachment"]]
+    assert set(came) == ids and len(came) == 25
+    observe("attachments.files_of_one_request_come_by_id", came == sorted(came, key=int))
+    assert {f["id"] for f in listed(s, issue)} == ids
 
     def searched() -> bool:
         found = s.page(f"id = {issue}", fields=["attachment"], reconcileIssues=[int(issue)]).json()["issues"]
-        return len(found) == 1 and [f["id"] for f in found[0]["fields"]["attachment"]] == ids
+        return len(found) == 1 and {f["id"] for f in found[0]["fields"]["attachment"]} == ids
     settle(searched, 1.0 if s.is_mock else STABLE)
 
 
