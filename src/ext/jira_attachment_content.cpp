@@ -642,13 +642,13 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	}
 	auto options = site.ScanOptions(context);
 	options.ranges = listed->files.size();
-	// every download under way holds its file, and twice while it is copied, whatever room DuckDB has: fewer of them
-	// then
+	// every download under way holds its file, whatever room DuckDB has, and DuckDB a copy, in blocks of up to twice
+	// its size, beside that of the row before: fewer of them then
 	int64_t largest = 1;
 	for (auto &file : listed->files) {
 		largest = MaxValue(largest, file.size);
 	}
-	const auto room = BufferManager::GetBufferManager(context).GetMaxMemory() / (2 * static_cast<idx_t>(largest));
+	const auto room = BufferManager::GetBufferManager(context).GetMaxMemory() / (4 * static_cast<idx_t>(largest));
 	options.streams = MaxValue<size_t>(1, MinValue<size_t>(options.streams, room));
 	options.open = [listed](size_t range) {
 		return std::unique_ptr<PageSource>(new Download(listed, listed->files[range]));

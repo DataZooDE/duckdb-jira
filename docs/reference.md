@@ -199,8 +199,8 @@ What it costs:
 - `jira_attachment_content` takes a request for each 100 issues given, and one for each file whose bytes are read. With
   `PROJECTS` one more for each file, to see that its issue is still in them.
 - A file that a `WHERE` on another column leaves out is not asked for. Without `content` in the query, none is.
-- Up to `jira_max_streams` files are downloaded at a time, only as far as the memory limit allows. What a query keeps of
-  them is DuckDB's memory, as for any table.
+- Up to `jira_max_streams` files are downloaded at a time, fewer if `memory_limit` has no room for four times the largest
+  file for each. What a query keeps of them is DuckDB's memory, as for any table.
 - A file longer than `jira_max_attachment_bytes` is refused before anything is downloaded; the error says which `SET`
   would read it.
 - The bytes are those that Jira has: nothing is converted or repaired.

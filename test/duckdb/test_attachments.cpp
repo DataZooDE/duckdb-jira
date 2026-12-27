@@ -232,7 +232,9 @@ TEST_CASE("a small memory_limit has fewer files under way at a time", "[attachme
 		return most;
 	};
 	CHECK(peak() > 2);
-	// room for two files of 5 MB, each held twice
-	db.Do("SET memory_limit = '25MB'");
+	// each file of 5 MB can take four times as much
+	db.Do("SET memory_limit = '50MB'");
 	CHECK(peak() == 2);
+	db.Do("SET memory_limit = '25MB'");
+	CHECK(peak() == 1);
 }
