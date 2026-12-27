@@ -88,7 +88,7 @@ FROM jira_request('j', 'GET', '/rest/api/3/serverInfo');
 ## Writing
 
 `READ_ONLY false` allows `INSERT` and `UPDATE`; deleting issues needs `ALLOW_DELETE true` too. `issues` takes all three, `comments`,
-`worklogs` and `links` take `INSERT`.
+`worklogs` and `links` take `INSERT`, and so does `uploads`, for [files](#uploading-files).
 
 <!-- runs -->
 ```sql
@@ -190,6 +190,63 @@ WHERE i->>'$.properties."duckdb-jira".commit' = (SELECT any_value(commit_id) FRO
 │ DEV-40 │ 1   │
 └────────┴─────┘
 ```
+
+### Uploading files
+
+Each row that you insert into `uploads` is a new file for an issue. `content` takes text and bytes:
+
+<!-- runs -->
+```sql
+BEGIN;
+INSERT INTO w.uploads (issue_key, filename, content) VALUES
+  ('DEV-4', 'RE-1.xml', '<Invoice>Größe 5</Invoice>'),
+  ('DEV-4', 'seal.bin', '\x00\xFF'::BLOB);
+COMMIT;
+```
+
+```sql
+SELECT key, summary AS filename, status, verification FROM jira_last_commit() ORDER BY seq;
+```
+
+```text
+┌───────┬──────────┬─────────┬──────────────┐
+│  key  │ filename │ status  │ verification │
+├───────┼──────────┼─────────┼──────────────┤
+│ DEV-4 │ RE-1.xml │ applied │ matched      │
+│ DEV-4 │ seal.bin │ applied │ matched      │
+└───────┴──────────┴─────────┴──────────────┘
+```
+
+Files from a folder. `parse_filename` takes the folders off, as Jira would write `_` for each `/`:
+
+<!-- not run: needs files of yours -->
+```sql
+INSERT INTO w.uploads (issue_key, filename, content)
+SELECT 'DEV-4', parse_filename(filename), content FROM read_blob('out/*.edi');
+```
+
+Jira keeps two files with the same name. To run a batch again after a `COMMIT` that failed in part, leave out what is there:
+
+<!-- not run: needs a table of yours -->
+```sql
+INSERT INTO w.uploads (issue_key, filename, content)
+SELECT o.issue_key, o.filename, o.xml
+FROM outbox o ANTI JOIN j.attachments a ON a.issue_key = o.issue_key AND a.filename = o.filename;
+```
+
+- **Text is sent as UTF-8, bytes as they are.** But where your query puts both into one column itself, with `UNION ALL` or `CASE`,
+  DuckDB makes bytes of the text first: it refuses `ü` and turns the four characters `\x41` into `A`. Write `encode(text)` there.
+- `mime_type` can be left out. Then the extension decides (`.xml`, `.csv`, `.json`, `.txt`, `.html`, `.pdf`, `.zip`, `.xlsx`, `.docx`, `.png`, `.jpg`),
+  else it is `text/plain` for text and `application/octet-stream` for bytes.
+- A name that Jira would change is refused, and so is a file that is larger than the site allows.
+- If Jira refuses a file, the later files for that issue are `skipped`; those for other issues are sent.
+- One transaction holds 256 MB, in memory. Upload larger batches in several transactions.
+- Files are refused in projects that are not software or business projects, as comments are: a customer could see them.
+- If the answer to an upload is lost, the extension looks for a new file of yours with this name and size, and downloads it to compare
+  the bytes. It never sends a file twice. If it finds none, or several, the status is `unknown`.
+- Ctrl-C waits for the file that is on its way. On a slow line that takes as long as the file does.
+- `uploads` cannot be read: the files are in `attachments`. The extension deletes no files. `jira_request` can, in a catalog with
+  `ALLOW_DELETE`.
 
 ## Values that do not fit
 

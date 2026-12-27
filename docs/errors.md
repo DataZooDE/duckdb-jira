@@ -233,6 +233,9 @@ Other messages:
 | `several Jira secrets for` | name one with `SECRET` in `ATTACH` |
 | `no field 'issuelinks'` | issue linking is switched off on the site, or your user may not see it; `links` has nothing to read |
 | `Jira's links of issue`, `Jira's link ... of issue` | Jira's answer could lose a link: run it again, and report it if it stays |
+| `Jira would store '...' as '...'` | a name for `uploads`: `parse_filename(filename)` for a path, `replace` for another character |
+| `this transaction would hold more than 256 MB` | upload [fewer files](reference.md#uploading-files) in one transaction |
+| `where the customer may see a new file` | files are not sent to service desks: attach it in Jira |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
 
 Errors of `jira_sync` begin with `jira_sync: `. When it refuses or fails, the copy is as it was
