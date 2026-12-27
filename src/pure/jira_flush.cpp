@@ -28,8 +28,6 @@ const char *OpName(ChangeOp op) {
 		return "transition";
 	case ChangeOp::DELETE:
 		return "delete";
-	case ChangeOp::UPLOAD:
-		return "upload";
 	default:
 		return "insert"; // the table tells an issue from a comment
 	}

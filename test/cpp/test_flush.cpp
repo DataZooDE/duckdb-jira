@@ -325,7 +325,7 @@ TEST_CASE("the names of the log", "[flush]") {
 	CHECK(std::string(OpName(ChangeOp::COMMENT)) == "insert");
 	CHECK(std::string(OpName(ChangeOp::WORKLOG)) == "insert");
 	CHECK(std::string(OpName(ChangeOp::LINK)) == "insert");
-	CHECK(std::string(OpName(ChangeOp::UPLOAD)) == "upload");
+	CHECK(std::string(OpName(ChangeOp::UPLOAD)) == "insert");
 	CHECK(std::string(StatusName(Status::PENDING)).empty());
 	CHECK(std::string(StatusName(Status::UNKNOWN)) == "unknown");
 	CHECK(std::string(VerificationName(Verification::NONE)).empty());

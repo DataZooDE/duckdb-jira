@@ -66,7 +66,7 @@ struct StagedChange {
 	std::string error_message, error_detail;
 };
 
-const char *OpName(ChangeOp op);                    //!< insert, update, transition, delete, upload
+const char *OpName(ChangeOp op);                    //!< insert, update, transition, delete
 const char *StatusName(ChangeStatus status);        //!< applied, rejected, unknown, skipped; pending: ""
 const char *VerificationName(Verification checked); //!< matched, different, unverifiable; none: ""
 
