@@ -158,8 +158,10 @@ TEST_CASE("of many large files no more are asked for than are used", "[attachmen
 	const auto held = asked();
 	WARN("files asked for while one row was taken: " << held);
 	CHECK(held >= 1);
+#if DATAZOO_HTTP_DUCKDB_2 // 1.5 runs a small result to its end before it hands out the first row
 	// four streams, the row that was taken and what waits in the result
 	CHECK(held <= 8);
+#endif
 	idx_t rows = first->size();
 	while (auto chunk = stream.Fetch()) {
 		rows += chunk->size();
