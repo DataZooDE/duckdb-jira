@@ -3,8 +3,9 @@
 # Usage: scripts/with_mock.sh command args...
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-# two free ports: the mock's, and one for the listener of jira_login. That one is below 32768, where Linux takes no port
-# for an outgoing connection, and free on both addresses the listener binds.
+# two free ports: the mock's, and one for the listener of jira_login. Both are below 32768, where neither Linux nor macOS
+# takes a port for an outgoing connection or for a server that names none: another run could get it before the mock has it,
+# and would be asked, and reset, in its place. Free on both addresses the listener binds.
 read -r PORT CALLBACK_PORT <<<"$(python3 -c 'import random, socket
 def free(family, address, port):
     with socket.socket(family) as s:
@@ -13,15 +14,15 @@ def free(family, address, port):
         except OSError:
             return False
     return True
-with socket.socket() as a:
-    a.bind(("127.0.0.1", 0))
-    for port in random.sample(range(20000, 32768), 1000):
-        if port != a.getsockname()[1] and free(socket.AF_INET, "127.0.0.1", port) and (
-                not socket.has_ipv6 or free(socket.AF_INET6, "::1", port)):
-            break
-    else:
-        raise SystemExit("no free port below 32768")
-    print(a.getsockname()[1], port)')"
+found = []
+for port in random.sample(range(20000, 32768), 1000):
+    if free(socket.AF_INET, "127.0.0.1", port) and (not socket.has_ipv6 or free(socket.AF_INET6, "::1", port)):
+        found.append(port)
+    if len(found) == 2:
+        break
+else:
+    raise SystemExit("no two free ports below 32768")
+print(*found)')"
 LOG="$(mktemp)"
 WORK="$(mktemp -d)" # what the stand-in browsers and their tests leave behind
 (cd "$ROOT/mock" && MOCK_CALLBACK_URL="http://localhost:$CALLBACK_PORT/" exec uv run --locked python -m mock_jira --port "$PORT") >"$LOG" 2>&1 &
@@ -32,6 +33,7 @@ for _ in $(seq 1 100); do
 	sleep 0.2
 done
 curl --noproxy "*" -sf -X POST "http://127.0.0.1:$PORT/__mock/reset" >/dev/null || { cat "$LOG"; echo "mock did not start"; exit 1; }
+kill -0 "$MOCK_PID" 2>/dev/null || { cat "$LOG"; echo "the mock ended, and something else answers at its port"; exit 1; }
 export JIRA_MOCK_URL="http://127.0.0.1:$PORT" JIRA_MOCK_HOST="127.0.0.1:$PORT"
 # The same mock under another name. Throttling is remembered per site and process, so a test that counts streams must not
 # share the URL with tests that provoke a 429.

@@ -250,14 +250,19 @@ ATTACH '' AS part (TYPE jira, SECRET robot, PROJECTS ['DEV']);
 ----
 Jira answered GET /rest/api/3/project/search without a list of projects
 
-# the names that a filter needs
+# the names that a filter needs; the search for priorities is for administrators here (J-192)
+query I
+SELECT count(*) > 0 FROM j.issues WHERE priority.name = 'High';
+----
+true
+
 statement ok
-SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/priority/search", "set": {"values": null}}]');
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/resolution/search", "set": {"values": null}}]');
 
 statement error
-SELECT count(*) FROM j.issues WHERE priority.name = 'High';
+SELECT count(*) FROM j.issues WHERE resolution.name = 'Done';
 ----
-Jira answered GET /rest/api/3/priority/search without a list
+Jira answered GET /rest/api/3/resolution/search without a list
 
 statement ok
 SELECT jira_mock('POST', '/__mock/faults', '[]');

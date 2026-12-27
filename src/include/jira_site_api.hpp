@@ -30,6 +30,8 @@ public:
 	virtual Request Myself() const = 0;
 	virtual Request Fields() const = 0;
 	virtual Request List(SiteList what, size_t start_at) const = 0;
+	//! Without pages the list comes whole, as a plain array.
+	virtual bool HasPages(SiteList what) const = 0;
 	virtual Request Search(const SearchRequest &search) const = 0;
 	virtual Request Fetch(const std::vector<std::string> &ids_or_keys,
 	                      const std::vector<std::string> &fields) const = 0;

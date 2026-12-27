@@ -186,9 +186,8 @@ you sign in once.
 - The file is **not encrypted**; only your user can read it. It holds the client secret and the tokens.
 - The folder of the secret must be writable: every renewal stores new tokens. Without that the extension does not renew,
   and the statement fails when the access token ends. For a computer where that cannot be, use a service account.
-- **Do not copy the file** to another computer. Two computers would use one login and end it for each other. Whether two
-  sign-ins of one person with one app disturb each other is not checked (J-186); a service account on each computer, or
-  one for all, avoids the question.
+- **Do not copy the file** to another computer. Two computers would use one login, and each renewal of one shuts the
+  other out after 10 minutes. Sign in on each computer instead: two sign-ins of one person do not disturb each other.
 - With DuckDB 1.5.6, a process that is killed while it writes can lose the file. Then make the secret again and sign in.
 - Beside the secret there can be an empty file `<secret>.duckdb_secret.lock`. With it, processes that share a login
   renew it one after the other. Leave it there; it holds nothing.

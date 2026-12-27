@@ -348,9 +348,11 @@ TEST_CASE("Ctrl-C while a statement reads what it needs", "[commit][commit_fault
 			now = asked++ == stop_at;
 			hit = hit || now;
 			writes += IsWrite(method, path);
+			if (now) {
+				con.Interrupt();
+			}
 		}
 		if (now) {
-			con.Interrupt();
 			std::this_thread::sleep_for(std::chrono::milliseconds(400)); // so that nobody has the answer before
 		}
 		return false;
@@ -387,6 +389,8 @@ TEST_CASE("Ctrl-C while a statement reads what it needs", "[commit][commit_fault
 		}
 	}
 	between.Break(nullptr);
+	// after the last Interrupt(), which ThreadSanitizer cannot know, as DuckDB's flag orders nothing
+	std::lock_guard<std::mutex> guard(lock);
 }
 
 TEST_CASE("two connections change the same issue at the same moment", "[commit][commit_faults][threads]") {

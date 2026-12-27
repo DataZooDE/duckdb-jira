@@ -199,7 +199,7 @@ std::string Named(const Site &site, const Request &request) {
 //! ends only at an empty one. Throws rather than bring a part.
 void ReadList(ClientContext &context, Site &site, SiteList what,
               const std::function<bool(yyjson_val *entry, const std::string &id)> &add) {
-	const bool whole = what == SiteList::STATUSES || what == SiteList::ISSUE_TYPES; // a plain list, without pages
+	const bool whole = !site.Api().HasPages(what); // a plain list
 	std::set<std::string> seen;
 	for (size_t start = 0;;) {
 		const auto request = site.Api().List(what, start);

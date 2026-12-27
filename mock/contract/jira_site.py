@@ -19,6 +19,7 @@ API = "/rest/api/3"
 MAX_REQUESTS = 2  # at a time, on a real site
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 NAMES = ("URL", "EMAIL", "API_TOKEN", "PROJECT")
+APP_NAMES = ("CLIENT_ID", "CLIENT_SECRET")  # of an OAuth app, only for signing in as a user; may be missing
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs every URL, with the host
 
@@ -31,7 +32,8 @@ def credentials() -> dict[str, str]:
             name, eq, value = line.partition("=")
             if eq and not name.startswith("#"):
                 found[name.strip()] = value.strip().strip("\"'")
-    values = {n: os.environ.get(f"JIRA_TEST_{n}") or found.get(f"JIRA_TEST_{n}", "") for n in NAMES}
+    values = {n: os.environ.get(f"JIRA_TEST_{n}") or found.get(f"JIRA_TEST_{n}", "")
+              for n in NAMES + APP_NAMES}
     missing = [f"JIRA_TEST_{n}" for n in NAMES if not values[n]]
     if missing:
         raise SystemExit("not set: " + ", ".join(missing))

@@ -185,7 +185,16 @@ def test_without_offline_access_there_is_no_refresh_token(web):
 @pytest.mark.assumption("J-189")
 def test_the_client_proves_itself(web):
     r = exchange(web, code_of(web), client_secret="wrong")
-    assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+    assert r.status_code == 401 and r.json()["error"] == "access_denied"
+
+
+@pytest.mark.assumption("J-189")
+def test_a_good_refresh_token_with_a_wrong_client_secret(web, mock):
+    first = login(mock)
+    r = web.post("/oauth/token", json={"client_id": "mock-app", "client_secret": "wrong", "grant_type": "refresh_token",
+                                       "refresh_token": first["refresh_token"]})
+    assert r.status_code == 401 and r.json()["error"] == "access_denied"
+    assert refresh(web, first["refresh_token"]).status_code == 200
 
 
 @pytest.mark.assumption("J-172")
@@ -238,21 +247,28 @@ def test_a_used_refresh_token_works_within_the_leeway(web, mock):
 
 
 @pytest.mark.assumption("J-174")
-def test_a_used_refresh_token_ends_the_login_after_the_leeway(web, mock):
+def test_a_used_refresh_token_is_refused_after_the_leeway_and_the_login_goes_on(web, mock):
     first = login(mock)
     newer = refresh(web, first["refresh_token"]).json()
     later(mock, 601)
     r = refresh(web, first["refresh_token"])
-    assert r.status_code == 403 and r.json()["error"] == "invalid_grant"
-    assert refresh(web, newer["refresh_token"]).status_code == 403
-    assert myself(web, newer["access_token"]).status_code == 401
+    assert r.status_code == 403 and r.json()["error"] == "unauthorized_client"
+    assert myself(web, newer["access_token"]).status_code == 200
+    assert refresh(web, newer["refresh_token"]).status_code == 200
 
 
 @pytest.mark.assumption("J-175")
 def test_a_bad_refresh_token(web):
     r = refresh(web, "nonsense")
     assert r.status_code == 403
-    assert r.json() == {"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."}
+    assert r.json() == {"error": "unauthorized_client", "error_description": "refresh_token is invalid"}
+
+
+@pytest.mark.assumption("J-189")
+def test_a_bad_refresh_token_with_a_wrong_client_secret(web):
+    r = web.post("/oauth/token", json={"client_id": "mock-app", "client_secret": "wrong", "grant_type": "refresh_token",
+                                       "refresh_token": "nonsense"})
+    assert r.status_code == 403 and r.json()["error"] == "unauthorized_client"
 
 
 @pytest.mark.assumption("J-175")
@@ -401,6 +417,15 @@ def test_the_scopes_of_boards_and_sprints(web, mock):
     assert through(web, access, "GET", f"/rest/agile/1.0/board/{found[0]['id']}/sprint").status_code != 401
 
 
+@pytest.mark.assumption("J-192")
+def test_the_search_for_priorities_is_for_administrators(web, mock):
+    access = login(mock)["access_token"]
+    r = through(web, access, "GET", f"{API}/priority/search")
+    assert r.status_code == 401 and r.json() == SCOPE_TEXT
+    assert through(web, access, "GET", f"{API}/priority").status_code == 200
+    assert through(web, access, "GET", f"{API}/resolution/search").status_code == 200
+
+
 @pytest.mark.assumption("J-180")
 def test_without_read_jira_user_there_is_no_myself(web, mock):
     access = login(mock, scope="read:jira-work")["access_token"]
@@ -506,7 +531,8 @@ def test_a_second_consent_and_the_first_login(web, mock, ends):
     configure(mock, second_consent_ends_first=ends)
     first = login(mock)
     second = login(mock)
-    assert refresh(web, first["refresh_token"]).status_code == (403 if ends else 200)
+    r = refresh(web, first["refresh_token"])
+    assert r.status_code == (403 if ends else 200) and r.json().get("error") == ("invalid_grant" if ends else None)
     assert refresh(web, second["refresh_token"]).status_code == 200
 
 

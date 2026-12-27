@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 from mock_jira.jql_parse import RESERVED, Clause, Group, Query, Value, parse
 
@@ -37,6 +38,15 @@ TEXTS = {"summary", "duedate"}
 DOCUMENTS = {"description", "environment"}
 NAMED = {"issuetype", "priority", "resolution"}
 NAMED_LISTS = {"components", "fixVersions", "versions"}
+# Signing in as a user. Besides the site, a request may go to these two servers of Atlassian and to no other.
+AUTH_SERVER, API_SERVER = "https://auth.atlassian.com", "https://api.atlassian.com"
+AUTHORIZE, TOKEN, RESOURCES, TENANT = "/authorize", "/oauth/token", "/oauth/token/accessible-resources", "/_edge/tenant_info"
+APP, APP_SECRET = "story-app", "story-app-secret"  # what a client knows of the app
+MADE_UP = "made-up"  # the one wrong token or secret that a client may send, to see the answer
+LOGIN_SCOPES = {"read:jira-work", "read:jira-user", "write:jira-work", "read:board-scope:jira-software",
+                "read:sprint:jira-software", "read:project:jira", "offline_access"}
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 MAX_JQL = 20000
 MAX_BULK = 50
 MAX_IDS = 1000
@@ -44,6 +54,12 @@ MAX_IDS = 1000
 
 class Forbidden(Exception):
     """Something that must not be done on a real site."""
+
+
+def servers_of(site: str) -> tuple[str, str]:
+    """Where one signs in, and where the requests of that login go. A mock on this computer is both, as for the extension."""
+    parts = urlsplit(site)
+    return (site, site) if parts.scheme == "http" and parts.hostname in LOOPBACK else (AUTH_SERVER, API_SERVER)
 
 
 @dataclass
@@ -58,6 +74,9 @@ class Guard:
     number_fields: set[str] = field(default_factory=set)  # custom fields that take a plain number, such as story points
     search_tokens: dict[str, str] = field(default_factory=dict)  # page token of a search -> its JQL
     changelog_tokens: set[str] = field(default_factory=set)
+    site: str = ""
+    cloud_id: str | None = None  # None: nobody signs in
+    hidden: set[str] = field(default_factory=set)  # the real tokens of logins; they go to Atlassian's servers alone
 
     def scope(self, jql: str) -> str:
         """The JQL limited to the test project."""
@@ -93,6 +112,50 @@ class Guard:
     def _refuse(self, reason: str) -> None:
         """Reasons are fixed texts: they reach logs, so they repeat nothing of the request."""
         raise Forbidden(reason)
+
+    # ---------------------------------------------------------------- signing in
+    @property
+    def gateway(self) -> str:
+        return f"/ex/jira/{self.cloud_id}"
+
+    def check_exit(self, url: str, authorization: str | None) -> None:
+        """The last look before a request leaves: is this address one of the three, and does it get this login?"""
+        auth, api = servers_of(self.site)
+        scheme, _, credential = (authorization or "").partition(" ")
+        bearer = scheme.lower() == "bearer"
+        path = url.partition("?")[0]
+        if self.cloud_id and path == auth + TOKEN:
+            allowed = authorization is None
+        elif self.cloud_id and (path == api + RESOURCES
+                                or path.startswith((f"{api}{self.gateway}{API}/", f"{api}{self.gateway}{AGILE}/"))):
+            allowed = authorization is None or bearer
+        elif path == self.site + TENANT:
+            allowed = authorization is None
+        else:
+            allowed = path.startswith((f"{self.site}{API}/", f"{self.site}{AGILE}/")) and credential not in self.hidden
+        if not allowed:
+            self._refuse("this address may not be asked with this login")
+
+    def check_authorize(self, params: dict[str, str]) -> None:
+        fixed = {"audience": "api.atlassian.com", "client_id": APP, "response_type": "code", "prompt": "consent"}
+        if (set(params) - {"code_challenge", "code_challenge_method"} != {*fixed, "scope", "redirect_uri", "state"}
+                or any(params[k] != v for k, v in fixed.items())):
+            self._refuse("this is not how a sign-in begins")
+        if not re.fullmatch(r"http://(localhost|127\.0\.0\.1):[0-9]{1,5}/", params["redirect_uri"]):
+            self._refuse("a sign-in ends on this computer")
+        if not params["scope"].split() or not set(params["scope"].split()) <= LOGIN_SCOPES:
+            self._refuse("a scope that the tests do not need")
+
+    def check_token_request(self, body: Any) -> None:
+        """An exchange of a code, or a refresh with a token that the proxy knows (it looks that up)."""
+        members = {"authorization_code": {"code", "redirect_uri"}, "refresh_token": {"refresh_token"}}
+        if not isinstance(body, dict) or not all(isinstance(v, str) for v in body.values()):
+            self._refuse("the token request is no object of texts")
+        wanted = members.get(body.get("grant_type", ""))
+        if wanted is None or set(body) - {"code_verifier"} != {"grant_type", "client_id", "client_secret"} | wanted:
+            self._refuse("this is no token request of the extension")
+        if body["client_id"] != APP or body["client_secret"] not in (APP_SECRET, MADE_UP):
+            self._refuse("this is not the placeholder of the app")
 
     # ---------------------------------------------------------------- searches
     def _search(self, method: str, path: str, params: dict[str, Any], body: Any) -> tuple[dict[str, Any], Any]:

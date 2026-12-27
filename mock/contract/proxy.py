@@ -4,7 +4,9 @@
 
 It listens on 127.0.0.1, sends to the site of .env, and lets `Guard` decide on every request. The client logs in with
 the placeholder token `story-login`; the proxy puts the real login in its place, so the tests never see the token. Any
-other login goes on unchanged. When in doubt it refuses, without sending anything. It puts a few issues into the test
+other login goes on unchanged. If .env names an OAuth app, a client can also sign in as a user: the proxy sends the browser
+on to Atlassian, asks for the tokens itself and gives the client placeholders for them. The rules for a request are the same
+with each login. When in doubt it refuses, without sending anything. It puts a few issues into the test
 project for the reading stories and removes, at the end, what the run created. It logs methods and paths only.
 """
 
@@ -31,12 +33,12 @@ import httpx
 sys.path[:0] = [p for p in (os.path.dirname(__file__), os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
                 if p not in sys.path]
 
-from guard import AGILE, API, LABEL, Forbidden, Guard  # noqa: E402
+from guard import (AGILE, API, APP, APP_SECRET, AUTHORIZE, LABEL, LOOPBACK, MADE_UP, RESOURCES, TENANT, TOKEN,  # noqa: E402
+                   UUID, Forbidden, Guard, servers_of)
 from jira_site import CannotCleanUp, credentials as site_credentials  # noqa: E402
 
 PLACEHOLDER = "story-login"
 STORY_EMAIL = "story@example.com"
-LOOPBACK = ("127.0.0.1", "localhost", "::1")
 MAX_BODY = 2 * 1024 * 1024
 MAX_ANSWER = 64 * 1024 * 1024
 BATCH = 1000  # ids in one bulkfetch
@@ -48,7 +50,7 @@ BULKFETCHES = (f"{API}/issue/bulkfetch", f"{API}/changelog/bulkfetch")
 WORDS = {"rest", "api", "agile", "latest", "1.0", "3", "issue", "search", "jql", "bulk", "bulkfetch", "changelog", "comment",
          "worklog", "transitions", "approximate-count", "parse", "project", "versions", "version", "components", "statuses",
          "board", "sprint", "myself", "serverInfo", "field", "status", "priority", "resolution", "issuetype", "users",
-         "mypermissions", "watchers"}
+         "mypermissions", "watchers", "ex", "jira", "oauth", "token", "accessible-resources", "authorize", "_edge", "tenant_info"}
 
 
 @dataclass
@@ -56,6 +58,21 @@ class Answer:
     status: int
     content: bytes = b""
     headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Way:
+    """How a request reaches the site: what stands before its path, and the login."""
+    base: str
+    authorization: str | None
+    own: bool  # the account is the proxy's: what it cannot see is gone for the client too
+
+
+@dataclass(frozen=True)
+class Real:
+    """What a placeholder stands for."""
+    token: str
+    own: bool
 
 
 class Refused(Exception):
@@ -94,7 +111,7 @@ def read_params(query: str) -> dict[str, str]:
     query = query.replace(TWO_STATES, "status=live,archived")
     for piece in query.split("&") if query else []:
         name, eq, value = piece.partition("=")
-        if not eq or not re.fullmatch(r"[A-Za-z]+", name) or ";" in value:
+        if not eq or not re.fullmatch(r"[A-Za-z_]+", name) or ";" in value:
             raise Refused("the query string is not a list of names and values")
         if name.lower() in (n.lower() for n in params):
             raise Refused("a query parameter is repeated")
@@ -129,7 +146,8 @@ def read_body(method: str, raw: bytes) -> dict[str, Any] | None:
 
 class Proxy:
     def __init__(self, url: str, user: str, token: str, project: str, *, streams: int = 2,
-                 max_issues: int = 300, log: Callable[[str], None] | None = None, port: int = 0) -> None:
+                 max_issues: int = 300, log: Callable[[str], None] | None = None, port: int = 0,
+                 app: tuple[str, str] | None = None) -> None:
         parts = urlsplit(url)
         secure = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK)
         if not secure or parts.path.strip("/") or parts.query or "@" in parts.netloc:
@@ -143,9 +161,13 @@ class Proxy:
         self.points_field: str | None = None
         self.sprint_field: str | None = None
         self.guard: Guard
-        self._login = "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()
+        self._self = Way(self.site, "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode(), True)
+        self._app = app if app and all(app) else None
+        self._auth_server, self._api_server = servers_of(self.site)
+        self._tokens: dict[str, Real] = {}  # placeholder -> the token of a login
+        self._account = ""
         self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))
-        self._http = httpx.Client(base_url=self.site, timeout=200.0, follow_redirects=False, trust_env=False)
+        self._http = httpx.Client(timeout=200.0, follow_redirects=False, trust_env=False)
         self._slots = threading.Semaphore(streams)
         self._rules = threading.Lock()  # the guard's sets
         self._gate = threading.Condition()
@@ -158,9 +180,11 @@ class Proxy:
     # ---------------------------------------------------------------- life
     def start(self, seed: bool = False) -> "Proxy":
         """Looks up the project, proves that issues can be deleted, and only then serves."""
+        self.guard = Guard(self.project, self.run_label, strict=True, site=self.site)
         me = self._own("GET", f"{API}/myself")
         if me.status_code != 200:
             raise SystemExit(f"the login is refused (HTTP {me.status_code})")
+        self._account = str(me.json().get("accountId"))
         found = self._own("GET", f"{API}/project/{self.project}")
         if found.status_code != 200 or found.json().get("key") != self.project:
             raise SystemExit(f"the test project cannot be read (HTTP {found.status_code})")
@@ -169,8 +193,14 @@ class Proxy:
         self.points_field = next((f["id"] for name in ("Story point estimate", "Story Points")
                                   for f in known if f.get("name") == name and f.get("custom")), None)
         self.sprint_field = next((f["id"] for f in known if (f.get("schema") or {}).get("custom", "").endswith(":gh-sprint")), None)
-        self.guard = Guard(self.project, self.run_label, strict=True, project_id=str(found.json()["id"]),
+        self.guard = Guard(self.project, self.run_label, strict=True, project_id=str(found.json()["id"]), site=self.site,
                            number_fields={self.points_field} if self.points_field else set())
+        if self._app:
+            tenant = self._send("GET", self.site + TENANT, None, None)
+            cloud_id = tenant.json().get("cloudId") if tenant.status_code == 200 else None
+            if not UUID.fullmatch(str(cloud_id)):
+                raise SystemExit(f"the site does not say its cloud id (HTTP {tenant.status_code})")
+            self.guard.cloud_id = cloud_id
         self.server = _Server(("127.0.0.1", self.port), _Handler)
         self.server.proxy = self
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -202,6 +232,8 @@ class Proxy:
         env = {"JIRA_STORY_URL": self.url, "JIRA_STORY_HOST": urlsplit(self.url).netloc, "JIRA_STORY_EMAIL": STORY_EMAIL,
                "JIRA_STORY_API_TOKEN": PLACEHOLDER, "JIRA_STORY_PROJECT": self.project,
                "JIRA_STORY_SPRINT_PROJECT": self.project, "JIRA_STORY_LABEL": self.run_label}
+        if self._app:
+            env |= {"JIRA_STORY_CLIENT_ID": APP, "JIRA_STORY_CLIENT_SECRET": APP_SECRET}
         return env | ({"JIRA_STORY_POINTS_FIELD": self.points_field} if self.points_field else {})
 
     # ---------------------------------------------------------------- one request
@@ -244,12 +276,21 @@ class Proxy:
         body = read_body(method, raw)
         if len(authorization) > 1:
             raise Refused("two logins")
+        gateway = path.startswith("/ex/")
+        if gateway or path in (AUTHORIZE, TOKEN, RESOURCES, TENANT):
+            if not self._app:
+                raise Refused("no OAuth app is set")
+            if not gateway:
+                return self._sign_in(method, path, params, body, authorization)
+            if not path.startswith(self.guard.gateway + "/"):
+                raise Refused("this is not the gateway of the test site")
+            path = path[len(self.guard.gateway):]
         with self._rules:
             params, body = self.guard.admit(method, path, params, body)
+        login = self._bearer(authorization) if gateway else self._client_login(authorization)
         if (method, path) == ("GET", f"{API}/project/search"):
-            return self._projects(params, self._client_login(authorization))
-        login = self._client_login(authorization)
-        self._check_targets(method, path, body, as_the_proxy=login == self._login)
+            return self._projects(params, login)
+        self._check_targets(method, path, body, as_the_proxy=login.own)
         create = method == "POST" and path in (f"{API}/issue", f"{API}/issue/bulk")
         if create:
             count = len(body.get("issueUpdates", [body]))
@@ -265,23 +306,106 @@ class Proxy:
         self._lost = self._lost or (create and upstream.status_code >= 500)
         return self._answer(method, path, params, body, upstream)
 
-    def _client_login(self, authorization: list[str]) -> str | None:
+    # ---------------------------------------------------------------- signing in
+    def _sign_in(self, method: str, path: str, params: dict[str, str], body: Any, authorization: list[str]) -> Answer:
+        assert self._app
+        if (path == TOKEN) != (method == "POST") or method not in ("GET", "POST") or (path != AUTHORIZE and params):
+            raise Refused("this is not how a sign-in goes")
+        if path == TENANT:
+            return Answer(200, json.dumps({"cloudId": self.guard.cloud_id}).encode())
+        if path == RESOURCES:
+            return self._sites(self._bearer(authorization))
+        if path == AUTHORIZE:  # only the browser goes there
+            self.guard.check_authorize(params)
+            asked = urlencode(params | {"client_id": self._app[0]}, quote_via=quote)
+            return Answer(302, headers={"Location": f"{self._auth_server}{AUTHORIZE}?{asked}"})
+        self.guard.check_token_request(body)
+        real = body | {"client_id": self._app[0]}
+        if body["client_secret"] == APP_SECRET:
+            real["client_secret"] = self._app[1]
+        refreshed = self._real(body["refresh_token"]) if "refresh_token" in body else None
+        if refreshed:
+            real["refresh_token"] = refreshed.token
+        r = self._send("POST", self._auth_server + TOKEN, None, real)
+        try:
+            tokens = r.json()
+        except ValueError:
+            tokens = None
+        if not isinstance(tokens, dict):
+            return message(r.status_code if r.status_code >= 400 else 502, "proxy: the answer was not JSON and is not passed on")
+        if r.status_code != 200:
+            return Answer(r.status_code, json.dumps({k: str(v) for k, v in tokens.items()
+                                                     if k in ("error", "error_description")}).encode())
+        with self._rules:
+            self.guard.hidden |= {str(tokens[n]) for n in ("access_token", "refresh_token") if n in tokens}
+        own = refreshed.own if refreshed else self._is_mine(str(tokens.get("access_token")))
+        shown = {k: v if k in ("expires_in", "scope", "token_type") else "not shown" for k, v in tokens.items()}
+        for name, kind in (("access_token", "access"), ("refresh_token", "refresh")):
+            if name in tokens:
+                with self._rules:
+                    shown[name] = f"story-{kind}-{len(self._tokens) + 1}"
+                    self._tokens[shown[name]] = Real(str(tokens[name]), own)
+        return Answer(200, json.dumps(shown).encode())
+
+    def _is_mine(self, token: str) -> bool:
+        """Did the proxy's own user sign in? Without the scope for it nobody knows, so: no."""
+        r = self._upstream("GET", f"{API}/myself", {}, None, self._through_the_gateway(Real(token, False)))
+        return r.status_code == 200 and r.json().get("accountId") == self._account
+
+    def _real(self, placeholder: str) -> Real:
+        if placeholder == MADE_UP:
+            return Real(MADE_UP, False)
+        if placeholder not in self._tokens:
+            raise Refused("this token was not given by the proxy")
+        return self._tokens[placeholder]
+
+    def _through_the_gateway(self, login: Real | None) -> Way:
+        return Way(self._api_server + self.guard.gateway, f"Bearer {login.token}" if login else None, bool(login and login.own))
+
+    def _bearer(self, authorization: list[str]) -> Way:
+        if not authorization:
+            return self._through_the_gateway(None)
+        scheme, _, credential = authorization[0].partition(" ")
+        if scheme.lower() != "bearer":
+            raise Refused("only a login of a user goes to Atlassian's servers")
+        return self._through_the_gateway(self._real(credential))
+
+    def _sites(self, login: Way) -> Answer:
+        """The sites of the login: of them the test site alone, without its name and address."""
+        r = self._send("GET", self._api_server + RESOURCES, login.authorization, None)
+        if r.status_code != 200:
+            return self._answer("GET", RESOURCES, {}, None, r)
+        listed = [{"id": s["id"], "url": self.url if s.get("url") == self.site else "https://another-address.invalid",
+                   "name": "test site", "scopes": s.get("scopes", [])} for s in r.json() if s.get("id") == self.guard.cloud_id]
+        return Answer(200, json.dumps(listed).encode())
+
+    def _client_login(self, authorization: list[str]) -> Way:
         """The real login for the placeholder; anything else as it is."""
         if not authorization:
-            return None
+            return Way(self.site, None, False)
         scheme, _, credential = authorization[0].partition(" ")
         try:
             token = base64.b64decode(credential, validate=True).decode().partition(":")[2]
         except ValueError:
             token = ""
-        return self._login if scheme.lower() == "basic" and token == PLACEHOLDER else authorization[0]
+        mine = scheme.lower() == "basic" and token == PLACEHOLDER
+        return self._self if mine else Way(self.site, authorization[0], False)
 
-    def _upstream(self, method: str, path: str, params: dict[str, str], body: Any, login: str | None) -> httpx.Response:
-        headers = {"Accept": "application/json", "Accept-Encoding": "gzip"} | ({"Authorization": login} if login else {})
+    def _upstream(self, method: str, path: str, params: dict[str, str], body: Any, login: Way) -> httpx.Response:
+        url = login.base + path + ("?" + urlencode(params, quote_via=quote) if params else "")
+        return self._send(method, url, login.authorization, body)
+
+    def _send(self, method: str, url: str, authorization: str | None, body: Any) -> httpx.Response:
+        """The only way out."""
+        self.guard.check_exit(url, authorization)
+        headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
+        if authorization:
+            headers["Authorization"] = authorization
+        if self.host in LOOPBACK and url.endswith(TOKEN):
+            headers["X-Mock-Strict"] = "false"  # the mock does not know the parameters that a probe tries out
         content = None
         if body is not None:
             content, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
-        url = path + ("?" + urlencode(params, quote_via=quote) if params else "")
         with self._slots, self._http.stream(method, url, content=content, headers=headers) as r:
             data = bytearray()
             for chunk in r.iter_bytes():
@@ -294,7 +418,7 @@ class Proxy:
 
     def _own(self, method: str, path: str, params: dict[str, str] | None = None, body: Any = None) -> httpx.Response:
         """A read, a delete or a change of an issue of this run, by the proxy itself with its login."""
-        return self._upstream(method, path, params or {}, body, self._login)
+        return self._upstream(method, path, params or {}, body, self._self)
 
     # ---------------------------------------------------------------- where the issues are now
     def _foreign(self, project: Any) -> bool:
@@ -416,7 +540,7 @@ class Proxy:
             return data
         return data | {"values": keep}
 
-    def _projects(self, params: dict[str, str], login: str | None) -> Answer:
+    def _projects(self, params: dict[str, str], login: Way) -> Answer:
         """The list of projects, with the test project alone: the others are content of the site."""
         r = self._upstream("GET", f"{API}/project/search", {"id": self.guard.project_id}, None, login)
         if r.status_code != 200:
@@ -435,7 +559,7 @@ class Proxy:
         if isinstance(value, list):
             return [self._clean(v) for v in value if not self._scoped_elsewhere(v)]
         if isinstance(value, str):
-            value = value.replace(self.site, self.url)
+            value = value.replace(self._api_server + "/ex/", self.url + "/ex/").replace(self.site, self.url)
             return value.replace(self.host, "site.invalid") if self.host not in LOOPBACK else value
         if not isinstance(value, dict):
             return value
@@ -671,7 +795,7 @@ def main(argv: list[str] | None = None, credentials: dict[str, str] | None = Non
     args = p.parse_args(argv)
     c = credentials or site_credentials()
     proxy = Proxy(c["URL"], c["EMAIL"], c["API_TOKEN"], c["PROJECT"], streams=args.streams, port=args.port,
-                  max_issues=args.max_issues)
+                  max_issues=args.max_issues, app=(c.get("CLIENT_ID", ""), c.get("CLIENT_SECRET", "")))
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
     def interrupt(*_: Any) -> None:

@@ -54,6 +54,22 @@ TEST_CASE("a list that comes whole has no second page", "[site_api]") {
 	CHECK_THROWS_AS(Api()->List(SiteList::ISSUE_TYPES, 1), std::logic_error);
 }
 
+TEST_CASE("the gateway gives priorities as a whole list only", "[site_api]") {
+	// there /priority/search asks for manage:jira-configuration, the permission of an administrator (J-192)
+	const SiteBase base(ParseUrl("https://api.atlassian.com").origin, "/ex/jira/1324a887-45db-4bf4-a1e2-0a1b2c3d4e5f");
+	auto gateway = CloudApi(base);
+	CHECK(gateway->List(SiteList::PRIORITIES, 0).target == base.prefix + "/rest/api/3/priority");
+	CHECK_THROWS_AS(gateway->List(SiteList::PRIORITIES, 1), std::logic_error);
+	CHECK_FALSE(gateway->HasPages(SiteList::PRIORITIES));
+	CHECK(Api()->HasPages(SiteList::PRIORITIES));
+	for (auto what : {SiteList::RESOLUTIONS, SiteList::PROJECTS, SiteList::USERS, SiteList::BOARDS}) {
+		CHECK((gateway->HasPages(what) && Api()->HasPages(what)));
+	}
+	for (auto what : {SiteList::STATUSES, SiteList::ISSUE_TYPES}) {
+		CHECK_FALSE((gateway->HasPages(what) || Api()->HasPages(what)));
+	}
+}
+
 TEST_CASE("search", "[site_api]") {
 	SearchRequest s;
 	s.jql = "project = DEV ORDER BY created ASC";
@@ -200,7 +216,6 @@ TEST_CASE("on the gateway every request has the prefix before its path", "[site_
 	    {api->Fields(), plain->Fields()},
 	    {api->List(SiteList::STATUSES, 0), plain->List(SiteList::STATUSES, 0)},
 	    {api->List(SiteList::ISSUE_TYPES, 0), plain->List(SiteList::ISSUE_TYPES, 0)},
-	    {api->List(SiteList::PRIORITIES, 0), plain->List(SiteList::PRIORITIES, 0)},
 	    {api->List(SiteList::RESOLUTIONS, 0), plain->List(SiteList::RESOLUTIONS, 0)},
 	    {api->List(SiteList::PROJECTS, 0), plain->List(SiteList::PROJECTS, 0)},
 	    {api->List(SiteList::USERS, 0), plain->List(SiteList::USERS, 0)},

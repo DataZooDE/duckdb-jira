@@ -54,5 +54,12 @@ target_include_directories(jira_duckdb_tests SYSTEM PRIVATE ${ROOT}/datazoo-http
   ${DUCKDB_SOURCE}/src/include ${HTTPLIB} ${THIRD_PARTY}
   ${DUCKDB_SOURCE}/extension/core_functions/include)
 target_compile_definitions(jira_duckdb_tests PRIVATE DATAZOO_HTTP_DUCKDB_2=${DUCKDB_2})
+# DuckDB's libraries need each other; Apple's linker looks through all of them anyway and does not know the group
+if(APPLE)
+  set(SYSTEM_LIBS "-framework CoreFoundation" "-framework CoreServices" "-framework Security")
+else()
+  set(GROUP -Wl,--start-group)
+  set(END_GROUP -Wl,--end-group)
+endif()
 target_link_libraries(jira_duckdb_tests PRIVATE Catch2::Catch2WithMain
-  -Wl,--start-group ${CORE_FUNCTIONS} ${LOADABLE} ${DUCKDB_LIBS} -Wl,--end-group OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+  ${GROUP} ${CORE_FUNCTIONS} ${LOADABLE} ${DUCKDB_LIBS} ${END_GROUP} OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS} ${SYSTEM_LIBS})

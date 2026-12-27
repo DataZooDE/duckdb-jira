@@ -137,6 +137,8 @@ TEST_CASE("a scan over three token lives brings every row", "[renewal][scan]") {
 		}
 	}
 	SECTION("one search, whose nextPageToken goes on with the next access token (J-185)") {
+		// one request at a time: beside the search, an issue/bulkfetch could meet both ends, which are an hour apart
+		db.Do("SET jira_max_streams = 1");
 		db.Control("/__mock/config", R"({"max_id_page": 100})");
 		std::atomic<int> pages {0};
 		db.Watch([&](const string &, const string &path, Between::Fault &) {
@@ -501,12 +503,12 @@ TEST_CASE("a login that cannot be renewed", "[renewal][texts]") {
 	SECTION("the client secret is wrong") {
 		db.EndTokens(1);
 		db.Watch([&](const string &, const string &path, Between::Fault &fault) {
-			fault = Refusal(401, "invalid_client", "Client authentication failed.");
+			fault = Refusal(401, "access_denied", "Unauthorized"); // J-189
 			return path == TOKEN;
 		});
 		CHECK_THAT(db.Error("FROM j.issues"),
-		           Is("jira: Atlassian refused the app of secret 'acme' (invalid_client: Client authentication "
-		              "failed). Check CLIENT_ID and CLIENT_SECRET"));
+		           Is("jira: Atlassian refused the app of secret 'acme' (access_denied: Unauthorized). Check "
+		              "CLIENT_ID and CLIENT_SECRET"));
 	}
 	SECTION("a lost answer, and the token is still good for some minutes") {
 		db.EndTokens(1);
