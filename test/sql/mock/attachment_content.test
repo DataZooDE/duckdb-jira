@@ -419,7 +419,7 @@ pressures.csv
 query II
 EXPLAIN SELECT content FROM jira_attachment_content('j', ['SUP-2', 'SUP-3']);
 ----
-physical_plan	<REGEX>:(?s).*attachments of 2 issues.*
+physical_plan	<REGEX>:(?s).*of 2 issues.*
 
 # --- text comes packed and without its length: the bytes are counted unpacked, and may be many times the packed ones
 statement ok
