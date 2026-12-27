@@ -191,25 +191,25 @@ Binder Error: RETURNING is not supported on Jira: the files are known after COMM
 statement error
 MERGE INTO jw.uploads t USING (SELECT 'DEV-1' AS key) s ON t.issue_key = s.key WHEN MATCHED THEN UPDATE SET filename = 'b.txt';
 ----
-Binder Error: MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name. To leave out those that are there: ANTI JOIN jw.attachments USING (issue_key, filename)
+Binder Error: MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name. To leave out those that are there, compare with jw.attachments by issue_id and filename first: see "Uploading files" in the reference
 
 statement error
 MERGE INTO "it's".uploads t USING (SELECT 'DEV-1' AS key) s ON t.issue_key = s.key WHEN MATCHED THEN UPDATE SET filename = 'b.txt';
 ----
-Binder Error: MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name. To leave out those that are there: ANTI JOIN "it's".attachments USING (issue_key, filename)
+Binder Error: MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name. To leave out those that are there, compare with "it's".attachments by issue_id and filename first: see "Uploading files" in the reference
 
 statement error
 INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-4', 'a.txt', 'x') ON CONFLICT DO NOTHING;
 ----
-<REGEX>:.*(MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name\. To leave out those that are there: ANTI JOIN jw\.attachments USING \(issue_key, filename\)|There are no UNIQUE/PRIMARY KEY constraints).*
+<REGEX>:.*(MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name\. To leave out those that are there, compare with jw\.attachments by issue_id and filename first: see "Uploading files" in the reference|There are no UNIQUE/PRIMARY KEY constraints).*
 
 # --- the advice of these texts works
 
 statement ok
-CREATE TABLE outbox AS FROM (VALUES ('DEV-4', 'a.txt', 'one'), ('DEV-4', 'b.txt', 'two')) t(issue_key, filename, content);
+CREATE TABLE outbox AS FROM (VALUES ('10004', 'a.txt', 'one'), ('10004', 'b.txt', 'two')) t(issue_id, filename, content);
 
 query I
-INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, content FROM outbox WHERE filename = 'a.txt';
+INSERT INTO jw.uploads (issue_id, filename, content) SELECT issue_id, filename, content FROM outbox WHERE filename = 'a.txt';
 ----
 1
 
@@ -219,7 +219,8 @@ SELECT l.key, a.filename FROM (SELECT id, key FROM jira_last_commit()) l JOIN jw
 DEV-4	a.txt
 
 query I
-INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, content FROM outbox ANTI JOIN jw.attachments USING (issue_key, filename);
+INSERT INTO jw.uploads (issue_id, filename, content) SELECT issue_id, filename, content FROM outbox
+ANTI JOIN (FROM jw.attachments WHERE issue_id = '10004') USING (issue_id, filename);
 ----
 1
 

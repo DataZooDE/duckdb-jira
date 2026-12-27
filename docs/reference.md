@@ -423,12 +423,13 @@ project or of the whole site, and its files with it. A filter on `issue_key` or 
   `application/octet-stream` for bytes.
 - A name that Jira would change is refused, and so is a file that is larger than the site allows.
 - If Jira refuses a file, the later files for that issue are `skipped`; those for other issues are sent.
-- One transaction holds 256 MB, in memory. Upload larger batches in several transactions.
+- One transaction holds 256 MB, in memory; one file may have all of it. Upload larger batches in several transactions.
 - Files are refused in projects that are not software or business projects, as comments are: a customer could see them.
 - If the answer to an upload is lost, the file counts as `applied` if exactly one new file of your login has its name, size and
   bytes; else the status is `unknown`. It is never sent twice. Another program with the same login that attached the same file
   at that moment cannot be told apart.
 - Ctrl-C waits for the file that is on its way. On a slow line that takes as long as the file does.
+- `COPY FROM DATABASE` and `EXPORT DATABASE` see `uploads` as an empty table.
 - `uploads` cannot be read: the files are in `attachments`. The extension deletes no files. `jira_request` can, in a catalog with
   `ALLOW_DELETE`.
 

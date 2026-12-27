@@ -241,7 +241,7 @@ Errors of files ([files of issues](reference.md#files-of-issues)):
 |---|---|
 | `does not exist, or secret ... may not see it` | check the key or id of the issue, and your user's rights |
 | `is not in them` | the issue is outside `PROJECTS`: attach with its project |
-| `is NULL`, `holds a NULL` | a lookup found nothing: `coalesce(..., [])` where no rows are meant; leave `filename` or `ids` out to have no filter |
+| `is NULL`, `holds a NULL` | a lookup found nothing: `coalesce(..., [])` around a list where no rows are meant, so look up a list of keys, not one key; leave `filename` or `ids` out to have no filter |
 | `no attachment ... in the issues given` | the file was deleted, or belongs to another issue: look in `attachments` |
 | `more than jira_max_attachment_bytes` | run the `SET` that the message names, or leave the file out with a `WHERE` on `size` |
 | `is not there any more`, `its list says` | the file changed or went away while the statement ran: run it again |
@@ -250,7 +250,7 @@ Errors of files ([files of issues](reference.md#files-of-issues)):
 | `a value of DuckDB holds at most` | the file is too long to be read into DuckDB: leave it out with a `WHERE` on `size` |
 | `uploads only takes INSERT` | read `attachments`, or `jira_attachment_content` for the bytes |
 | `UPDATE uploads is not supported`, `DELETE FROM uploads is not supported` | Jira cannot change a file: delete it with `jira_request` in a catalog with `ALLOW_DELETE`, and insert it anew |
-| `MERGE and ON CONFLICT are not supported for uploads` | leave out the files that are there with an [anti-join](reference.md#uploading-files) |
+| `MERGE and ON CONFLICT are not supported for uploads` | Jira keeps files of the same name: leave out those that are there with an [anti-join](reference.md#uploading-files) by `issue_id` and `filename` |
 | `the files are known after COMMIT` | `RETURNING` is not supported: `SELECT id, key FROM jira_last_commit()` |
 | `needs issue_key or issue_id, filename, and content` | name the missing column, or filter out the rows where it is NULL |
 | `is not the key of an issue`, `is not the id of an issue`, `name two different issues` | correct `issue_key` or `issue_id` |
@@ -258,6 +258,7 @@ Errors of files ([files of issues](reference.md#files-of-issues)):
 | `the filename is empty`, `has a control character`, `not valid UTF-8`, `characters; Jira takes at most`, `bytes in UTF-8` | give the file a shorter or a clean name |
 | `is not a media type` | `mime_type` such as `application/xml`, without parameters, or leave it out |
 | `content is JSON` | cast it: `content::VARCHAR` |
+| `its attachments cannot be read` | at `COMMIT` Jira gave no list of files for this issue, so none was sent to it: run it again; attachments may be switched off on the site |
 | `attachments are switched off on this site` | an administrator of Jira can switch them on |
 | `this site takes at most` | the file is larger than the site allows: leave it out, or have the limit raised |
 | `a transaction holds at most 256 MB`, `would hold more than 256 MB` | upload [fewer files](reference.md#uploading-files) in one transaction; one file over 256 MB cannot be uploaded from here |

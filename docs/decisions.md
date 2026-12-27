@@ -426,9 +426,13 @@ Tested against a simulated Atlassian only.
 - **T-3, a download asks with `redirect=false`, and a 303 is never followed:** no login and no file goes to or comes from another host.
 - **T-4, uploads go into a table of their own**, whose `content` is `UNION("text" VARCHAR, bytes BLOB)`: a cast cannot be told from the user's own once it
   is bound, and `VARCHAR` to `BLOB` changes some texts and fails for others. A query that mixes both itself makes bytes of them before we see it;
-  the reference says so. `SELECT` is refused after the statement is bound, not while: a `DESCRIBE` binds a scan too.
+  the reference says so. `SELECT` is refused after the statement is bound, not while: a `DESCRIBE` binds a scan too. `COPY FROM DATABASE` and
+  `EXPORT DATABASE` read every table, so there a scan of it finds nothing.
+- **`JSON` as `content` is refused**, wherever the cast to the `UNION` stands in the plan: DuckDB takes the document for a tagged union, and
+  `{"text": "hello"}` would arrive as `hello`. Not seen are casts inside a reader: `COPY uploads FROM` a JSON file, or a Parquet file with a `JSON` column.
 - **T-5, a file is staged and sent like a comment**, one in a request. The sizes of a chunk are added up before a byte is copied. From then on the bytes are held
-  once, and the request reads them from there. Each file counts 4 KB more than its size, for what is kept beside it. What Jira would change in
+  once, and the request reads them from there. In the sum each file counts 4 KB more than its size, for what is kept beside it;
+  a single file may have all of the 256 MB. What Jira would change in
   a name is refused while staging. The boundary is random and is kept if the file goes out again.
 - **T-6, no upload where a customer may be**, as for comments; there is no hint at `jira_request`, as it cannot send files. If the issue is in another
   project at `COMMIT` than while staging, the file is not sent.
@@ -436,6 +440,10 @@ Tested against a simulated Atlassian only.
   of our account with this name and size is downloaded, and only equal bytes are `applied`. All else stays `unknown`, and nothing is sent twice.
   While the bytes of that one could not be read, the download is tried again within the 30 seconds; bytes that differ are final.
   Without the account of the login a file cannot be told from a colleague's, so it stays `unknown`.
+  Another run with the same login that attaches the same name and bytes at that moment cannot be told apart: the lost upload may then be `applied`
+  although only the other one arrived, and the issue has one file for two `applied` rows.
+- **An issue that comes without its list of files** at `COMMIT` gets none, and the other issues get theirs: that is about the issue, not the site. Without
+  an answer the `COMMIT` stops.
 - **The body of that download is neither cleaned of the login nor repaired**, unlike every other answer: it is compared byte for byte, and never shown or
   logged.
 - **T-8, verified by the answer:** name, size and author. 400, 404 and 413 that name our account are `rejected`, also if they are not JSON (J-199).

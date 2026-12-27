@@ -222,7 +222,7 @@ gateway. The contract tests are `mock/contract/test_attachments_contract.py`, th
 | J-200 | An empty file is taken. 60 files in one request: 413; 20 are taken. | Measured; where between 20 and 60 the limit is, is **not checked** | `test_an_empty_file_is_taken_and_sixty_files_are_not` |
 | J-201 | `attachment/meta` gives `{enabled, uploadLimit}`, 1 GiB there. | Measured | `test_the_site_says_how_large_a_file_may_be` |
 | J-202 | JQL `attachments IS NOT EMPTY` finds an issue 0.8 s after its first file. | Measured | `test_jql_knows_whether_an_issue_has_files` |
-| J-203 | A part without a type: the file has no `mimeType`. Jira does not guess. | Measured | `test_which_names_are_taken_and_how` |
+| J-203 | A part without a type: the file has no `mimeType`. Jira does not guess. | Measured | `test_a_part_without_a_type_makes_a_file_without_one` |
 
 Open: the same behind the gateway (documented scopes: `read:jira-work`, `write:jira-work`), whether customers of a service desk
 see such a file, and whether deleting a file moves `updated`.

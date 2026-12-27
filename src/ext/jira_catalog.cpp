@@ -546,8 +546,9 @@ private:
 			RefuseMerge();
 		}
 		throw BinderException("MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same "
-		                      "name. To leave out those that are there: ANTI JOIN " +
-		                      Quoted(Options().name) + ".attachments USING (issue_key, filename)");
+		                      "name. To leave out those that are there, compare with " +
+		                      Quoted(Options().name) +
+		                      ".attachments by issue_id and filename first: see \"Uploading files\" in the reference");
 	}
 	static string UploadInto(const string &catalog) {
 		return "INSERT INTO " + Quoted(catalog) + ".uploads (issue_key, filename, content)";
