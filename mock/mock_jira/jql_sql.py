@@ -23,6 +23,7 @@ EQUAL = ("=", "!=", "in", "not in")
 ALLOWED = {  # besides IS [NOT] EMPTY
     "text": ("~", "!~"), "adf": ("~", "!~"), "number": EQUAL + ORDERED, "date": EQUAL + ORDERED, "datetime": EQUAL + ORDERED,
     "issue": EQUAL + ORDERED,
+    "files": (),  # IS [NOT] EMPTY alone (J-202)
 }
 WRITTEN_TIME = re.compile(r"(\d{4})([-/])(\d\d?)\2(\d\d?)(?: (\d\d?):(\d\d?)(:\d\d)?)?")
 NOT_FOUND = "Issue does not exist or you do not have permission to see it."
@@ -105,6 +106,8 @@ class Compiler:
     def empty(f: Field) -> str:
         if f.id == "issuekey" or f.kind == "category":
             return "false"  # every issue has one
+        if f.kind == "files":
+            return "(NOT coalesce(has_files, false))"
         if f.kind in ("labels", "names", "options", "sprints"):
             return f'(len(coalesce("{f.id}", [])) = 0)'
         return f'("{f.id}" IS NULL)'
@@ -259,7 +262,7 @@ class Compiler:
             if f is None:
                 self.problems.append(Problem(f"Not able to sort using field '{name}'.", usual=True))
                 continue
-            if f.kind in ("labels", "names", "options", "sprints", "json", "category"):
+            if f.kind in ("labels", "names", "options", "sprints", "json", "category", "files"):
                 continue
             down = " DESC" if direction == "desc" or (direction is None and f.kind == "datetime") else ""
             if f.id == "issuekey":

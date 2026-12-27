@@ -31,14 +31,15 @@ TABLES = {
     "sprint": "id BIGINT, board_id BIGINT, name VARCHAR, state VARCHAR, start_date TIMESTAMP, end_date TIMESTAMP, "
               "complete_date TIMESTAMP, goal VARCHAR",
     "board_sprint": "id BIGINT, board_id BIGINT, sprint_id BIGINT",  # sprints that a board shows but another one made
-    "issue": "id BIGINT, key VARCHAR, num BIGINT, restricted BOOLEAN, "
+    "issue": "id BIGINT, key VARCHAR, num BIGINT, restricted BOOLEAN, has_files BOOLEAN, "  # has_files: for JQL, as search sees it
              + ", ".join(f'"{f.id}" {SQL_TYPES[f.kind]}' for f in STORED),
     "comment": "id BIGINT, issue_id BIGINT, author VARCHAR, body VARCHAR, created TIMESTAMP, updated TIMESTAMP, "
                "update_author VARCHAR, visibility VARCHAR",  # both NULL unless the seed edited and restricted it
     "worklog": "id BIGINT, issue_id BIGINT, author VARCHAR, comment VARCHAR, started TIMESTAMP, seconds BIGINT, "
                "created TIMESTAMP, updated TIMESTAMP",
     "changelog": "id BIGINT, issue_id BIGINT, author VARCHAR, created TIMESTAMP, items VARCHAR",
-    "attachment": "id BIGINT, issue_id BIGINT, filename VARCHAR",  # no file: what an update can remove
+    "attachment": "id BIGINT, issue_id BIGINT, filename VARCHAR, content BLOB, mime_type VARCHAR, "  # NULL: the part had none
+                  "author VARCHAR, created TIMESTAMP",
     "issuelink": "id BIGINT, blocker BIGINT, blocked BIGINT, kind VARCHAR",  # blocker: the outward end; kind NULL: Blocks
     "moved": "id BIGINT, key VARCHAR, issue_id BIGINT",  # the keys that moved issues had
     "property": "id BIGINT, kind VARCHAR, owner BIGINT, key VARCHAR, value VARCHAR",  # of issues, comments and worklogs
@@ -68,6 +69,7 @@ class Store:
                 self.con.execute(f"CREATE OR REPLACE TABLE {table} AS FROM seed_{table}")
             self.con.execute("CREATE OR REPLACE TABLE searchable AS FROM issue")
             self.index_lag = 0.0
+            self.last_file = 0  # the id of the newest file: none is used twice
             set_clock(0)
             self.pending: dict[int, float] = {}  # issue id -> when search sees its present state
             self.frozen = False  # the index takes nothing in until it is thawed
@@ -157,6 +159,13 @@ class Store:
         with self.lock:
             self.pending[issue_id] = time.monotonic() + self.index_lag
             self.catch_up()
+
+    def filed(self, issue_id: int) -> None:
+        """A file was added or removed: JQL sees it like any write."""
+        with self.lock:
+            self.con.execute("UPDATE issue SET has_files = EXISTS (SELECT 1 FROM attachment WHERE issue_id = $1) "
+                             "WHERE id = $1", [issue_id])
+            self.touched(issue_id)
 
     def freeze(self) -> None:
         with self.lock:

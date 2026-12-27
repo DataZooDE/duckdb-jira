@@ -46,6 +46,25 @@ def adf(*paragraphs: str) -> str:
         {"type": "paragraph", "content": [{"type": "text", "text": p}]} for p in paragraphs]}, ensure_ascii=False)
 
 
+def files(store) -> None:
+    """A few files on issues of the support. They leave the issues as they are: no history, no other `updated`."""
+    csv = "pump;bar;°C\nP-100;7.9;-4\nP-200;8.4;-2\nP-300;6.1;5\n"
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<Invoice><Buyer>Müller Kühlung GmbH</Buyer>'
+           '<Note>Maß geprüft, Übergabe in Köln</Note></Invoice>\n')
+    edi = ("UNB+UNOC:3+4012345000009:14+4098765000002:14+260105:0730+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-4711+9'"
+           "NAD+BY+++Müller Kühlung GmbH'UNT+4+1'UNZ+1+1'")
+    pdf = b"%PDF-1.4\n" + bytes(range(256)) + b"\n%%EOF\n"
+    for n, (key, name, mime, content) in enumerate((
+            ("SUP-2", "pressures.csv", "text/csv", csv.encode()), ("SUP-2", "invoice.xml", "application/xml", xml.encode()),
+            ("SUP-3", "orders.edi", None, edi.encode("iso-8859-1")), ("SUP-4", "report.pdf", "application/pdf", pdf),
+            ("SUP-5", "log.txt", "text/plain", b"first run\n"), ("SUP-5", "log.txt", "text/plain", b"second run\n"),
+            ("SUP-11", "confidential.txt", "text/plain", b"for administrators\n"))):  # SUP-11 is restricted
+        issue = store.one("SELECT id, created FROM issue WHERE key = ?", [key])
+        store.insert("attachment", issue_id=issue["id"], filename=name, content=content, mime_type=mime,
+                     author=PEOPLE[1 + n % 3][0], created=issue["created"] + dt.timedelta(minutes=1 + n))
+    store.con.execute("UPDATE issue SET has_files = true WHERE id IN (SELECT issue_id FROM attachment)")
+
+
 def load(store) -> None:
     rng = random.Random(7)
     for account_id, name, email, active, zone in [*PEOPLE, APP]:
@@ -179,6 +198,7 @@ def load(store) -> None:
                       "(SELECT c.id FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'DEV-5' ORDER BY c.id "
                       "LIMIT 1 OFFSET 1)",
                       [PEOPLE[0][0], json.dumps({"type": "role", "value": "Developers", "identifier": "Developers"})])
+    files(store)
     for i, summary in enumerate(("Gehaltsrunde 2026", "Neue Kollegin in Halle 3")):
         issue(HR, TASK, summary, BASE + i * hour)
     # Issues created at the same time can get ids and keys in opposite order, as observed.

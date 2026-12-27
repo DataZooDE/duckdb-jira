@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ class Control:
     max_list_page: int = 5000  # of the other lists, and in changes of the bulk changelog; a short page need not be the last
     open_projects: frozenset[str] = frozenset()  # everybody browses and changes these, also with a wrong token (J-149)
     silent_without_right: str = "parameter_ignored"  # notifyUsers=false of who may not ask for it (J-128); see notify.py
+    attachments_enabled: bool = True
+    upload_limit: int = 1 << 30  # bytes of one file (J-201)
     log: list[dict[str, Any]] = field(default_factory=list)
     mails: list[dict[str, str]] = field(default_factory=list)  # what Jira would have mailed about
     faults: Faults = field(default_factory=Faults)
@@ -74,7 +77,7 @@ def register(app: Flask, site) -> None:
                 if value not in TRANSLATIONS:
                     return error(400, f"the mock speaks {' and '.join(TRANSLATIONS)}, not '{value}'")
                 site.control.locale = value
-            elif name in ("browse_users", "linking"):
+            elif name in ("browse_users", "linking", "attachments_enabled"):
                 setattr(site.control, name, bool(value))
             elif name == "required_in_transition":
                 unknown = sorted({f for fields in value.values() for f in fields if f not in BY_ID})
@@ -95,7 +98,7 @@ def register(app: Flask, site) -> None:
                 site.control.hidden_ends = value
             elif name in ("comments_inside", "worklogs_inside"):
                 setattr(site.control, name, int(value))
-            elif name in ("max_page", "max_id_page", "max_list_page"):
+            elif name in ("max_page", "max_id_page", "max_list_page", "upload_limit"):
                 setattr(site.control, name, int(value))
             else:
                 return error(400, f"unknown setting '{name}'")
@@ -114,8 +117,9 @@ def register(app: Flask, site) -> None:
 
     @app.get("/__mock/attachments")
     def attachments() -> Response:
-        rows = site.store.rows("SELECT a.id, i.key, a.filename FROM attachment a JOIN issue i ON i.id = a.issue_id ORDER BY a.id")
-        return jsonify([{"id": str(r["id"]), "issue": r["key"], "filename": r["filename"]} for r in rows])
+        rows = site.store.rows("SELECT a.*, i.key FROM attachment a JOIN issue i ON i.id = a.issue_id ORDER BY a.id")
+        return jsonify([{"id": str(r["id"]), "issue": r["key"], "filename": r["filename"], "size": len(r["content"]),
+                         "mime_type": r["mime_type"], "sha256": hashlib.sha256(r["content"]).hexdigest()} for r in rows])
 
     @app.route("/__mock/mails", methods=["GET", "DELETE"])
     def mails() -> Response:

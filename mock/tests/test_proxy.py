@@ -620,3 +620,150 @@ def test_the_limit_holds_for_requests_at_the_same_time(start):
         codes = list(pool.map(lambda _: c.post(f"{API}/issue", json=fields(p)).status_code, range(12)))
         assert sorted(codes) == [201] * 5 + [403] * 7
     assert p.cleanup() == 0
+
+
+# ------------------------------------------------------------------ files
+CHECKED = {"X-Atlassian-Token": "no-check"}
+NOT_OURS = "proxy: refused, not sent: "
+
+
+def attach(story, issue, content=b"a;b\n", name="a.csv", headers=CHECKED, kind="text/csv"):
+    return story.post(f"{API}/issue/{issue}/attachments", files=[("file", (name, content, kind))], headers=headers)
+
+
+def download(story, file_id, **params):
+    return story.get(f"{API}/attachment/content/{file_id}", params=params or {"redirect": "false"})
+
+
+@pytest.mark.parametrize("content, kind", [
+    (b"", "text/plain"), (bytes(range(256)), "application/pdf"), (b'{"self": "as it is"', "application/json"),
+    ("Müller".encode("iso-8859-1"), "application/octet-stream"), (b"x" * (3 << 20), "text/plain")],
+    ids=["empty", "binary", "json", "latin-1", "larger than a body"])
+def test_a_file_of_the_run_goes_up_and_comes_down_as_it_is(proxy, story, content, kind):
+    mine = create(story, proxy)
+    r = attach(story, mine["key"], content, "R&D.bin", kind=kind)
+    assert r.status_code == 200, r.text
+    (made,) = r.json()
+    assert made["filename"] == "R&D.bin" and made["content"].startswith(proxy.url) and "emailAddress" not in r.text
+    r = download(story, made["id"])
+    assert (r.status_code, r.content, r.headers["Content-Type"]) == (200, content, kind)
+    assert r.headers["Content-Length"] == str(len(content)) and r.headers["X-AACCOUNTID"]
+    assert r.headers["Content-Disposition"].startswith("attachment;") and r.headers["Accept-Ranges"] == "bytes"
+    assert story.get(f"{API}/attachment/{made['id']}").json()["size"] == len(content)
+    assert story.get(f"{API}/attachment/meta").json()["enabled"] is True
+
+
+def test_a_file_that_holds_the_address_of_the_site_is_not_rewritten(base_url, proxy, story):
+    mine = create(story, proxy)
+    content = base_url.encode()
+    assert download(story, attach(story, mine["id"], content).json()[0]["id"]).content == content
+
+
+def test_the_proxy_does_not_add_the_header_of_an_upload(proxy, story, mock, sent):
+    mine = create(story, proxy)
+    r = attach(story, mine["key"], headers={})
+    assert r.status_code == 404 and "not JSON" in r.json()["errorMessages"][0]
+    assert mock.get("/attachments").json()[-1]["issue"] != mine["key"]
+
+
+def test_the_header_of_an_upload_goes_out_for_an_upload_alone(proxy, story, monkeypatch):
+    mine = create(story, proxy)
+    seen, stream = [], proxy._http.stream
+
+    def watched(method, url, **more):
+        seen.append((method, urlsplit(url).path, more["headers"].get("X-Atlassian-Token")))
+        return stream(method, url, **more)
+    monkeypatch.setattr(proxy._http, "stream", watched)
+    (made,) = attach(story, mine["key"]).json()
+    story.get(f"{API}/myself", headers=CHECKED)
+    story.get(f"{API}/attachment/content/{made['id']}?redirect=false", headers=CHECKED)
+    story.put(f"{API}/issue/{mine['key']}?notifyUsers=false", json={"fields": {"summary": "x"}}, headers=CHECKED)
+    assert [token for _, _, token in seen if token] == ["no-check"]
+    assert [path for _, path, token in seen if token] == [f"{API}/issue/{mine['key']}/attachments"]
+
+
+def test_files_go_to_issues_of_the_run_only(story, client, sent):
+    theirs = client.get(f"{API}/issue/SUP-2").json()
+    find(story, "project = SUP AND key = SUP-2", fields=["id"])  # listed is not made
+    sent.forget()
+    for issue in ("SUP-2", theirs["id"], "SUP-999"):
+        r = attach(story, issue)
+        assert r.status_code == 403 and r.json()["errorMessages"][0].startswith(NOT_OURS)
+    assert sent() == []
+
+
+@pytest.mark.parametrize("content_type, body", [
+    ("application/json", b"{}"), ("multipart/form-data", b""), ("multipart/form-data; boundary=b", b"--b\r\n"),
+    ("multipart/form-data; boundary=b", b"--b--\r\n"),
+    ("multipart/form-data; boundary=b",
+     b'--b\r\nContent-Disposition: form-data; name="other"; filename="a"\r\n\r\nx\r\n--b--\r\n'),
+    ("multipart/form-data; boundary=b", b'--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nx\r\n--b--\r\n'),
+])
+def test_an_upload_that_is_not_one_of_files_is_not_sent(proxy, story, sent, content_type, body):
+    mine = create(story, proxy)
+    sent.forget()
+    r = story.post(f"{API}/issue/{mine['key']}/attachments", content=body, headers=CHECKED | {"Content-Type": content_type})
+    assert r.status_code == 403 and sent() == []
+
+
+def test_an_upload_with_a_query_or_of_too_many_bytes_is_not_sent(proxy, story, sent):
+    mine = create(story, proxy)
+    sent.forget()
+    r = story.post(f"{API}/issue/{mine['key']}/attachments?x=1", files=[("file", ("a", b"x"))], headers=CHECKED)
+    assert r.status_code == 403
+    assert attach(story, mine["key"], b"x" * ((8 << 20) + 1)).status_code == 403
+    assert sent() == []
+
+
+def test_an_upload_to_an_issue_that_was_moved_is_not_sent(proxy, story, mock, sent):
+    mine = create(story, proxy)
+    moved(mock, mine)
+    sent.forget()
+    assert attach(story, mine["key"]).status_code == 403
+    assert [e["path"] for e in sent()] == [f"{API}/issue/bulkfetch"]
+
+
+def test_only_files_of_the_run_come_down_and_only_without_a_redirect(proxy, story, mock, sent):
+    mine = create(story, proxy)
+    (made,) = attach(story, mine["key"]).json()
+    theirs = mock.get("/attachments").json()[0]["id"]
+    sent.forget()
+    for r in (download(story, theirs), story.get(f"{API}/attachment/{theirs}"), download(story, made["id"], redirect="true"),
+              story.get(f"{API}/attachment/content/{made['id']}"), story.delete(f"{API}/attachment/{made['id']}")):
+        assert r.status_code == 403
+    assert sent() == []
+
+
+def test_a_bulkfetch_of_an_own_issue_shows_files_that_may_be_read(proxy, story, mock):
+    mine = create(story, proxy)
+    mock.post("/change", json={"add_attachment": mine["key"], "filename": "theirs", "content": "t"}).raise_for_status()
+    file_id = mock.get("/attachments").json()[-1]["id"]
+    assert download(story, file_id).status_code == 403
+    r = story.post(f"{API}/issue/bulkfetch", json={"issueIdsOrKeys": [mine["id"]], "fields": ["attachment"]})
+    assert r.status_code == 200 and download(story, file_id).content == b"t"
+
+
+def test_a_download_is_never_redirected(proxy, story, mock, sent):
+    (made,) = attach(story, create(story, proxy)["key"]).json()
+    mock.post("/faults", json=[{"path": f"{API}/attachment/content/", "status": 303,
+                                "headers": {"Location": "https://elsewhere.example.com/x"}}])
+    sent.forget()
+    r = download(story, made["id"])
+    assert r.status_code == 502 and "location" not in r.headers and len(sent()) == 1
+
+
+def test_what_the_site_refuses_of_files_reaches_the_client(proxy, story, mock):
+    mine = create(story, proxy)
+    r = attach(story, mine["key"], name="a" * 600)
+    assert (r.status_code, r.json()["detail"]) == (413, "Maximum upload size exceeded")
+    (made,) = attach(story, mine["key"]).json()
+    mock.post("/faults", json=[{"path": f"{API}/attachment/content/", "drop": "after", "cut": 1}])
+    assert download(story, made["id"]).status_code == 502
+
+
+def test_the_log_holds_no_file_names(proxy, story, lines):
+    mine = create(story, proxy)
+    (made,) = attach(story, mine["id"], name="private.csv").json()
+    download(story, made["id"])
+    assert f"POST {API}/issue/N/attachments -> 200" in lines and f"GET {API}/attachment/content/N -> 200" in lines
+    assert "private" not in "\n".join(lines)

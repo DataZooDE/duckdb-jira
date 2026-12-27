@@ -61,7 +61,9 @@ def _action(store, row: dict[str, Any], name: str, operation: str, value: dict[s
             columns = stored | {"updated": now()} | ({"update_author": g.user.account_id} if table == "comment" else {})
             assignments = ", ".join(f'"{c}" = ?' for c in columns)
             store.con.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", [*columns.values(), found["id"]])
-        if table != "attachment":
+        if table == "attachment":
+            store.filed(issue)  # whether this moves `updated` is not measured: the mock leaves it
+        else:
             changes.bump(store, issue)  # measured: editing and removing move `updated` (M-26)
     return run
 

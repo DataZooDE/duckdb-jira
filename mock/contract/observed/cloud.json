@@ -1,5 +1,7 @@
 {
   "adf.a_text_of_40000_characters_status": 200,
+  "attachments.files_of_one_request_come_by_id": false,
+  "attachments.redirect_to_another_host": true,
   "bulk_create.in_the_order_sent": true,
   "bulkfetch.missing_issue_is_an_error": false,
   "changelog.bulk_leaves_out_nulls": true,

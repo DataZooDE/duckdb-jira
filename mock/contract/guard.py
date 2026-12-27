@@ -334,6 +334,12 @@ class Guard:
 
         mine = (self.project, self.project_id)
         if method == "GET":
+            if m := re.fullmatch(rf"{API}/attachment/content/(\d+)", path):
+                takes("redirect")  # the other way is a redirect to another host
+                return params.get("redirect") == "false" and m.group(1) in self.attachments
+            if m := re.fullmatch(rf"{API}/attachment/(meta|\d+)", path):
+                takes()
+                return m.group(1) == "meta" or m.group(1) in self.attachments
             if re.fullmatch(CONFIGURATION, path):
                 takes()
                 return True
@@ -449,7 +455,12 @@ class Guard:
 
     # ---------------------------------------------------------------- learn
     def learn(self, method: str, path: str, params: dict[str, Any], body: Any, status: int, answer: Any) -> None:
-        """What the answer to an admitted request shows. Only a create makes issues this run's own."""
+        """What the answer to an admitted request shows. Only a create makes issues this run's own, and only an upload or
+        an issue of this run shows files that are."""
+        if method == "POST" and re.fullmatch(rf"{API}/issue/[^/]+/attachments", path):
+            if status == 200 and isinstance(answer, list):
+                self.attachments |= {str(a["id"]) for a in answer}
+            return
         if not isinstance(answer, dict):
             return
         if method == "POST" and path == f"{API}/issue/bulk" and status in (200, 201, 400):
@@ -470,6 +481,7 @@ class Guard:
                 seen = str(issue.get("id"))  # the key of an issue that was asked for by id
                 if seen in self.issues:
                     self.issues |= _names(issue)
+                    self.attachments |= {str(a["id"]) for a in (issue.get("fields") or {}).get("attachment") or []}
                 elif seen in self.listed:
                     self.listed |= _names(issue)
         elif path == f"{API}/changelog/bulkfetch":
