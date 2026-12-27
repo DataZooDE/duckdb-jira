@@ -111,6 +111,9 @@ public:
 	Request ProjectsToBrowse(size_t start_at) const override {
 		return Get(API + ("/project/search" + Page(start_at, 100)) + "&status=live&status=archived&action=browse");
 	}
+	Request AttachmentContent(const std::string &attachment_id) const override {
+		return Get(API + ("/attachment/content/" + Part(attachment_id)) + "?redirect=false");
+	}
 	Request Raw(const std::string &method, const std::string &path, const std::string &body) const override {
 		// without its slash a path would go on in the cloud id
 		if (!base.prefix.empty() && (path.empty() || path[0] != '/')) {

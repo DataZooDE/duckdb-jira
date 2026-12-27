@@ -33,6 +33,7 @@ The catalog has one schema, `main`.
 | `worklogs` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `update_author`, `comment`, `started`, `time_spent_seconds`, `created`, `updated` |
 | `changelog` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `created`, `field_id`, `field`, `from_id`, `from_text`, `to_id`, `to_text` |
 | `links` | `id`, `issue_id`, `issue_key`, `project_key`, `type`, `direction`, `relation`, `linked_issue_id`, `linked_issue_key` |
+| `attachments` | `id`, `issue_id`, `issue_key`, `project_key`, `filename`, `mime_type`, `size`, `author`, `created` |
 | `uploads` | `issue_id`, `issue_key`, `filename`, `mime_type`, `content` |
 
 A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the account id. E-mail addresses are in
@@ -59,6 +60,9 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
 - `statuses` is one request; reading `project_key` also reads the list of projects.
 - `uploads` only takes `INSERT`: each row is a [new file](reference.md#uploading-files).
 - `visibility` says who may read a comment; NULL means everybody who sees the issue.
+- `attachments` has the files of issues, without their bytes: those come from
+  [`jira_attachment_content`](reference.md#files-of-issues). `mime_type` is NULL for a file that was uploaded without a
+  type, and `size` counts bytes.
 
 ## Links
 

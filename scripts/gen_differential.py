@@ -171,9 +171,12 @@ DAYS = {"due_date": DATES + ["2026-02-01", "2026-02-10", "2026-02-28", "2026-03-
 NUMBER_COLUMNS = ["story_points", "severity_10036", "old_points", "time_spent"]
 JSON_COLUMNS = ["issue_links", "subtasks"]
 USER_COLUMNS = ["assignee", "reporter", "creator", "reviewer"]
+# columns that no case filters: the files of an issue are asked for in the table attachments
+UNFILTERED = ["attachment"]
 # every column of issues must be one of these; the test checks it
 COLUMNS = (["id", "key", "project", "parent", "labels", "issue_type", "status", "priority", "resolution"] + USER_COLUMNS
-           + list(OPTIONS) + list(LISTS) + list(TEXT_COLUMNS) + list(INSTANTS) + list(DAYS) + NUMBER_COLUMNS + JSON_COLUMNS)
+           + list(OPTIONS) + list(LISTS) + list(TEXT_COLUMNS) + list(INSTANTS) + list(DAYS) + NUMBER_COLUMNS + JSON_COLUMNS
+           + UNFILTERED)
 
 
 # ------------------------------------------------------------------ one filter
