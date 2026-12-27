@@ -217,8 +217,9 @@ SUP-4	report.pdf
 
 # --- [] gives no row; a NULL is an error, never "no filter"
 
+# (without the cast it is a list of numbers for DuckDB 1.5)
 query I
-SELECT count(*) FROM jira_attachment_content('j', []);
+SELECT count(*) FROM jira_attachment_content('j', []::VARCHAR[]);
 ----
 0
 
@@ -235,19 +236,19 @@ jira_attachment_content: the catalog is NULL
 statement error
 FROM jira_attachment_content('j', NULL::VARCHAR);
 ----
-jira_attachment_content: issue is NULL: did the lookup find nothing? Look up a list instead: coalesce((SELECT list(key) ...), [])
+jira_attachment_content: issue is NULL: did the lookup find nothing? Look up a list, which can be empty: coalesce((SELECT list(key) ...), [])
 
 statement error
 FROM jira_attachment_content('j', NULL::VARCHAR[]);
 ----
-jira_attachment_content: issue is NULL: did the lookup find nothing? Use coalesce(..., []) for no rows
+jira_attachment_content: issue is NULL: did the lookup find nothing? Look up a list, which can be empty: coalesce((SELECT list(key) ...), [])
 
 statement error
 FROM jira_attachment_content('j', NULL);
 ----
-jira_attachment_content: issue is NULL: did the lookup find nothing? Look up a list instead: coalesce((SELECT list(key) ...), [])
+jira_attachment_content: issue is NULL: did the lookup find nothing? Look up a list, which can be empty: coalesce((SELECT list(key) ...), [])
 
-# what these two texts advise gives no row, and no error
+# what the text advises gives no row, and no error
 statement ok
 SET VARIABLE one_issue = (SELECT key FROM j.issues WHERE summary = 'no such issue');
 

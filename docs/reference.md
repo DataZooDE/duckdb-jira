@@ -118,7 +118,8 @@ FROM jira_attachment_content('j', 'SUP-2', filename := '*.XML');
 
 - `filename` is a glob (`*`, `?`, `[...]`) without regard to case, or the name as it is, such as `scan [1].pdf`.
 - `ids` takes only these files. With `filename` too, both must hold. An id that no file of the issues has is an error.
-- `[]` gives no row. A NULL is an error, never "no filter": `coalesce(..., [])` where a lookup may find nothing.
+- `[]` gives no row (DuckDB 1.5 needs `[]::VARCHAR[]` where it stands alone). A NULL is an error, never "no filter":
+  `coalesce(..., [])` around a list where a lookup may find nothing.
 - An issue that does not exist, or is outside `PROJECTS`, is an error. A moved issue answers to its old key. An issue that
   leaves `PROJECTS` while its files are downloaded gives fewer rows, without an error.
 

@@ -142,7 +142,7 @@ statement ok
 PRAGMA enable_optimizer;
 
 query I
-SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE r->>'method' = 'POST' AND r->>'path' LIKE '%/attachments';
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE (r->>'method') = 'POST' AND (r->>'path') LIKE '%/attachments';
 ----
 0
 

@@ -141,10 +141,9 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	}
 	auto &issues = input.inputs[1];
 	if (issues.IsNull()) {
-		Refuse(string("issue is NULL: did the lookup find nothing? ") +
-		       (issues.type().id() == LogicalTypeId::LIST
-		            ? "Use coalesce(..., []) for no rows"
-					: "Look up a list instead: coalesce((SELECT list(key) ...), [])"));
+		// one text: DuckDB 1.5 does not say whether it was to be a list
+		Refuse("issue is NULL: did the lookup find nothing? Look up a list, which can be empty: "
+		       "coalesce((SELECT list(key) ...), [])");
 	}
 	auto bind = make_uniq<ContentBind>();
 	bind->attached = AttachedAs(context, input.inputs[0].ToString());
