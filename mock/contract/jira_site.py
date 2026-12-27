@@ -90,6 +90,16 @@ class Site:
     def post(self, path: str, body: Any, **params: Any) -> httpx.Response:
         return self.request("POST", path, params, body)
 
+    def upload(self, issue: str, *files: tuple[str, bytes, str | None], checked: bool = True) -> httpx.Response:
+        """Files as (name, content, type). `checked` False: without the header that Jira wants against forged requests."""
+        path = f"{API}/issue/{issue}/attachments"
+        self.guard.check_upload(path, [(name, content) for name, content, _ in files])
+        parts = [("file", (name, content, kind) if kind else (name, content)) for name, content, kind in files]
+        r = self.http.post(path, files=parts, headers={"X-Atlassian-Token": "no-check"} if checked else {})
+        if r.status_code == 200:
+            self.guard.attachments |= {str(a["id"]) for a in r.json()}
+        return r
+
     # ---------------------------------------------------------------- search
     def page(self, jql: str, **more: Any) -> httpx.Response:
         """One page of a search, limited to the test project."""

@@ -293,3 +293,41 @@ def test_what_answers_teach(strict):
     strict.learn("POST", f"{API}/search/jql", {}, {"jql": jql}, 400, {"issues": [{"id": "10099"}]})
     with pytest.raises(Forbidden):
         strict.admit("GET", f"{API}/issue/10099", {}, None)
+
+
+# ---------------------------------------------------------------- files
+@pytest.mark.parametrize("path, files", [
+    (f"{API}/issue/99/attachments", [("a.txt", b"x")]),  # not an issue of this run
+    (f"{API}/issue/OTHER-1/attachments", [("a.txt", b"x")]),
+    (f"{API}/issue/10001/attachments/", [("a.txt", b"x")]),
+    (f"{API}/issue/10001/comment", [("a.txt", b"x")]),
+    (f"{API}/issue/10001/attachments", []),
+    (f"{API}/issue/10001/attachments", [("a.txt", b"x" * (8 << 20) + b"x")]),
+])
+def test_files_go_to_issues_of_the_run_only(path, files):
+    with pytest.raises(Forbidden):
+        files_guard().check_upload(path, files)
+
+
+def test_a_file_for_an_issue_of_the_run():
+    files_guard().check_upload(f"{API}/issue/10001/attachments", [("a.txt", b"x"), ("b.txt", b"")])
+
+
+def test_only_files_of_the_run_are_read():
+    g = files_guard()
+    for path in (f"{API}/attachment/content/7", f"{API}/attachment/7"):
+        with pytest.raises(Forbidden):
+            g.check("GET", path, {}, None)
+        g.attachments.add("7")
+        g.check("GET", path, {}, None)
+        for method in ("DELETE", "PUT", "POST"):
+            with pytest.raises(Forbidden):
+                g.check(method, path, {}, None)
+        g.attachments.clear()
+    g.check("GET", f"{API}/attachment/meta", {}, None)
+
+
+def files_guard() -> Guard:
+    g = Guard("DUCKT", "run-1")
+    g.issues |= {"10001", "DUCKT-1"}
+    return g
