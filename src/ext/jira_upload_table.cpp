@@ -11,11 +11,14 @@ namespace jira {
 
 namespace {
 
-//! Every plan with a scan of uploads is refused after it is bound: a DESCRIBE binds one too, and must work. This is for
-//! a plan that got around that.
+//! Every plan with a scan of uploads is refused after it is bound, or marked as one that finds nothing: a DESCRIBE
+//! binds one too, and must work. This is for a plan that got around that.
 unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &input) {
-	RefuseReading(*input.bind_data->Cast<FixedTableBind>().entry);
-	throw InternalException("jira: a scan of uploads without its table");
+	auto &bind = input.bind_data->Cast<UploadBind>();
+	if (!bind.is_empty) {
+		RefuseReading(*bind.entry);
+	}
+	return make_uniq<GlobalTableFunctionState>();
 }
 
 void Scan(ClientContext &, TableFunctionInput &, DataChunk &) {
@@ -24,9 +27,6 @@ void Scan(ClientContext &, TableFunctionInput &, DataChunk &) {
 } // namespace
 
 void RefuseReading(const TableCatalogEntry &table) {
-	if (duckdb_compat::Str(table.name) != "uploads") {
-		return;
-	}
 	const auto catalog = StringUtil::Replace(duckdb_compat::Str(table.ParentCatalog().GetName()), "'", "''");
 	throw BinderException("uploads only takes INSERT. The files are in attachments, their bytes in "
 	                      "jira_attachment_content('" +
@@ -46,7 +46,7 @@ void AddUploadTable(vector<TableSpec> &out) {
 	spec.types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
 	              LogicalType::UNION(std::move(content))};
 	spec.bind = [](ClientContext &, const Attached &) -> unique_ptr<FunctionData> {
-		return make_uniq<FixedTableBind>();
+		return make_uniq<UploadBind>();
 	};
 	spec.function = [] {
 		return TableFunction(duckdb_compat::FunctionName("jira_uploads"), {}, Scan, nullptr, Init);

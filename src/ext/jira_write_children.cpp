@@ -4,6 +4,7 @@
 #include "jira_write_children.hpp"
 
 #include "jira_answers.hpp"
+#include "jira_error.hpp"
 #include "jira_json.hpp"
 #include "jira_upload.hpp"
 #include "jira_write_api.hpp"
@@ -26,8 +27,7 @@ namespace jira {
 
 namespace {
 
-constexpr idx_t MOST_AT_A_TIME = 100;  //!< of issue/bulkfetch
-constexpr idx_t BESIDE_CONTENT = 4096; //!< what a file needs in a transaction at most, besides its bytes
+constexpr idx_t MOST_AT_A_TIME = 100; //!< of issue/bulkfetch
 constexpr const char *CONTENT = "content";
 
 //! What the INSERT of one table takes. A group is one value that either of two columns can give.
@@ -465,21 +465,23 @@ private:
 	void RequireSpace(ClientContext &context, const ChildState &state, const std::vector<Row> &rows,
 	                  const Contents &contents, idx_t room) const {
 		auto left = state.staging.BytesLeft(context);
+		bool alone = left == MAX_STAGED_BYTES; // the first file of a transaction may have all of it
 		for (idx_t i = 0; i < rows.size() && i < room; i++) {
 			Contents::Entry file;
 			contents.Get(i, file);
 			const idx_t size = file.bytes.GetSize();
-			if (size + BESIDE_CONTENT > MAX_STAGED_BYTES) {
-				throw InvalidInputException(Prefix() + "'" + rows[i].at("filename").ToString() + "' has " +
+			if (size > MAX_STAGED_BYTES) {
+				throw InvalidInputException(Prefix() + Shown(rows[i].at("filename").ToString()) + " has " +
 				                            to_string(size) +
 				                            " bytes; a transaction holds at most 256 MB, so this file cannot be "
 				                            "uploaded from here");
 			}
-			if (size + BESIDE_CONTENT > left) {
+			if (size + (alone ? 0 : BESIDE_CONTENT) > left) {
 				throw InvalidInputException(Prefix() + "this transaction would hold more than 256 MB: upload fewer "
 				                                       "files in one statement, or COMMIT in between");
 			}
-			left -= size + BESIDE_CONTENT;
+			left -= MinValue<idx_t>(left, size + BESIDE_CONTENT);
+			alone = false;
 		}
 	}
 
@@ -509,8 +511,8 @@ private:
 		const auto type = row.find("mime_type");
 		change.media_type = type == row.end() ? TypeOfFile(change.filename, file.is_text) : type->second.ToString();
 		if (!IsMediaType(change.media_type)) {
-			throw InvalidInputException("INSERT uploads.mime_type: '" + change.media_type +
-			                            "' is not a media type such as application/xml, without parameters. Leave "
+			throw InvalidInputException("INSERT uploads.mime_type: " + Shown(change.media_type) +
+			                            " is not a media type such as application/xml, without parameters. Leave "
 			                            "mime_type out for the type of the file's extension");
 		}
 		const auto mistake = FileNameMistake(change.filename, change.media_type);
@@ -521,7 +523,7 @@ private:
 			AskSite(context, state);
 		}
 		if (file.bytes.GetSize() > state.largest_file) {
-			throw InvalidInputException(Prefix() + "'" + change.filename + "' has " + to_string(file.bytes.GetSize()) +
+			throw InvalidInputException(Prefix() + Shown(change.filename) + " has " + to_string(file.bytes.GetSize()) +
 			                            " bytes; this site takes at most " + to_string(state.largest_file) +
 			                            " in one file");
 		}

@@ -156,7 +156,73 @@ TEST_CASE("an upload that is lost before Jira had it is unknown, and not sent ag
 	CHECK(db.Made() == "");
 }
 
-TEST_CASE("a file of a colleague is not taken for the lost one", "[commit][uploads][lost]") {
+TEST_CASE("a file of a colleague is not taken for the lost one, whatever it holds", "[commit][uploads][lost]") {
+	UploadDb db;
+	db.Do("BEGIN");
+	db.Stage("a.txt", "'mine'");
+	Connection other(db.db);
+	std::atomic<bool> done {false};
+	db.between.Break([&](const string &method, const string &path, Fault &fault) {
+		if (!IsUpload(method, path) || done.exchange(true)) {
+			return false;
+		}
+		const auto result =
+		    other.Query("SELECT jira_mock('POST', '/__mock/change', '[{\"add_attachment\": \"DEV-4\", \"filename\": "
+			            "\"a.txt\", \"content\": \"mine\", \"author\": \"712020:a0000002\"}]')");
+		CHECK_FALSE(result->HasError());
+		fault = {false, true};
+		return true;
+	});
+	CHECK_THAT(db.Commit(), ContainsSubstring("The outcome of 1 change is unknown"));
+	db.between.Break(nullptr);
+	CHECK(done);
+	CHECK(db.Log("status") == "unknown");
+	CHECK(db.Made() == "DEV-4 a.txt 4");
+}
+
+TEST_CASE("an empty file is found although its first download fails", "[commit][uploads][lost]") {
+	UploadDb db;
+	db.Do("BEGIN");
+	db.Stage("empty.txt", "''");
+	std::atomic<int> downloads {0};
+	db.between.Break([&](const string &method, const string &path, Fault &fault) {
+		if (IsUpload(method, path)) {
+			fault = {true, true};
+			return true;
+		}
+		if (StringUtil::StartsWith(path, DOWNLOADS) && downloads++ == 0) {
+			fault = {false, false, 503, R"({"errorMessages":["The service is being restarted"]})"};
+			return true;
+		}
+		return false;
+	});
+	CHECK(db.Commit() == "");
+	db.between.Break(nullptr);
+	CHECK(downloads == 2);
+	CHECK(db.Log("status, verification") == "applied matched");
+	CHECK(db.Made() == "DEV-4 empty.txt 0");
+}
+
+TEST_CASE("why an empty file could not be compared", "[commit][uploads][lost]") {
+	UploadDb db;
+	db.Do("BEGIN");
+	db.Stage("empty.txt", "''");
+	db.between.Break([&](const string &method, const string &path, Fault &fault) {
+		if (IsUpload(method, path)) {
+			fault = {true, true};
+			return true;
+		}
+		fault = {false, false, 404, R"({"errorMessages":["The attachment with id 7 does not exist"]})"};
+		return StringUtil::StartsWith(path, DOWNLOADS);
+	});
+	CHECK_THAT(db.Commit(), ContainsSubstring("The outcome of 1 change is unknown"));
+	db.between.Break(nullptr);
+	// longer than the file, but it is the reason
+	CHECK_THAT(db.Log("error_message"), ContainsSubstring("could not be compared (Jira answered 404: The "
+	                                                      "attachment with id 7 does not exist)"));
+}
+
+TEST_CASE("a file of the same login with other bytes is not taken for the lost one", "[commit][uploads][lost]") {
 	UploadDb db;
 	db.Do("BEGIN");
 	db.Stage("a.txt", "'mine'");
@@ -277,17 +343,30 @@ TEST_CASE("the content of a file is in no log", "[commit][uploads][secret]") {
 
 TEST_CASE("the size of a transaction to the byte", "[commit][uploads][limits]") {
 	UploadDb db(true);
-	// what a change needs besides its file counts too, some hundred bytes
-	db.Do("BEGIN");
-	db.Stage("fits.bin", "repeat('x', 268435456 - 4096)");
-	const auto more = db.con.Query("INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-4', 'more.bin', "
-	                               "repeat('x', 4096)");
-	REQUIRE(more->HasError());
-	CHECK(
-	    more->GetErrorObject().RawMessage() ==
+	const string too_many =
 	    "INSERT uploads: this transaction would hold more than 256 MB: upload fewer files in one statement, or COMMIT "
-	    "in between");
-	db.con.Query("ROLLBACK");
+	    "in between";
+	const auto error = [&](const string &rows) {
+		const auto result =
+		    db.con.Query("INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-4', " + rows);
+		return result->HasError() ? result->GetErrorObject().RawMessage() : string();
+	};
+	SECTION("one file may have all of it, but no other with it") {
+		db.Do("BEGIN");
+		db.Stage("fits.bin", "repeat('x', 268435456)");
+		CHECK(error("'empty.bin', ''") == too_many);
+		db.con.Query("ROLLBACK");
+	}
+	SECTION("in one statement, too") {
+		CHECK(error("'f' || i, CASE i WHEN 0 THEN repeat('x', 268435456) ELSE '' END FROM range(2) t(i)") == too_many);
+	}
+	SECTION("of many, what each needs besides its bytes counts") {
+		db.Do("BEGIN");
+		db.Stage("fits.bin", "repeat('x', 268435456 - 8192)");
+		db.Stage("empty.bin", "''");
+		CHECK(error("'more.bin', repeat('x', 8192)") == too_many);
+		db.con.Query("ROLLBACK");
+	}
 	const auto alone = db.con.Query("INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-4', 'more.bin', "
 	                                "repeat('x', 268435456 + 1)");
 	REQUIRE(alone->HasError());
@@ -308,15 +387,18 @@ TEST_CASE("forty files of 5 MB are held once", "[commit][uploads][memory]") {
 	insert("range(100, 101) t(i)"); // what is there anyway, once
 	Peak::Reset();
 	const auto before = Peak::Now();
+	REQUIRE(before > 0); // else nothing is measured
 	db.Do("BEGIN");
 	SECTION("a statement for each") {
 		for (int i = 0; i < 40; i++) {
 			insert("range(" + std::to_string(i) + ", " + std::to_string(i + 1) + ") t(i)");
 		}
+		CHECK(Peak::Now() - before > 150);
 		CHECK(Peak::Now() - before < 280); // 200 MB of them
 	}
 	SECTION("in one statement: once more while DuckDB hands them over") {
 		insert("range(40) t(i)");
+		CHECK(Peak::Now() - before > 150);
 		CHECK(Peak::Now() - before < 480);
 	}
 	Peak::Reset();

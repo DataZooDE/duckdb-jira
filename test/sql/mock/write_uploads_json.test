@@ -1,0 +1,189 @@
+# name: test/sql/mock/write_uploads_json.test
+# description: INSERT INTO uploads: JSON as content is refused, as DuckDB reads it as a tagged union: {"text": "hello"} would arrive as hello
+# group: [jira]
+
+require jira
+
+require json
+
+require core_functions
+
+require parquet
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+CREATE TABLE docs AS SELECT 'DEV-1' AS issue_key, 'a.json' AS filename, '{"text": "hello" }'::JSON AS content;
+
+# --- wherever the JSON comes from, and whatever is in it
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a.json', to_json({'text': 'hello'});
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a.json', to_json({'a': 1});
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.json', to_json({'text': 'hello'}));
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.txt', 'x'), ('DEV-1', 'a.json', '{"bytes": "x"}'::JSON), ('DEV-1', 'a.bin', '\xFF'::BLOB);
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads BY NAME FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT DISTINCT issue_key, filename, content FROM docs ORDER BY filename LIMIT 1;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) WITH d AS (FROM docs) SELECT issue_key, filename, content FROM d UNION ALL SELECT issue_key, filename, content FROM d;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a.json', CASE WHEN i = 0 THEN to_json({'text': 'hello'}) END FROM range(2) t(i);
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, content::UNION("text" VARCHAR, bytes BLOB) FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, TRY_CAST(content AS UNION("text" VARCHAR, bytes BLOB)) FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, (SELECT d.content FROM docs d WHERE d.filename = docs.filename) FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, content FROM docs WHERE false;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+PREPARE p AS INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, content FROM docs WHERE filename = $1;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement error
+EXPLAIN INSERT INTO jw.uploads (issue_key, filename, content) FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+# DuckDB 1.5 would make text of a list, 2.0 refuses it itself
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a.json', [to_json(1)];
+----
+<REGEX>:.*(INSERT uploads: content is JSON, which DuckDB would take apart\. Cast it: content::VARCHAR|JSON\[\] can't be cast as UNION).*
+
+# --- a parameter: its type is known when it is executed
+
+statement ok
+PREPARE put AS INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', $1, $2);
+
+statement ok
+PREPARE put_selected AS INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', $1, $2;
+
+foreach name put put_selected
+
+statement error
+EXECUTE ${name}('a.json', to_json({'text': 'hello'}));
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+endloop
+
+# without the optimizer too
+statement ok
+PRAGMA disable_optimizer;
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) FROM docs;
+----
+Binder Error: INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: content::VARCHAR
+
+statement ok
+PRAGMA enable_optimizer;
+
+query I
+SELECT count(*) FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r) WHERE r->>'method' = 'POST' AND r->>'path' LIKE '%/attachments';
+----
+0
+
+# --- what the text says: as VARCHAR it arrives byte for byte, also the blank before the last brace
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, content::VARCHAR FROM docs;
+----
+1
+
+query I
+EXECUTE put('b.json', '{"text": "hello" }'::JSON::VARCHAR);
+----
+1
+
+# text that looks like JSON is text
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'c.json', '{"text": "hello" }');
+----
+1
+
+query TTT
+SELECT filename, decode(content), mime_type FROM jira_attachment_content('jw', 'DEV-1') ORDER BY filename;
+----
+a.json	{"text": "hello" }	application/json
+b.json	{"text": "hello" }	application/json
+c.json	{"text": "hello" }	application/json
+
+# JSON for another column, and into another table, is nobody's trouble
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-2', content->>'$.text', content->>'$.text' FROM docs;
+----
+1
+
+statement ok
+CREATE TABLE unions (c UNION("text" VARCHAR, bytes BLOB));
+
+statement ok
+INSERT INTO unions SELECT content FROM docs;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-2', 'from a union', c FROM unions;
+----
+1

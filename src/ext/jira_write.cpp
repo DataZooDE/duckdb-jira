@@ -26,7 +26,7 @@ idx_t Limit(ClientContext &context, const char *name) {
 }
 
 void CheckBytes(idx_t bytes) {
-	if (bytes > MAX_STAGED_BYTES) {
+	if (bytes > MAX_STAGED_BYTES + BESIDE_CONTENT) { // so that one file can have all of it
 		throw InvalidInputException(
 		    "This transaction would send more than 256 MB of values to Jira: COMMIT it in parts");
 	}

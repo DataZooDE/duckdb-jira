@@ -43,6 +43,8 @@ public:
 
 //! Of the values of one transaction.
 constexpr idx_t MAX_STAGED_BYTES = idx_t(256) << 20;
+//! What a file needs at most besides its bytes.
+constexpr idx_t BESIDE_CONTENT = 4096;
 
 //! What a statement writes to, as it was when it was planned.
 struct WriteTarget {

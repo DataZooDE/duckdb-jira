@@ -328,6 +328,22 @@ INSERT INTO jw.uploads (issue_key, filename, mime_type, content) VALUES ('DEV-1'
 ----
 Invalid Input Error: INSERT uploads.mime_type: 'text/xml; charset=utf-8' is not a media type such as application/xml, without parameters. Leave mime_type out for the type of the file's extension
 
+# whoever chose the name or type does not steer the terminal that shows the text
+statement error
+INSERT INTO jw.uploads (issue_key, filename, mime_type, content) VALUES ('DEV-1', 'a.txt', 'text' || chr(27) || '[2J' || chr(8238) || chr(155) || 'lmx', 'x');
+----
+Invalid Input Error: INSERT uploads.mime_type: 'text[2Jlmx' is not a media type such as application/xml, without parameters. Leave mime_type out for the type of the file's extension
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a/' || chr(8238) || 'fdp.exe', 'x');
+----
+Invalid Input Error: INSERT uploads: Jira would store 'a/fdp.exe' as 'a_fdp.exe'. For a path use parse_filename(filename), else replace the character, for example replace(number, '/', '-')
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'scan' || chr(27) || '[2J.pdf', repeat('x', 268435457);
+----
+Invalid Input Error: INSERT uploads: 'scan[2J.pdf' has 268435457 bytes; a transaction holds at most 256 MB, so this file cannot be uploaded from here
+
 # --- a site that takes no files, or no large ones
 
 statement ok
