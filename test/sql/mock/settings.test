@@ -12,6 +12,7 @@ jira_allow_insecure_loopback	BOOLEAN	false
 jira_ca_cert_file	VARCHAR	(empty)
 jira_login_browser_command	VARCHAR	(empty)
 jira_login_timeout	BIGINT	300
+jira_max_attachment_bytes	BIGINT	67108864
 jira_max_delete_rows	BIGINT	100
 jira_max_retries	INTEGER	5
 jira_max_retry_wait	BIGINT	120
@@ -319,3 +320,33 @@ query T
 SELECT current_setting('jira_ca_cert_file')::VARCHAR
 ----
 /etc/ssl/certs/ca-certificates.crt
+
+# a file of DuckDB's value limit at most
+statement ok
+SET jira_max_attachment_bytes = 1
+
+statement ok
+SET jira_max_attachment_bytes = 4294967295
+
+statement error
+SET jira_max_attachment_bytes = 0
+----
+Invalid Input Error: jira_max_attachment_bytes must be between 1 and 4294967295; RESET jira_max_attachment_bytes restores the default (67108864)
+
+statement error
+SET jira_max_attachment_bytes = 4294967296
+----
+Invalid Input Error: jira_max_attachment_bytes must be between 1 and 4294967295; RESET jira_max_attachment_bytes restores the default (67108864)
+
+statement error
+SET jira_max_attachment_bytes = NULL
+----
+Invalid Input Error: jira_max_attachment_bytes must be between 1 and 4294967295; RESET jira_max_attachment_bytes restores the default (67108864)
+
+statement ok
+RESET jira_max_attachment_bytes
+
+query T
+SELECT current_setting('jira_max_attachment_bytes')::VARCHAR
+----
+67108864

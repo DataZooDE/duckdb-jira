@@ -234,6 +234,9 @@ public:
 	    : SchemaCatalogEntry(catalog, info), attached(attached_p) {
 		for (auto &spec : FixedTables()) {
 			auto table = TableInfo(spec.name);
+			if (!spec.comment.empty()) {
+				table->comment = Value(spec.comment);
+			}
 			for (idx_t i = 0; i < spec.columns.size(); i++) {
 				table->columns.AddColumn(ColumnDefinition(duckdb_compat::FunctionName(spec.columns[i]),
 				                                          spec.TypeOf(i, attached.options.rich_text)));
@@ -485,6 +488,11 @@ private:
 	void CheckInsert(LogicalInsert &op) {
 		if (!IsChildTable(op.table) && !dynamic_cast<IssuesTable *>(&op.table)) {
 			const auto name = duckdb_compat::Str(op.table.name);
+			if (name == "attachments") {
+				throw BinderException("INSERT INTO attachments is not supported on an attached Jira site. To attach a "
+				                      "file: " +
+				                      UploadInto(Options().name));
+			}
 			throw BinderException("INSERT INTO " + name + " is not supported on an attached Jira site; change " + name +
 			                      " in Jira");
 		}
@@ -494,12 +502,31 @@ private:
 		}
 		CheckWritable();
 	}
+	static string UploadInto(const string &catalog) {
+		return "INSERT INTO " + Quoted(catalog) + ".uploads (issue_key, filename, content)";
+	}
 	void CheckUpdate(LogicalUpdate &op) {
+		if (duckdb_compat::Str(op.table.name) == "attachments") {
+			const auto catalog = Options().name;
+			throw BinderException("UPDATE attachments is not supported on an attached Jira site, as Jira cannot change "
+			                      "a file. To replace one, delete it with jira_request('" +
+			                      catalog +
+			                      "', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with "
+			                      "ALLOW_DELETE, then " +
+			                      UploadInto(catalog));
+		}
 		OnlyIssues("UPDATE", op.table);
 		RefuseReturning(op.return_chunk);
 		CheckWritable();
 	}
 	void CheckDelete(LogicalDelete &op) {
+		if (duckdb_compat::Str(op.table.name) == "attachments") {
+			throw BinderException("DELETE FROM attachments is not supported on an attached Jira site. To delete a "
+			                      "file: jira_request('" +
+			                      Options().name +
+			                      "', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with "
+			                      "ALLOW_DELETE");
+		}
 		OnlyIssues("DELETE", op.table);
 		RefuseReturning(op.return_chunk);
 		if (attached.options.access != Access::ALLOW_DELETE) {

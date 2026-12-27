@@ -37,6 +37,13 @@ static void WriteRowsInRange(ClientContext &, SetScope, Value &value) {
 static void DeleteRowsInRange(ClientContext &, SetScope, Value &value) {
 	RequireAtLeast(value, 1, "jira_max_delete_rows", "", 100);
 }
+static void AttachmentBytesInRange(ClientContext &, SetScope, Value &value) {
+	// at most what a BLOB holds
+	if (value.IsNull() || value.GetValue<int64_t>() < 1 || value.GetValue<int64_t>() > 4294967295LL) {
+		throw InvalidInputException("jira_max_attachment_bytes must be between 1 and 4294967295; RESET "
+		                            "jira_max_attachment_bytes restores the default (67108864)");
+	}
+}
 static void LoginTimeoutInRange(ClientContext &, SetScope, Value &value) {
 	RequireAtLeast(value, 1, "jira_login_timeout", " seconds", 300);
 }
@@ -80,6 +87,10 @@ void RegisterSettings(ExtensionLoader &loader) {
 	config.AddExtensionOption("jira_max_delete_rows",
 	                          "At most this many issues deleted per transaction on a Jira catalog.",
 	                          LogicalType::BIGINT, Value::BIGINT(100), DeleteRowsInRange);
+	config.AddExtensionOption("jira_max_attachment_bytes",
+	                          "jira_attachment_content: a file that is longer is refused before it is asked for (1 to "
+	                          "4294967295).",
+	                          LogicalType::BIGINT, Value::BIGINT(64LL << 20), AttachmentBytesInRange);
 	config.AddExtensionOption(
 	    "jira_notify_users",
 	    "true: Jira sends its normal mails for edits of issues and new worklogs too. false: it is "

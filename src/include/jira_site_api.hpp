@@ -45,6 +45,8 @@ public:
 	//! Projects whose issues the user may see, archived ones too; List(PROJECTS) also has those that he may only
 	//! administer (J-77).
 	virtual Request ProjectsToBrowse(size_t start_at) const = 0;
+	//! The bytes of a file, from the site itself: it would send us to another host without redirect=false (J-193).
+	virtual Request AttachmentContent(const std::string &attachment_id) const = 0;
 	virtual Request Raw(const std::string &method, const std::string &path, const std::string &body) const = 0;
 };
 

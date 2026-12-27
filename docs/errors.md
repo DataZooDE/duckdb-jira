@@ -235,6 +235,19 @@ Other messages:
 | `Jira's links of issue`, `Jira's link ... of issue` | Jira's answer could lose a link: run it again, and report it if it stays |
 | `changed each time while they were read`, `ended early` | comments or worklogs could be missing: run it again; see [comments and worklogs](history.md#comments-and-worklogs) |
 
+Errors of files ([files of issues](reference.md#files-of-issues)):
+
+| Message contains | What to do |
+|---|---|
+| `does not exist, or secret ... may not see it` | check the key or id of the issue, and your user's rights |
+| `is not in them` | the issue is outside `PROJECTS`: attach with its project |
+| `is NULL`, `holds a NULL` | a lookup found nothing: `coalesce(..., [])` where no rows are meant; leave `filename` or `ids` out to have no filter |
+| `no attachment ... in the issues given` | the file was deleted, or belongs to another issue: look in `attachments` |
+| `more than jira_max_attachment_bytes` | run the `SET` that the message names, or leave the file out with a `WHERE` on `size` |
+| `is not there any more`, `its list says` | the file changed or went away while the statement ran: run it again |
+| `Jira's attachments of issue` | Jira's answer could lose a file: run it again, and report it if it stays. Attachments may be switched off on the site |
+| `attachments is not supported` | add a file with `INSERT INTO <catalog>.uploads`; delete one with `jira_request` in a catalog with `ALLOW_DELETE` |
+
 Errors of `jira_sync` begin with `jira_sync: `. When it refuses or fails, the copy is as it was
 ([keep a copy](mirror.md)):
 
