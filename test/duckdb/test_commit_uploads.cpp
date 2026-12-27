@@ -124,6 +124,13 @@ struct Peak {
 	}
 };
 
+//! A sanitizer keeps freed memory for a while: with it only the rest of a test counts.
+#ifdef JIRA_SANITIZED
+constexpr bool MEMORY_COUNTS = false;
+#else
+constexpr bool MEMORY_COUNTS = true;
+#endif
+
 } // namespace
 
 TEST_CASE("an upload whose answer is lost is found by its bytes, and sent once", "[commit][uploads][lost]") {
@@ -394,17 +401,17 @@ TEST_CASE("forty files of 5 MB are held once", "[commit][uploads][memory]") {
 			insert("range(" + std::to_string(i) + ", " + std::to_string(i + 1) + ") t(i)");
 		}
 		CHECK(Peak::Now() - before > 150);
-		CHECK(Peak::Now() - before < 280); // 200 MB of them
+		CHECK((Peak::Now() - before < 280 || !MEMORY_COUNTS)); // 200 MB of them
 	}
 	SECTION("in one statement: once more while DuckDB hands them over") {
 		insert("range(40) t(i)");
 		CHECK(Peak::Now() - before > 150);
-		CHECK(Peak::Now() - before < 480);
+		CHECK((Peak::Now() - before < 480 || !MEMORY_COUNTS));
 	}
 	Peak::Reset();
 	const auto staged = Peak::Now();
 	CHECK(db.Commit() == "");
-	CHECK(Peak::Now() - staged < 40); // nothing is copied to be sent
+	CHECK((Peak::Now() - staged < 40 || !MEMORY_COUNTS)); // nothing is copied to be sent
 	CHECK(db.Made("file") != "");
 	CHECK(db.One("SELECT count(*) FROM (" + UploadDb::Files() + ") WHERE file LIKE 'DEV-4 f%.bin 5000000 %'") == "41");
 }

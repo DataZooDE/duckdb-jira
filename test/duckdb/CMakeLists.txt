@@ -13,6 +13,7 @@ set(SANITIZE "" CACHE STRING "address,undefined or thread; for our own sources, 
 if(SANITIZE)
   add_compile_options(-fsanitize=${SANITIZE} -fno-omit-frame-pointer)
   add_link_options(-fsanitize=${SANITIZE})
+  add_compile_definitions(JIRA_SANITIZED) # it holds freed memory back: limits of memory say nothing
 endif()
 
 if(EXISTS "${DUCKDB_SOURCE}/src/include/duckdb/common/serializer/async_task_queue.hpp")
