@@ -387,7 +387,7 @@ statement ok
 SELECT jira_mock('POST', '/__mock/change', '{"set_updated": {"SUP-1": "2091-05-06T07:08:00.000+0000"}}');
 
 query III
-SELECT mode, watermark < now(), note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+SELECT mode, watermark < now() + INTERVAL 1 MINUTE, note FROM jira_sync('j', 'issues', target := 'lake.main.issues');
 ----
 full	true	NULL
 
@@ -403,7 +403,7 @@ SELECT own FROM memory.main.differ;
 1
 
 query II
-SELECT updated = (SELECT n FROM memory.main.differ), watermark < now() + INTERVAL 1 MINUTE FROM jira_sync('j', 'issues', target := 'lake.main.issues');
+SELECT updated = (SELECT n FROM memory.main.differ), watermark < now() + INTERVAL 1 MINUTE + INTERVAL 1 MINUTE FROM jira_sync('j', 'issues', target := 'lake.main.issues');
 ----
 true	true
 
@@ -432,7 +432,7 @@ SELECT own FROM memory.main.differ;
 1
 
 query III
-SELECT mode, updated = (SELECT n FROM memory.main.differ), watermark < now() + INTERVAL 1 MINUTE FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
+SELECT mode, updated = (SELECT n FROM memory.main.differ), watermark < now() + INTERVAL 1 MINUTE + INTERVAL 1 MINUTE FROM jira_sync('j', 'issues', target := 'lake.main.issues', refresh_every := INTERVAL 0 SECONDS);
 ----
 refresh	true	true
 

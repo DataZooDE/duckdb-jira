@@ -23,6 +23,9 @@ using Millis = int64_t;
 struct FlushOptions {
 	std::string commit_id;     //!< a random UUID
 	std::string secret, site;  //!< for texts
+	//! Of the login, as X-AACCOUNTID names it. Empty: a file cannot be told from a colleague's, so a lost upload stays
+	//! unknown.
+	std::string account_id;
 	NextStep refused_login;    //!< what helps when Jira does not accept the login
 	ProjectScope projects;     //!< PROJECTS: read again before an issue is changed
 	bool notify_users = false; //!< jira_notify_users
@@ -45,6 +48,7 @@ struct Step {
 		READ_MARKERS, //!< bulkfetch of the created issues of `changes`, with `fields` and the marker
 		FIND_CREATED, //!< search for the marker among what this login created: `minutes`, `project_ids`, `page_token`
 		FIND_CHILD,   //!< the comments or worklogs of the issue of `changes`, with the marker
+		DOWNLOAD,     //!< the bytes of the file `attachment_id`, at most `max_bytes`
 		DONE
 	};
 	Kind kind = Kind::DONE;
@@ -55,6 +59,8 @@ struct Step {
 	int minutes = 0;                      //!< FIND_CREATED: how far back, by the clock of the site
 	std::string page_token;               //!< FIND_CREATED: of the page before
 	size_t start_at = 0;                  //!< FIND_CHILD
+	std::string attachment_id;            //!< DOWNLOAD
+	uint64_t max_bytes = 0;               //!< DOWNLOAD: the size that Jira names; 0 is an empty file, not "no limit"
 	Millis wait = 0;                      //!< before it, and it can be cancelled
 	Millis until = -1;                    //!< a later answer is of no use; -1: always of use
 	bool silent = false;                  //!< SEND: with notifyUsers=false
@@ -77,7 +83,9 @@ struct Reply {
 	};
 	Kind kind = Kind::LOST;
 	int http_status = 0;
-	std::string body;           //!< without half surrogates and the token; to be redacted once decoded
+	//! Without half surrogates and the token; to be redacted once decoded. But a 200 to a DOWNLOAD: as it came, byte
+	//! for byte, as it is compared. It is never shown.
+	std::string body;
 	bool json = false;          //!< by its content type and its first character: never a page of a proxy
 	std::string cause;          //!< without an answer: why. With `stop`: that and the advice for a single statement
 	Millis retry_after = -1;    //!< -1: Jira names no time

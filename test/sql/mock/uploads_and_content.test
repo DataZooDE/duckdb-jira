@@ -1,0 +1,88 @@
+# name: test/sql/mock/uploads_and_content.test
+# description: files both ways: bytes of any encoding, a copy from one issue to another, more than 100 issues at once, and advice that works
+# group: [jira]
+
+require jira
+
+require json
+
+require core_functions
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+CREATE TABLE edi AS SELECT encode('UNB+UNOC:3+SENDER+RECEIVER''FTX+AAI+++M') || '\xFC'::BLOB || encode('ller, Stra') || '\xDF'::BLOB || encode('e''UNT+3+1') AS bytes;
+
+# --- EDIFACT in ISO 8859-1 is no UTF-8, and comes back as it went
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, mime_type, content) SELECT 'DEV-1', 'orders.edi', 'application/EDIFACT', bytes FROM edi;
+----
+1
+
+query III
+SELECT content = bytes, mime_type, size FROM jira_attachment_content('jw', 'DEV-1'), edi WHERE filename = 'orders.edi';
+----
+true	application/EDIFACT	59
+
+# --- a copy from one issue to others: text, bytes and a type that Jira does not know (SUP-3 has a file without one)
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, mime_type, content)
+SELECT 'DEV-2', filename, mime_type, content FROM jira_attachment_content('jw', ['SUP-2', 'SUP-3', 'SUP-4']);
+----
+4
+
+query IIII
+SELECT filename, c.content = o.content, c.id <> o.id, c.mime_type IS NOT DISTINCT FROM coalesce(o.mime_type, 'application/octet-stream')
+FROM jira_attachment_content('jw', 'DEV-2') c JOIN jira_attachment_content('jw', ['SUP-2', 'SUP-3', 'SUP-4']) o USING (filename) ORDER BY filename;
+----
+invoice.xml	true	true	true
+orders.edi	true	true	true
+pressures.csv	true	true	true
+report.pdf	true	true	true
+
+# --- more than 100 issues, for both
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_issues": 120, "project": "DEV"}]');
+
+statement ok
+SET VARIABLE many = (SELECT list(key ORDER BY id::BIGINT DESC) FROM (SELECT id, key FROM jw.issues WHERE project.key = 'DEV' ORDER BY id::BIGINT DESC LIMIT 120));
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT key, key || '.txt', 'of ' || key FROM (SELECT unnest(getvariable('many')) AS key);
+----
+120
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+CREATE TABLE got AS FROM jira_attachment_content('jw', getvariable('many'));
+
+# each its own, in the order of the call
+query III
+SELECT count(*), count(*) FILTER (content = encode('of ' || issue_key) AND filename = issue_key || '.txt'), list(issue_key ORDER BY rowid) = getvariable('many') FROM got;
+----
+120	120	true
+
+query II
+SELECT count(*) FILTER (path LIKE '%/issue/bulkfetch'), count(*) FILTER (path LIKE '%/attachment/content/%')
+FROM (SELECT r->>'path' AS path FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r));
+----
+2	120

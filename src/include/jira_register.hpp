@@ -46,8 +46,15 @@ void AddCommentTables(vector<TableSpec> &out);  // 4A comments, worklogs, attach
 void AddChangelogTable(vector<TableSpec> &out); // 4B
 void AddStatusTable(vector<TableSpec> &out);    // jira_status_table.cpp
 void AddLinkTable(vector<TableSpec> &out);      // jira_link_table.cpp
+void AddUploadTable(vector<TableSpec> &out);    // jira_upload_table.cpp
 //! All of the above, collected once (jira_extension.cpp).
 const vector<TableSpec> &FixedTables();
+//! What a scan of uploads is bound to.
+struct UploadBind : public FixedTableBind {
+	bool is_empty = false; //!< for a statement that reads every table: no rows instead of an error
+};
+//! Throws, as uploads has nothing to read.
+[[noreturn]] void RefuseReading(const TableCatalogEntry &table);
 
 void RegisterSettings(ExtensionLoader &loader);
 void RegisterSecrets(ExtensionLoader &loader);            // 1C, jira_secret.cpp

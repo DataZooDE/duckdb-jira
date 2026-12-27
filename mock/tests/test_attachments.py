@@ -1,4 +1,4 @@
-"""Files of issues (J-193 to J-202): upload, the field `attachment`, download, limits, JQL and the gateway."""
+"""Files of issues (J-193 to J-203): upload, the field `attachment`, download, limits, JQL and the gateway."""
 
 import base64
 import hashlib
@@ -208,7 +208,7 @@ def test_the_bytes_arrive_as_they_are(client):
     assert bytes_of(client, r.json()[0]["id"]).content == data
 
 
-@pytest.mark.assumption("J-199")
+@pytest.mark.assumption("J-203")
 def test_a_part_without_a_type_has_none(client):
     key = fresh(client)
     (made,) = upload(client, key, part("a.csv", mime=None))

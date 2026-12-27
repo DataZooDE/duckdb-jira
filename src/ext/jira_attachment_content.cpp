@@ -10,7 +10,6 @@
 #include "jira_issue_fetch.hpp"
 #include "jira_issue_scan.hpp"
 #include "jira_json.hpp"
-#include "jira_utf8.hpp"
 
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
@@ -104,30 +103,6 @@ vector<LogicalType> Types() {
 	throw BinderException(string(NAME) + ": " + text);
 }
 
-//! A file's name, which whoever attached it chose, as it may stand in an error text: without control characters and
-//! those that turn the text around, and cut short.
-string Shown(const string &name) {
-	string out;
-	size_t at = 0, kept = 0;
-	while (at < name.size()) {
-		const auto from = at;
-		uint32_t code;
-		if (!NextCodePoint(name, at, code)) {
-			break;
-		}
-		const bool control = code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0x2028 && code <= 0x202e) ||
-		                     (code >= 0x2066 && code <= 0x2069);
-		if (control) {
-			continue;
-		}
-		if (kept++ == 100) {
-			return "'" + out + "...'";
-		}
-		out += name.substr(from, at - from);
-	}
-	return "'" + out + "'";
-}
-
 struct File {
 	vector<Value> values; //!< the columns but content
 	string id, issue_id, issue_key, filename;
@@ -174,7 +149,10 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	}
 	auto &issues = input.inputs[1];
 	if (issues.IsNull()) {
-		Refuse("issue is NULL: did the lookup find nothing? Use coalesce(..., []) for no rows");
+		Refuse(string("issue is NULL: did the lookup find nothing? ") +
+		       (issues.type().id() == LogicalTypeId::LIST
+		            ? "Use coalesce(..., []) for no rows"
+					: "Look up a list instead: coalesce((SELECT list(key) ...), [])"));
 	}
 	auto bind = make_uniq<ContentBind>();
 	bind->attached = AttachedAs(context, input.inputs[0].ToString());

@@ -49,6 +49,18 @@ public:
 		server.new_task_queue = [] {
 			return new jira_test_httplib::ThreadPool(64); // a kept connection holds a thread
 		};
+		server.set_payload_max_length(size_t(300) << 20);
+		// the server would take a body with files apart and keep nothing of it: under another type it stays whole
+		server.set_pre_routing_handler([](const jira_test_httplib::Request &request, Response &) {
+			auto &headers = const_cast<jira_test_httplib::Request &>(request).headers;
+			const auto type = headers.find("Content-Type");
+			if (type != headers.end() && type->second.compare(0, 10, "multipart/") == 0) {
+				headers.emplace("X-Real-Type", type->second);
+				headers.erase(headers.find("Content-Type"));
+				headers.emplace("Content-Type", "application/octet-stream");
+			}
+			return jira_test_httplib::Server::HandlerResponse::Unhandled;
+		});
 		const auto forward = [this](const jira_test_httplib::Request &request, Response &response) {
 			Forward(request, response);
 		};
@@ -110,7 +122,10 @@ private:
 		sent.method = request.method;
 		sent.path = request.target;
 		sent.headers = {{"Authorization", request.get_header_value("Authorization")},
-		                {"Content-Type", "application/json"}};
+		                {"Content-Type", request.get_header_value("X-Real-Type", "application/json")}};
+		if (request.has_header("X-Atlassian-Token")) {
+			sent.headers.emplace("X-Atlassian-Token", request.get_header_value("X-Atlassian-Token"));
+		}
 		sent.body = request.body;
 		const auto answer = client.send(sent);
 		if (!answer) { // the mock dropped the connection: so do we

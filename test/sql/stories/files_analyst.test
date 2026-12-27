@@ -1,0 +1,163 @@
+# name: test/sql/stories/files_analyst.test
+# description: STORY: a support analyst finds the invoices and logs on issues, reads them, saves them to a folder and meets the size limit
+# group: [jira_stories]
+# Literal data of the mock: the files of the project SUP, seeded in mock/mock_jira/seed.py.
+
+#= from slice 4
+require jira
+
+require json
+
+require core_functions
+
+require-env JIRA_STORY_MOCK
+
+require-env JIRA_STORY_URL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+# what is attached anywhere in support
+query IIIII
+SELECT issue_key, filename, mime_type, size, author.name FROM j.attachments WHERE project_key = 'SUP' ORDER BY id::BIGINT;
+----
+SUP-2	pressures.csv	text/csv	51	Tomasz Wrona
+SUP-2	invoice.xml	application/xml	141	Jürgen Weiß
+SUP-3	orders.edi	NULL	144	Zoë 🚀 Ngata
+SUP-4	report.pdf	application/pdf	272	Tomasz Wrona
+SUP-5	log.txt	text/plain	10	Jürgen Weiß
+SUP-5	log.txt	text/plain	11	Zoë 🚀 Ngata
+SUP-11	confidential.txt	text/plain	19	Tomasz Wrona
+
+# the invoices and the logs
+query II
+SELECT issue_key, filename FROM j.attachments
+WHERE project_key = 'SUP' AND (filename ILIKE 'invoice%' OR filename ILIKE 'log%') ORDER BY id::BIGINT;
+----
+SUP-2	invoice.xml
+SUP-5	log.txt
+SUP-5	log.txt
+
+# who is the invoice for? the bytes are a BLOB, decode() makes text of them
+query III
+SELECT issue_key, regexp_extract(decode(content), '<Buyer>(.*)</Buyer>', 1), regexp_extract(decode(content), '<Note>(.*)</Note>', 1)
+FROM jira_attachment_content('j', 'SUP-2', filename := '*.XML');
+----
+SUP-2	Müller Kühlung GmbH	Maß geprüft, Übergabe in Köln
+
+# the measurements: read_csv takes a path, so the file is written first. COPY writes all rows into one file, so the
+# one file is taken by its id: a name can be on an issue twice
+statement ok
+COPY (SELECT content FROM jira_attachment_content('j', 'SUP-2', ids := ['10001']))
+TO '{TEST_DIR}/analyst-pressures.csv' (FORMAT blob);
+
+query II
+SELECT pump, bar FROM read_csv('{TEST_DIR}/analyst-pressures.csv') ORDER BY pump;
+----
+P-100	7.9
+P-200	8.4
+P-300	6.1
+
+# two logs with one name: the id tells them apart
+query II
+SELECT id, replace(decode(content), chr(10), '') FROM jira_attachment_content('j', 'SUP-5') ORDER BY id::BIGINT;
+----
+10005	first run
+10006	second run
+
+# many files to disk, a folder for each id, so that two of one name do not overwrite each other. What the folders
+# stand for is noted first
+statement ok
+CREATE TABLE saved AS SELECT id, issue_key, filename FROM j.attachments WHERE issue_key IN ['SUP-2', 'SUP-5'];
+
+statement ok
+COPY (SELECT id, content FROM jira_attachment_content('j', ['SUP-2', 'SUP-5']))
+TO '{TEST_DIR}/analyst-inbox' (FORMAT blob, PARTITION_BY (id), OVERWRITE_OR_IGNORE);
+
+query IIII
+SELECT s.id, s.issue_key, s.filename, octet_length(f.content)
+FROM read_blob('{TEST_DIR}/analyst-inbox/**') f
+JOIN saved s ON s.id = regexp_extract(f.filename, 'id=(\d+)', 1)
+ORDER BY s.id::BIGINT;
+----
+10001	SUP-2	pressures.csv	51
+10002	SUP-2	invoice.xml	141
+10005	SUP-5	log.txt	10
+10006	SUP-5	log.txt	11
+
+# every PDF of the project, wherever it is: the query finds them by their names (the type is what the uploader said, or
+# NULL), one variable carries them, and coalesce makes no rows of nothing found
+statement ok
+SET VARIABLE pdfs = (SELECT {'issues': coalesce(list(DISTINCT issue_key), []), 'ids': coalesce(list(id), [])}
+                     FROM j.attachments WHERE project_key = 'SUP' AND filename ILIKE '%.pdf');
+
+query III
+SELECT issue_key, filename, substr(hex(content), 1, 16)
+FROM jira_attachment_content('j', getvariable('pdfs').issues, ids := getvariable('pdfs').ids);
+----
+SUP-4	report.pdf	255044462D312E34
+
+# a small limit for a slow line: the file is refused before it is downloaded, and the error says what to do
+statement ok
+SET jira_max_attachment_bytes = 100;
+
+statement error
+SELECT filename, content FROM jira_attachment_content('j', 'SUP-2');
+----
+jira_attachment_content: 'invoice.xml' (attachment 10002 of SUP-2) has 141 bytes, more than jira_max_attachment_bytes (100): SET jira_max_attachment_bytes = 141 to read it
+
+# the list is not limited, and a WHERE leaves the long file out
+query II
+SELECT filename, size FROM jira_attachment_content('j', 'SUP-2') ORDER BY id::BIGINT;
+----
+pressures.csv	51
+invoice.xml	141
+
+query II
+SELECT filename, octet_length(content) FROM jira_attachment_content('j', 'SUP-2') WHERE size <= 100;
+----
+pressures.csv	51
+
+statement ok
+SET jira_max_attachment_bytes = 141;
+
+query I
+SELECT count(content) FROM jira_attachment_content('j', 'SUP-2');
+----
+2
+
+statement ok
+RESET jira_max_attachment_bytes;
+
+# a lookup that finds nothing is an error, not "all files"
+statement ok
+SET VARIABLE dumps = (SELECT list(id) FROM j.attachments WHERE project_key = 'SUP' AND filename = 'dump.zip');
+
+statement error
+SELECT filename FROM jira_attachment_content('j', 'SUP-2', ids := getvariable('dumps'));
+----
+jira_attachment_content: ids is NULL: did the lookup in attachments find nothing? Use coalesce(..., []) for no rows
+
+query I
+SELECT count(*) FROM jira_attachment_content('j', 'SUP-2', ids := coalesce(getvariable('dumps'), []));
+----
+0
+
+# an id of another issue, and an issue that is not there
+statement error
+SELECT filename FROM jira_attachment_content('j', 'SUP-2', ids := ['10003']);
+----
+jira_attachment_content: no attachment 10003 in the issues given: it was deleted, or belongs to another issue
+
+statement error
+SELECT filename FROM jira_attachment_content('j', 'SUP-999');
+----
+jira_attachment_content: issue 'SUP-999' does not exist, or secret 'j' may not see it
+
+#= end

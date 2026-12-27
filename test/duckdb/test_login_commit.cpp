@@ -576,6 +576,7 @@ TEST_CASE("a token that ends at any request of a COMMIT", "[logincommit][everywh
 		db.Do("UPDATE j.issues SET priority = {'name': 'Low'} WHERE id =" + id("edited"));
 		db.Do("UPDATE j.issues SET status = {'name': 'Done'} WHERE id =" + id("moved"));
 		db.Do("INSERT INTO j.comments (issue_id, body) SELECT" + id("talked") + ", '" + name + "'");
+		db.Do("INSERT INTO j.uploads (issue_id, filename, content) SELECT" + id("talked") + ", '" + name + "', 'x'");
 		std::atomic<int> requests {0}, writes {0}, refused {0};
 		std::atomic<bool> met {false};
 		hours++;
@@ -585,6 +586,7 @@ TEST_CASE("a token that ends at any request of a COMMIT", "[logincommit][everywh
 				return down;
 			}
 			const bool write = method == "PUT" || EndsIn(path, BULK) || EndsIn(path, "/comment") ||
+			                   (method == "POST" && EndsIn(path, "/attachments")) ||
 			                   (method == "POST" && EndsIn(path, "/transitions"));
 			writes += write;
 			if (requests++ == at) {
@@ -606,9 +608,10 @@ TEST_CASE("a token that ends at any request of a COMMIT", "[logincommit][everywh
 		    db.One("SELECT count(*) FROM t.issues WHERE summary = '" + name + " new'"),
 		    db.One("SELECT count(*) FROM t.issues WHERE priority.name = 'Low' AND id =" + id("edited")),
 		    db.One("SELECT count(*) FROM t.issues WHERE status.name = 'Done' AND id =" + id("moved")),
-		    db.One("SELECT count(*) FROM t.comments WHERE body = '" + name + "'")};
+		    db.One("SELECT count(*) FROM t.comments WHERE body = '" + name + "'"),
+		    db.One("SELECT len(regexp_extract_all(jira_mock('GET', '/__mock/attachments'), '\"" + name + "\"'))")};
 		int applied = 0;
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 5; i++) {
 			CAPTURE(i, made[i]);
 			const auto status = db.One("SELECT status FROM jira_last_commit() WHERE seq = " + std::to_string(i + 1));
 			// nothing was lost here, so nothing is unknown
@@ -616,8 +619,8 @@ TEST_CASE("a token that ends at any request of a COMMIT", "[logincommit][everywh
 			CHECK((made[i] == "0" || made[i] == "1"));
 			applied += made[i] == "1";
 		}
-		CHECK((applied == 4) == (text == "no error"));
-		CHECK((applied == 4 || down));
+		CHECK((applied == 5) == (text == "no error"));
+		CHECK((applied == 5 || down));
 		CHECK(writes == applied + refused); // none was sent twice
 	}
 	CHECK(at > 8);

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "jira_error.hpp"
 #include "jira_utf8.hpp"
 
 namespace duckdb {
@@ -88,8 +89,8 @@ std::string FileNameMistake(const std::string &name, const std::string &type) {
 		c = std::strchr(CHANGED, c) ? '_' : c;
 	}
 	if (stored != name) {
-		return "Jira would store '" + name + "' as '" + stored +
-		       "'. For a path use parse_filename(filename), else replace the character, for example replace(number, "
+		return "Jira would store " + Shown(name) + " as " + Shown(stored) +
+		       ". For a path use parse_filename(filename), else replace the character, for example replace(number, "
 		       "'/', '-')";
 	}
 	const auto others = HeadOf("", type).size();

@@ -1,5 +1,6 @@
 // ATTACH '<site>' AS j (TYPE jira, SECRET j, ...): a site as a catalog with one schema, main.
 #include "jira_catalog.hpp"
+#include "jira_expression.hpp"
 #include "jira_gateway.hpp"
 #include "jira_issue_scan.hpp"
 #include "jira_json.hpp"
@@ -22,10 +23,14 @@
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/storage/storage_extension.hpp"
@@ -359,6 +364,29 @@ auto SetMain(I &info, long)
 }
 } // namespace detail
 
+//! JSON, or on 1.5, which makes text of it, a list of JSON.
+bool IsJson(const LogicalType &type) {
+	return type.IsJSONType() || (type.id() == LogicalTypeId::LIST && IsJson(ListType::GetChildType(type)));
+}
+
+//! A cast from JSON to the content of uploads reads the document as a tagged union: {"text": "hello"} would arrive as
+//! hello, without a word.
+void RefuseJsonIn(const Expression &e, const LogicalType &content) {
+	const auto inner = shape::CastOf<BoundCastExpression>(e, 0);
+	if (inner && duckdb_compat::ReturnType(e) == content && IsJson(duckdb_compat::ReturnType(*inner))) {
+		throw BinderException("INSERT uploads: content is JSON, which DuckDB would take apart. Cast it: "
+		                      "content::VARCHAR");
+	}
+	ExpressionIterator::EnumerateChildren(e, [&](const Expression &child) { RefuseJsonIn(child, content); });
+}
+
+void RefuseJson(LogicalOperator &op, const LogicalType &content) {
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *e) { RefuseJsonIn(**e, content); });
+	for (auto &child : op.children) {
+		RefuseJson(*child, content);
+	}
+}
+
 class JiraCatalog : public Catalog {
 public:
 	JiraCatalog(AttachedDatabase &db, Attached attached_p, string path_p, shared_ptr<const Metadata> metadata_p)
@@ -452,9 +480,9 @@ public:
 		CheckDelete(op); // but for the WHERE, which can be planned away by now
 		return PlanIssueDelete(planner, op, source, op.table.Cast<IssuesTable>().Target());
 	}
-	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &,
+	PhysicalOperator &PlanMergeInto(ClientContext &, PhysicalPlanGenerator &, LogicalMergeInto &op,
 	                                PhysicalOperator &) override {
-		RefuseMerge();
+		RefuseMergeInto(op.table);
 	}
 
 	//! What can be refused before DuckDB plans the statement: later it folds a WHERE true away, and fails on its own at
@@ -479,7 +507,7 @@ public:
 			               *op.Cast<LogicalDelete>().table.Cast<IssuesTable>().Target().metadata);
 			break;
 		default:
-			RefuseMerge();
+			RefuseMergeInto(op.Cast<LogicalMergeInto>().table);
 		}
 	}
 
@@ -496,36 +524,66 @@ private:
 			throw BinderException("INSERT INTO " + name + " is not supported on an attached Jira site; change " + name +
 			                      " in Jira");
 		}
+		const bool uploads = duckdb_compat::Str(op.table.name) == "uploads";
+		if (uploads && op.on_conflict_info.action_type != OnConflictAction::THROW) { // 2.0 makes a MERGE of it
+			RefuseMergeInto(op.table);
+		}
+		if (uploads && op.return_chunk) {
+			throw BinderException("RETURNING is not supported on Jira: the files are known after COMMIT. Read them "
+			                      "with SELECT id, key FROM jira_last_commit(): id is the file, key its issue");
+		}
 		if (op.return_chunk) {
 			throw BinderException("RETURNING is not supported on Jira: the keys are known after COMMIT. Read them "
 			                      "with SELECT key FROM jira_last_commit()");
 		}
 		CheckWritable();
+		if (uploads) {
+			RefuseJson(op, op.table.GetColumn(duckdb_compat::Ident("content")).Type());
+		}
+	}
+	[[noreturn]] void RefuseMergeInto(TableCatalogEntry &table) {
+		if (duckdb_compat::Str(table.name) != "uploads") {
+			RefuseMerge();
+		}
+		throw BinderException("MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same "
+		                      "name. To leave out those that are there, compare with " +
+		                      Quoted(Options().name) +
+		                      ".attachments by issue_id and filename first: see \"Uploading files\" in the reference");
 	}
 	static string UploadInto(const string &catalog) {
 		return "INSERT INTO " + Quoted(catalog) + ".uploads (issue_key, filename, content)";
 	}
+	static string DeleteFile(const string &catalog) {
+		return "jira_request('" + StringUtil::Replace(catalog, "'", "''") +
+		       "', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE";
+	}
 	void CheckUpdate(LogicalUpdate &op) {
-		if (duckdb_compat::Str(op.table.name) == "attachments") {
-			const auto catalog = Options().name;
+		const auto name = duckdb_compat::Str(op.table.name), catalog = Options().name;
+		if (name == "attachments") {
 			throw BinderException("UPDATE attachments is not supported on an attached Jira site, as Jira cannot change "
-			                      "a file. To replace one, delete it with jira_request('" +
-			                      catalog +
-			                      "', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with "
-			                      "ALLOW_DELETE, then " +
-			                      UploadInto(catalog));
+			                      "a file. To replace one, delete it with " +
+			                      DeleteFile(catalog) + ", then " + UploadInto(catalog));
+		}
+		if (name == "uploads") {
+			throw BinderException("UPDATE uploads is not supported on an attached Jira site, as uploads holds no rows "
+			                      "to change. To replace a file of attachments, delete it with " +
+			                      DeleteFile(catalog) + ", then " + UploadInto(catalog));
 		}
 		OnlyIssues("UPDATE", op.table);
 		RefuseReturning(op.return_chunk);
 		CheckWritable();
 	}
 	void CheckDelete(LogicalDelete &op) {
-		if (duckdb_compat::Str(op.table.name) == "attachments") {
+		const auto name = duckdb_compat::Str(op.table.name);
+		if (name == "attachments") {
 			throw BinderException("DELETE FROM attachments is not supported on an attached Jira site. To delete a "
-			                      "file: jira_request('" +
-			                      Options().name +
-			                      "', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with "
-			                      "ALLOW_DELETE");
+			                      "file: " +
+			                      DeleteFile(Options().name));
+		}
+		if (name == "uploads") {
+			throw BinderException("DELETE FROM uploads is not supported on an attached Jira site, as uploads holds no "
+			                      "rows to delete. To delete a file of attachments: " +
+			                      DeleteFile(Options().name));
 		}
 		OnlyIssues("DELETE", op.table);
 		RefuseReturning(op.return_chunk);
@@ -599,14 +657,29 @@ optional_ptr<TableCatalogEntry> Written(LogicalOperator &op) {
 	}
 }
 
-//! Runs after a statement is bound, with or without the optimizer.
-void CheckWrites(LogicalOperator &op) {
+//! Runs after a statement is bound, with or without the optimizer. copies: below a part of COPY FROM DATABASE or EXPORT
+//! DATABASE, which read every table: there uploads is an empty one.
+void CheckWrites(LogicalOperator &op, bool copies = false) {
 	auto table = Written(op);
 	if (table && table->ParentCatalog().GetCatalogType() == "jira") {
 		static_cast<JiraCatalog &>(table->ParentCatalog()).CheckWrite(op);
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		table = op.Cast<LogicalGet>().GetTable();
+		if (table && table->ParentCatalog().GetCatalogType() == "jira" &&
+		    duckdb_compat::Str(table->name) == "uploads") {
+			if (!copies) {
+				RefuseReading(*table);
+			}
+			op.Cast<LogicalGet>().bind_data->Cast<UploadBind>().is_empty = true;
+		}
+	}
 	for (auto &child : op.children) {
-		CheckWrites(*child);
+		// only these two make a UNION of statements
+		const bool statement =
+		    op.type == LogicalOperatorType::LOGICAL_UNION && (child->type == LogicalOperatorType::LOGICAL_INSERT ||
+			                                                  child->type == LogicalOperatorType::LOGICAL_COPY_TO_FILE);
+		CheckWrites(*child, copies || statement);
 	}
 }
 

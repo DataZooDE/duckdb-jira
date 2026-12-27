@@ -418,6 +418,37 @@ Tested against a simulated Atlassian only.
 - **UPDATE and DELETE of the three tables** reach the catalog because their scans name their table entry (`FixedTableBind`);
   before, DuckDB refused them in its own words.
 
+## Uploads ([design](design/attachments.md), T-1 to T-9)
+
+- **T-1, `attachments` has no `content`:** `SELECT *` would download everything, and a NULL would lie. A list that is missing is an error.
+- **T-2, bytes come from a function that is asked by issue:** Jira does not say to which issue a file belongs (J-196), so by the id alone neither
+  `PROJECTS` could be kept nor `issue_key` be filled.
+- **T-3, a download asks with `redirect=false`, and a 303 is never followed:** no login and no file goes to or comes from another host.
+- **T-4, uploads go into a table of their own**, whose `content` is `UNION("text" VARCHAR, bytes BLOB)`: a cast cannot be told from the user's own once it
+  is bound, and `VARCHAR` to `BLOB` changes some texts and fails for others. A query that mixes both itself makes bytes of them before we see it;
+  the reference says so. `SELECT` is refused after the statement is bound, not while: a `DESCRIBE` binds a scan too. `COPY FROM DATABASE` and
+  `EXPORT DATABASE` read every table, so there a scan of it finds nothing.
+- **`JSON` as `content` is refused**, wherever the cast to the `UNION` stands in the plan: DuckDB takes the document for a tagged union, and
+  `{"text": "hello"}` would arrive as `hello`. Not seen are casts inside a reader: `COPY uploads FROM` a JSON file, or a Parquet file with a `JSON` column.
+- **T-5, a file is staged and sent like a comment**, one in a request. The sizes of a chunk are added up before a byte is copied. From then on the bytes are held
+  once, and the request reads them from there. In the sum each file counts 4 KB more than its size, for what is kept beside it;
+  a single file may have all of the 256 MB. What Jira would change in
+  a name is refused while staging. The boundary is random and is kept if the file goes out again.
+- **T-6, no upload where a customer may be**, as for comments; there is no hint at `jira_request`, as it cannot send files. If the issue is in another
+  project at `COMMIT` than while staging, the file is not sent.
+- **T-7, a lost upload has no marker.** The files of the issue are read right before it. After a lost answer they are read again: exactly one new file
+  of our account with this name and size is downloaded, and only equal bytes are `applied`. All else stays `unknown`, and nothing is sent twice.
+  While the bytes of that one could not be read, the download is tried again within the 30 seconds; bytes that differ are final.
+  Without the account of the login a file cannot be told from a colleague's, so it stays `unknown`.
+  Another run with the same login that attaches the same name and bytes at that moment cannot be told apart: the lost upload may then be `applied`
+  although only the other one arrived, and the issue has one file for two `applied` rows.
+- **An issue that comes without its list of files** at `COMMIT` gets none, and the other issues get theirs: that is about the issue, not the site. Without
+  an answer the `COMMIT` stops.
+- **The body of that download is neither cleaned of the login nor repaired**, unlike every other answer: it is compared byte for byte, and never shown or
+  logged.
+- **T-8, verified by the answer:** name, size and author. 400, 404 and 413 that name our account are `rejected`, also if they are not JSON (J-199).
+- **T-9, not built:** deleting files, thumbnails, the inside of ZIP files, attachments in `jira_sync`.
+
 ## Changelog (package 4B)
 
 - **A block of up to 1000 issues is paged by token.** A change is kept once (by issue and change id), so a change that a new one pushed to the next page is not

@@ -15,12 +15,6 @@ namespace jira {
 
 namespace {
 
-//! Control characters, line ends, and what has no width or turns the direction of the text.
-bool IsUnseen(uint32_t cp) {
-	return cp < 0x20 || (cp >= 0x7F && cp < 0xA0) || cp == 0xAD || cp == 0x200B || cp == 0x200E || cp == 0x200F ||
-	       (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF;
-}
-
 //! In one line; what cannot be seen is a space.
 std::string Visible(const std::string &text) {
 	std::string out;

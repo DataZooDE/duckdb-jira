@@ -1,4 +1,4 @@
-"""J-193 to J-202: the files of an issue: upload, the field, download and what is refused."""
+"""J-193 to J-203: the files of an issue: upload, the field, download and what is refused."""
 
 from __future__ import annotations
 
@@ -141,7 +141,6 @@ def test_which_names_are_taken_and_how(writable, issue, observe):
              ("", ""), ('x.pdf"; filename="evil.html', "x.pdf")]
     made = uploaded(s, issue, *((written, b"x", None) for written, _ in names))
     assert [f["filename"] for f in made] == [stored for _, stored in names]
-    observe("attachments.a_part_without_a_type_has_one", any("mimeType" in f for f in made))
     r = s.upload_as_written(issue, ("a" * 256, b"x", PLAIN))
     assert r.status_code == 400 and not_json(r) and r.headers["X-AACCOUNTID"] == me(s)
 
@@ -153,6 +152,18 @@ def test_which_names_are_taken_and_how(writable, issue, observe):
     r = s.upload_as_written(issue, (name_for(513), b"x", None))
     assert (r.status_code, r.json()["detail"]) == (413, "Maximum upload size exceeded")
     assert r.headers["X-AACCOUNTID"] == me(s)
+
+
+@pytest.mark.assumption("J-203")
+def test_a_part_without_a_type_makes_a_file_without_one(writable, issue, observe):
+    s = writable
+    # with an extension and content that would allow a guess
+    made = uploaded(s, issue, ("a.csv", b"a;b\n", None), ("b.xml", b"<?xml version='1.0'?><b/>", None),
+                    ("c.csv", b"a;b\n", "text/csv"))
+    observe("attachments.a_part_without_a_type_has_one", any("mimeType" in f for f in made[:2]))
+    assert ["mimeType" in f for f in made] == [False, False, True] and made[2]["mimeType"] == "text/csv"
+    by_name = {f["filename"]: f for f in listed(s, issue)}
+    assert ["mimeType" in by_name[n] for n in ("a.csv", "b.xml", "c.csv")] == [False, False, True]
 
 
 @pytest.mark.assumption("J-200")

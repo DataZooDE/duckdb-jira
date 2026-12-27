@@ -34,6 +34,7 @@ The catalog has one schema, `main`.
 | `changelog` | `id`, `issue_id`, `issue_key`, `project_key`, `author`, `created`, `field_id`, `field`, `from_id`, `from_text`, `to_id`, `to_text` |
 | `links` | `id`, `issue_id`, `issue_key`, `project_key`, `type`, `direction`, `relation`, `linked_issue_id`, `linked_issue_key` |
 | `attachments` | `id`, `issue_id`, `issue_key`, `project_key`, `filename`, `mime_type`, `size`, `author`, `created` |
+| `uploads` | `issue_id`, `issue_key`, `filename`, `mime_type`, `content` |
 
 A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the account id. E-mail addresses are in
 `users`, if a profile shows them.
@@ -57,6 +58,7 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
   projects use a shared status, so some can belong to workflows outside. A status of a team-managed project outside is
   not there, though the history of an issue that was moved in can name it.
 - `statuses` is one request; reading `project_key` also reads the list of projects.
+- `uploads` only takes `INSERT`: each row is a [new file](reference.md#uploading-files).
 - `visibility` says who may read a comment; NULL means everybody who sees the issue.
 - `attachments` has the files of issues, without their bytes: those come from
   [`jira_attachment_content`](reference.md#files-of-issues). `mime_type` is NULL for a file that was uploaded without a

@@ -12,6 +12,8 @@ namespace jira {
 namespace {
 
 const char *const API = "/rest/api/3";
+//! A refusal is longer than a small file, and has to arrive all the same.
+const uint64_t ROOM_FOR_A_REFUSAL = 64 * 1024;
 
 //! An issue as a part of a path: an id or a key, nothing else.
 std::string Issue(const std::string &id_or_key) {
@@ -26,6 +28,14 @@ std::string ProjectId(const std::string &id) {
 	uint64_t number;
 	if (!ParseIssueId(id, number)) {
 		throw std::invalid_argument("jira: not the id of a project");
+	}
+	return id;
+}
+
+std::string AttachmentId(const std::string &id) {
+	uint64_t number;
+	if (!ParseIssueId(id, number)) { // the same kind of number
+		throw std::invalid_argument("jira: not the id of an attachment");
 	}
 	return id;
 }
@@ -68,6 +78,15 @@ public:
 			return body->Read(offset, data, size);
 		};
 		datazoo::http::ValidateRequest(request);
+		return request;
+	}
+
+	Request UploadSettings() const override {
+		return Send("GET", "/attachment/meta", "");
+	}
+	Request Download(const std::string &attachment_id, uint64_t max_bytes) const override {
+		auto request = Send("GET", "/attachment/content/" + AttachmentId(attachment_id) + "?redirect=false", "");
+		request.max_body_bytes = std::max<uint64_t>(max_bytes, ROOM_FOR_A_REFUSAL);
 		return request;
 	}
 

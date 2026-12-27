@@ -7,6 +7,7 @@
 #include "jira_write_api.hpp"
 
 #include "datazoo/http_duckdb/query.hpp"
+#include "datazoo/oauth2/oauth2_url_pure.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb_compat.hpp"
 
@@ -128,8 +129,14 @@ private:
 		}
 		const auto deadline = step.until < 0 ? http::TimePoint::max() : start + std::chrono::milliseconds(step.until);
 		const auto canceller = stopping.Until(deadline);
-		return step.kind == Step::Kind::SEND ? writer.Write(request, canceller, step.look_again)
-		                                     : writer.Read(request, canceller);
+		switch (step.kind) {
+		case Step::Kind::SEND:
+			return writer.Write(request, canceller, step.look_again);
+		case Step::Kind::DOWNLOAD:
+			return writer.Download(request, canceller);
+		default:
+			return writer.Read(request, canceller);
+		}
 	}
 
 	const StagedChange &First(const Step &step) const {
@@ -147,7 +154,7 @@ private:
 		return ids;
 	}
 
-	Request RequestOf(const Step &step) const {
+	Request RequestOf(const Step &step) {
 		switch (step.kind) {
 		case Step::Kind::LOGIN:
 			return site.Api().Myself();
@@ -166,6 +173,8 @@ private:
 			return api->CreatedLately(step.minutes, step.project_ids, step.page_token);
 		case Step::Kind::FIND_CHILD:
 			return api->MarkedChildren(First(step).issue_id, First(step).op == ChangeOp::COMMENT, step.start_at);
+		case Step::Kind::DOWNLOAD:
+			return api->Download(step.attachment_id, step.max_bytes);
 		case Step::Kind::SEND:
 			return ChangeOf(step);
 		default:
@@ -173,7 +182,7 @@ private:
 		}
 	}
 
-	Request ChangeOf(const Step &step) const {
+	Request ChangeOf(const Step &step) {
 		auto &change = First(step);
 		switch (change.op) {
 		case ChangeOp::INSERT: {
@@ -195,9 +204,22 @@ private:
 			return api->Worklog(change.issue_id, BodyOfWorklog(change, commit_id), step.silent);
 		case ChangeOp::LINK:
 			return api->Link(BodyOfLink(change));
+		case ChangeOp::UPLOAD:
+			return api->Upload(change.issue_id, BodyOfUpload(step.changes.at(0)));
 		default:
 			throw InternalException("jira: a change that cannot be sent");
 		}
+	}
+
+	//! The same body, with the same boundary, if a file goes out again.
+	std::shared_ptr<const UploadBody> BodyOfUpload(size_t i) {
+		if (!body || body_of != i) {
+			auto &change = flush.Changes().at(i);
+			body = std::make_shared<UploadBody>(change.filename, change.media_type,
+			                                    erpl_web::GenerateSecureRandomToken(16), change.content);
+			body_of = i;
+		}
+		return body;
 	}
 
 	const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -207,6 +229,8 @@ private:
 	Flush &flush;
 	const string commit_id;
 	Stopping stopping;
+	std::shared_ptr<const UploadBody> body; //!< of the file that was sent last
+	size_t body_of = 0;
 };
 
 //! Without the values: they can be 256 MB, and the log stays as long as the connection.
@@ -262,6 +286,7 @@ string FlushStaged(ClientContext &context, JiraTransaction &transaction) {
 			    AfterRefusedLogin({LoginKindOf(login.provider), login.secret_name, login.granted_scope});
 			options.redact = site->Redactor();
 			writer.reset(new SiteWriter(context, site));
+			options.account_id = writer->AccountId();
 		}
 	} catch (std::exception &e) {
 		mistake = WhatOf(e);

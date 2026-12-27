@@ -1,0 +1,229 @@
+# name: test/sql/stories/files_billing.test
+# description: STORY: billing attaches what its queries made to two issues: text, bytes and files of a folder, and runs the batch again
+# group: [jira_stories]
+# Holds on any site. Touches only issues it creates (labels duckdb-jira-test, JIRA_STORY_LABEL and one of its own) and
+# deletes them, with their files, at the end.
+
+#= from slice 6
+require jira
+
+require json
+
+require core_functions
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_EMAIL
+
+require-env JIRA_STORY_API_TOKEN
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_STORY_LABEL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL '${JIRA_STORY_EMAIL}', API_TOKEN '${JIRA_STORY_API_TOKEN}');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+statement ok
+SET VARIABLE tags = ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-billing-files'];
+
+statement ok
+CREATE MACRO mine(labels) AS '${JIRA_STORY_LABEL}' IN labels AND 'story-billing-files' IN labels;
+
+query I
+SELECT count(*) FROM j.issues WHERE mine(labels);
+----
+0
+
+# two cases that wait for their invoices
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, title, getvariable('tags')
+FROM (VALUES (1, 'Invoice for Müller Kühlung'), (2, 'Invoice for Nordpumpen AG')) t(n, title) ORDER BY n;
+
+statement ok
+SET VARIABLE first = (SELECT key FROM jira_last_commit() WHERE seq = 1);
+
+statement ok
+SET VARIABLE second = (SELECT key FROM jira_last_commit() WHERE seq = 2);
+
+statement ok
+SET VARIABLE cases = [getvariable('first'), getvariable('second')];
+
+statement ok
+CREATE TABLE readings AS SELECT * FROM (VALUES ('P-200', 8.4), ('P-100', 7.9)) t(pump, bar);
+
+statement ok
+CREATE TABLE invoices AS SELECT * FROM (VALUES (getvariable('first'), 'RE-2027-001'), (getvariable('second'), 'RE-2027-002')) t(issue_key, number);
+
+# only the catalog that may write takes files
+statement error
+INSERT INTO j.uploads (issue_key, filename, content) VALUES (getvariable('first'), 'note.txt', 'x');
+----
+<REGEX>:.*'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false, PROJECTS \['[A-Z][A-Z0-9_]*'\]\).*
+
+statement error
+SELECT * FROM jw.uploads;
+----
+uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('jw', '<issue key>')
+
+statement error
+INSERT INTO jw.attachments (issue_key, filename) VALUES (getvariable('first'), 'note.txt');
+----
+INSERT INTO attachments is not supported on an attached Jira site. To attach a file: INSERT INTO jw.uploads (issue_key, filename, content)
+
+# a number with a slash is not a file name: Jira would change it, so nothing is staged, the good file neither
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content)
+VALUES (getvariable('first'), 'remarks.txt', 'see the invoice'), (getvariable('first'), 'RE-2027/001.xml', '<Invoice/>');
+----
+INSERT uploads: Jira would store 'RE-2027/001.xml' as 'RE-2027_001.xml'. For a path use parse_filename(filename), else replace the character, for example replace(number, '/', '-')
+
+query I
+SELECT count(*) FROM j.attachments WHERE issue_key IN getvariable('cases');
+----
+0
+
+# changes her mind: nothing was sent
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES (getvariable('first'), 'draft.txt', 'not yet');
+----
+1
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM j.attachments WHERE issue_key IN getvariable('cases');
+----
+0
+
+# a report that a query makes, an XML invoice as text, a PDF as bytes
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content)
+SELECT getvariable('first'), 'pressure-report.csv', 'pump;bar' || chr(10) || string_agg(pump || ';' || bar, chr(10) ORDER BY pump)
+FROM readings;
+----
+1
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content)
+VALUES (getvariable('first'), 'RE-2027-001.xml', '<Invoice><Buyer>Müller Kühlung GmbH</Buyer></Invoice>'),
+       (getvariable('first'), 'RE-2027-001.pdf', '\x25PDF-1.7\x0A\x00\xFF\x0A\x25\x25EOF'::BLOB);
+----
+2
+
+# nothing is in Jira before COMMIT
+query I
+SELECT count(*) FROM j.attachments WHERE issue_key IN getvariable('cases');
+----
+0
+
+statement ok
+COMMIT;
+
+query IIIIIIII
+SELECT seq, table_name, op, key = getvariable('first'), summary, status, verification, may_have_mailed
+FROM jira_last_commit() ORDER BY seq;
+----
+1	uploads	insert	true	pressure-report.csv	applied	matched	true
+2	uploads	insert	true	RE-2027-001.xml	applied	matched	true
+3	uploads	insert	true	RE-2027-001.pdf	applied	matched	true
+
+# read the bytes back and compare
+query III
+SELECT filename, mime_type, content = CASE filename
+    WHEN 'pressure-report.csv' THEN encode('pump;bar' || chr(10) || 'P-100;7.9' || chr(10) || 'P-200;8.4')
+    WHEN 'RE-2027-001.xml' THEN encode('<Invoice><Buyer>Müller Kühlung GmbH</Buyer></Invoice>')
+    ELSE '\x25PDF-1.7\x0A\x00\xFF\x0A\x25\x25EOF'::BLOB END
+FROM jira_attachment_content('jw', getvariable('first')) ORDER BY filename;
+----
+RE-2027-001.pdf	application/pdf	true
+RE-2027-001.xml	text/xml	true
+pressure-report.csv	text/csv	true
+
+# the EDI files that another program left in a folder
+statement ok
+COPY (SELECT encode('UNB+UNOC:3+4012345000009+4098765000002''BGM+380+RE-2027-001''NAD+BY+++Müller Kühlung''')) TO '{TEST_DIR}/billing-RE-2027-001.edi' (FORMAT blob);
+
+statement ok
+COPY (SELECT encode('UNB+UNOC:3+4012345000009+4098765000003''BGM+380+RE-2027-002''NAD+BY+++Nordpumpen''')) TO '{TEST_DIR}/billing-RE-2027-002.edi' (FORMAT blob);
+
+# parse_filename takes the folders off; the number in the name says which case it is
+statement ok
+CREATE TABLE outbox AS
+SELECT i.issue_key, parse_filename(f.filename) AS filename, f.content
+FROM read_blob('{TEST_DIR}/billing-*.edi') f
+JOIN invoices i ON parse_filename(f.filename) = 'billing-' || i.number || '.edi';
+
+# the batch: whatever is not on its issue yet. Only the lists of the issues in the outbox are read
+statement ok
+SET VARIABLE keys = (SELECT list(DISTINCT upper(issue_key)) FROM outbox);
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content)
+SELECT o.issue_key, o.filename, o.content
+FROM outbox o ANTI JOIN (FROM jw.attachments WHERE issue_key IN getvariable('keys')) a
+ON a.issue_key = upper(o.issue_key) AND a.filename = o.filename;
+----
+2
+
+query II
+SELECT list(DISTINCT status), count(*) FROM jira_last_commit();
+----
+[applied]	2
+
+# the same batch again attaches nothing twice
+query I
+INSERT INTO jw.uploads (issue_key, filename, content)
+SELECT o.issue_key, o.filename, o.content
+FROM outbox o ANTI JOIN (FROM jw.attachments WHERE issue_key IN getvariable('keys')) a
+ON a.issue_key = upper(o.issue_key) AND a.filename = o.filename;
+----
+0
+
+query III
+SELECT count(*), count(DISTINCT (issue_key, filename)), count(*) FILTER (filename LIKE '%.edi')
+FROM j.attachments WHERE issue_key IN getvariable('cases');
+----
+5	5	2
+
+query II
+SELECT a.filename, a.content = o.content
+FROM jira_attachment_content('j', getvariable('cases'), filename := '*.edi') a
+JOIN outbox o USING (issue_key, filename)
+ORDER BY a.filename;
+----
+billing-RE-2027-001.edi	true
+billing-RE-2027-002.edi	true
+
+# cleaning up: the files go with their issues
+statement ok
+ATTACH '' AS jw_delete (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}']);
+
+query I
+DELETE FROM jw_delete.issues WHERE mine(labels);
+----
+2
+
+statement error
+SELECT filename FROM jira_attachment_content('j', getvariable('first'));
+----
+<REGEX>:.*jira_attachment_content: issue '[A-Z0-9_]+-[0-9]+' does not exist, or secret 'j' may not see it.*
+
+#= end
