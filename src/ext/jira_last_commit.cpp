@@ -67,8 +67,8 @@ void Scan(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 	idx_t row = 0;
 	for (; state.next < state.log.changes.size() && row < STANDARD_VECTOR_SIZE; state.next++, row++) {
 		auto &change = state.log.changes[state.next];
-		const bool child =
-		    change.op == ChangeOp::COMMENT || change.op == ChangeOp::WORKLOG || change.op == ChangeOp::LINK;
+		const bool child = change.op == ChangeOp::COMMENT || change.op == ChangeOp::WORKLOG ||
+		                   change.op == ChangeOp::LINK || change.op == ChangeOp::UPLOAD;
 		const vector<Value> values {Value(state.log.commit_id),
 		                            Value::BIGINT(NumericCast<int64_t>(change.seq)),
 		                            Value(state.log.site),

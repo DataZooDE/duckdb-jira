@@ -1,0 +1,118 @@
+# name: test/sql/stories/files_rerun.test
+# description: STORY: a COMMIT of a batch of invoices fails for one file and an issue moves; the batch is run again, each file once
+# group: [jira_stories]
+# Needs the mock: it lowers what the site takes between the statement and COMMIT, and moves an issue to another project.
+# Touches only issues it creates.
+
+#= from slice 6
+require jira
+
+require json
+
+require-env JIRA_STORY_MOCK
+
+require-env JIRA_STORY_URL
+
+require-env JIRA_STORY_PROJECT
+
+require-env JIRA_STORY_LABEL
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_STORY_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true, PROJECTS ['${JIRA_STORY_PROJECT}', 'DEV']);
+
+statement ok
+CREATE MACRO mine(labels) AS '${JIRA_STORY_LABEL}' IN labels AND 'story-files-rerun' IN labels;
+
+statement ok
+INSERT INTO jw.issues (project, issue_type, summary, labels)
+SELECT {'key': '${JIRA_STORY_PROJECT}'}, {'name': 'Task'}, title, ['duckdb-jira-test', '${JIRA_STORY_LABEL}', 'story-files-rerun']
+FROM (VALUES (1, 'Invoices of January'), (2, 'Invoices of February')) t(n, title) ORDER BY n;
+
+statement ok
+SET VARIABLE first = (SELECT key FROM jira_last_commit() WHERE seq = 1);
+
+statement ok
+SET VARIABLE second = (SELECT key FROM jira_last_commit() WHERE seq = 2);
+
+# the outbox of another program; it writes one key in lower case, which uploads takes
+statement ok
+CREATE TABLE outbox AS SELECT * FROM (VALUES
+  (lower(getvariable('first')), 'RE-1.xml', encode('<Invoice>1</Invoice>')),
+  (getvariable('second'), 'RE-2.pdf', encode('%PDF-1.7 ' || repeat('x', 200))),
+  (getvariable('first'), 'RE-3.xml', encode('<Invoice>3</Invoice>'))) t(issue_key, filename, xml);
+
+# a key changes when an issue moves, its id does not: it is looked up once and kept
+statement ok
+ALTER TABLE outbox ADD COLUMN issue_id VARCHAR;
+
+statement ok
+SET VARIABLE keys = (SELECT list(DISTINCT upper(issue_key)) FROM outbox);
+
+query I
+UPDATE outbox SET issue_id = i.id FROM (SELECT id, key FROM jw.issues WHERE key IN getvariable('keys')) i
+WHERE i.key = upper(outbox.issue_key);
+----
+3
+
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT issue_key, filename, xml FROM outbox ORDER BY filename;
+----
+3
+
+# meanwhile the administrator lowers what the site takes in one file
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"upload_limit": 100}');
+
+statement error
+COMMIT;
+----
+<REGEX>:.*Jira rejected 1 of 3 changes; 2 were applied and stay applied \(Jira has no rollback\)\. First rejected: upload of 'RE-2\.pdf' to [A-Z0-9_]+-[0-9]+: Payload Too Large: Maximum upload size exceeded\. See jira_last_commit\(\).*
+
+query III
+SELECT summary, status, error_message FROM jira_last_commit() ORDER BY seq;
+----
+RE-1.xml	applied	NULL
+RE-2.pdf	rejected	Payload Too Large: Maximum upload size exceeded
+RE-3.xml	applied	NULL
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"upload_limit": 1073741824}');
+
+# and one of the two issues is moved to development, where it gets another key
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"move": "' || getvariable('first') || '", "to": "DEV"}]');
+
+# run again: only what is not there yet
+statement ok
+SET VARIABLE ids = (SELECT list(DISTINCT issue_id) FROM outbox);
+
+query I
+INSERT INTO jw.uploads (issue_id, filename, content)
+SELECT o.issue_id, o.filename, o.xml
+FROM outbox o ANTI JOIN (FROM jw.attachments WHERE issue_id IN getvariable('ids')) a
+ON a.issue_id = o.issue_id AND a.filename = o.filename;
+----
+1
+
+query III
+SELECT filename, project_key, count(*) FROM jw.attachments WHERE issue_id IN getvariable('ids') GROUP BY ALL ORDER BY filename;
+----
+RE-1.xml	DEV	1
+RE-2.pdf	SUP	1
+RE-3.xml	DEV	1
+
+query I
+DELETE FROM jw.issues WHERE mine(labels);
+----
+2
+
+#= end

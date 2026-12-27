@@ -37,14 +37,15 @@ ErrorKind KindFor(int status) {
 	}
 }
 
-//! A body that is not JSON, as one line of clean UTF-8.
-std::string Snippet(const std::string &body) {
+} // namespace
+
+std::string OneLine(const std::string &body) {
 	std::string out;
 	bool gap = false;
 	for (size_t pos = 0; pos < body.size();) {
 		const auto start = pos;
 		uint32_t cp;
-		if (!NextCodePoint(body, pos, cp) || cp <= 0x20 || cp == 0x7F) {
+		if (!NextCodePoint(body, pos, cp) || cp == ' ' || IsUnseen(cp)) {
 			gap = !out.empty();
 			continue;
 		}
@@ -58,7 +59,25 @@ std::string Snippet(const std::string &body) {
 	return out;
 }
 
-} // namespace
+std::string Shown(const std::string &name) {
+	std::string out;
+	size_t at = 0, kept = 0;
+	while (at < name.size()) {
+		const auto from = at;
+		uint32_t code;
+		if (!NextCodePoint(name, at, code)) {
+			break;
+		}
+		if (IsUnseen(code)) {
+			continue;
+		}
+		if (kept++ == 100) {
+			return "'" + out + "...'";
+		}
+		out.append(name, from, at - from);
+	}
+	return "'" + out + "'";
+}
 
 void ReadErrorCollection(yyjson_val *value, JiraError &error) {
 	size_t i, n;
@@ -90,7 +109,7 @@ JiraError ParseError(int http_status, const std::string &body) {
 		if (first != std::string::npos && body[first] == '<') {
 			e.kind = ErrorKind::NOT_JSON;
 			e.messages.push_back("expected JSON, got HTML (a wrong site address, a login page or a proxy?)");
-		} else if (auto text = Snippet(body); !text.empty()) {
+		} else if (auto text = OneLine(body); !text.empty()) {
 			e.messages.push_back(text);
 		}
 		return e;
@@ -102,6 +121,11 @@ JiraError ParseError(int http_status, const std::string &body) {
 		const auto text = oauth.empty() ? JsonText(root, "message") : oauth + (detail.empty() ? "" : ": ") + detail;
 		if (!text.empty()) {
 			e.messages.push_back(text);
+			return e;
+		}
+		const auto title = JsonText(root, "title"), more = JsonText(root, "detail"); // application/problem+json
+		if (!title.empty() || !more.empty()) {
+			e.messages.push_back(title + (title.empty() || more.empty() ? "" : ": ") + more);
 		}
 	}
 	return e;

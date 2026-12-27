@@ -17,6 +17,8 @@ namespace {
 const std::string COMMIT = "5e0c1f9a-0000-4000-8000-000000000002";
 const std::string TOKEN = "s3cret-token";
 const std::string EMAIL = "me@example.com";
+const std::vector<std::string> NAMES = {"a.xml", "a.xml", "b.xml"};
+const std::vector<std::string> CONTENTS = {"", "1 " + TOKEN, "2 " + TOKEN}; //!< the same size, and never to be shown
 
 std::string Quoted(const std::string &text) {
 	return "\"" + text + "\"";
@@ -33,6 +35,12 @@ struct Issue {
 	size_t row = 0; //!< of the marker
 	std::vector<std::pair<int, size_t>> children;
 	bool deleted = false;
+};
+
+struct File {
+	std::string issue, name, bytes, author;
+	size_t seq = 0;   //!< of the upload; 0: not of this COMMIT
+	Millis shown = 0; //!< from then on in the list of its issue
 };
 
 //! `from` blocks `to`.
@@ -65,6 +73,14 @@ public:
 		open_to_nobody = rng.Int(0, 1) == 0;
 		lag = rng.Pick<int>({0, 0, 1500, 20000, 60000});
 		stopping = rng.Pick<int>({0, 0, 0, 3, 20});
+		knows_account = rng.Int(0, 5) != 0;
+		if (rng.Int(0, 2) == 0) { // among all the others, a lost upload with a file beside it is rare
+			files_only = true;
+			faults = 20;
+			colleagues = rng.Pick<int>({0, 30, 60});
+			stopping = 0;
+			lag = rng.Pick<int>({0, 1500, 1500});
+		}
 	}
 
 	std::vector<StagedChange> Stage() {
@@ -78,10 +94,12 @@ public:
 			c.statement = statement += static_cast<size_t>(rng.Int(0, 3) == 0);
 			c.op = rng.Pick<ChangeOp>({ChangeOp::INSERT, ChangeOp::INSERT, ChangeOp::UPDATE, ChangeOp::UPDATE,
 			                           ChangeOp::TRANSITION, ChangeOp::TRANSITION, ChangeOp::DELETE, ChangeOp::COMMENT,
-			                           ChangeOp::WORKLOG, ChangeOp::LINK});
+			                           ChangeOp::WORKLOG, ChangeOp::LINK, ChangeOp::UPLOAD, ChangeOp::UPLOAD});
+			c.op = files_only ? ChangeOp::UPLOAD : c.op;
 			c.table = c.op == ChangeOp::COMMENT   ? "comments"
 			          : c.op == ChangeOp::WORKLOG ? "worklogs"
 			          : c.op == ChangeOp::LINK    ? "links"
+			          : c.op == ChangeOp::UPLOAD  ? "uploads"
 			                                      : "issues";
 			c.seen.project_id = "10000";
 			const auto value = "v" + std::to_string(rng.Int(1, 3));
@@ -91,7 +109,7 @@ public:
 				changes.push_back(c);
 				continue;
 			}
-			c.issue_id = std::to_string(100 + rng.Int(0, 3));
+			c.issue_id = std::to_string(100 + rng.Int(0, files_only ? 1 : 3));
 			c.key = "SUP-" + c.issue_id;
 			const auto &issue = issues[c.issue_id];
 			if (c.op == ChangeOp::UPDATE && rng.Int(0, 1)) {
@@ -119,6 +137,12 @@ public:
 				c.linked_key = "SUP-" + c.linked_id;
 				c.link_type = "Blocks";
 				c.link_outward = rng.Int(0, 1) == 0;
+			} else if (c.op == ChangeOp::UPLOAD) {
+				c.filename = c.summary = rng.Pick(NAMES);
+				c.media_type = "text/plain";
+				auto content = std::make_shared<FileContent>();
+				content->bytes = rng.Pick(CONTENTS);
+				c.content = content;
 			}
 			changes.push_back(c);
 		}
@@ -143,7 +167,7 @@ public:
 			disturbed = true;
 		}
 		if (step.kind != Kind::SEND && step.kind != Kind::LOGIN && step.kind != Kind::RIGHTS) {
-			Colleague();
+			Colleague(now);
 		}
 		auto reply = step.kind == Kind::SEND ? Change(step, changes, now) : Read(step, changes, now);
 		for (size_t i = 0; i < changes.size(); i++) {
@@ -202,7 +226,19 @@ public:
 		return false;
 	}
 
+	//! The file that the change says it made is there, exactly as sent, and no other change made it. One that another
+	//! program added with our login and the same bytes cannot be told from it.
+	bool IsThere(const StagedChange &c) const {
+		const auto file = files.find(c.child_id);
+		return file != files.end() && file->second.issue == c.issue_id && file->second.name == c.filename &&
+		       file->second.bytes == c.content->bytes && (file->second.seq == c.seq || file->second.seq == 0) &&
+		       (file->second.author == "me" || c.verification != Verification::MATCHED);
+	}
+
 	std::map<std::string, Issue> issues;
+	std::map<std::string, File> files;
+	std::map<std::string, std::set<std::string>> seen_files; //!< of an issue, by the last READ for an upload
+	bool knows_account = true;
 	std::vector<IssueLink> links;
 	std::map<std::string, std::pair<std::string, std::string>> entitled; //!< the status and text that may be replaced
 	std::vector<bool> made, mailed, silent, held, unclear, ignored;
@@ -216,14 +252,30 @@ private:
 		return rng.Int(0, 99) < percent;
 	}
 
-	void Colleague() {
+	std::string AddFile(const std::string &issue, const std::string &name, const std::string &bytes,
+	                    const std::string &author, size_t seq, Millis now) {
+		const auto id = std::to_string(next_id++);
+		files[id] = {issue, name, bytes, author, seq, now + lag};
+		return ShownFile(id);
+	}
+
+	std::string ShownFile(const std::string &id) const {
+		const auto &file = files.at(id);
+		return R"({"id":")" + id + R"(","filename":")" + file.name + R"(","size":)" +
+		       std::to_string(file.bytes.size()) +
+		       (file.author.empty() ? "" : R"(,"author":{"accountId":")" + file.author + "\"}") + "}";
+	}
+
+	void Colleague(Millis now) {
 		if (!Chance(colleagues)) {
 			return;
 		}
 		disturbed = true;
-		auto &issue = issues[std::to_string(100 + rng.Int(0, 3))];
+		const bool adds = files_only && rng.Int(0, 9);
+		const auto id = std::to_string(100 + rng.Int(0, files_only ? 1 : 3));
+		auto &issue = issues[id];
 		issue.updated++;
-		switch (rng.Int(0, 6)) {
+		switch (adds ? 7 : rng.Int(0, 9)) {
 		case 0:
 			Delete(issue);
 			break;
@@ -233,6 +285,11 @@ private:
 			} else {
 				links.push_back({next_id++, "100", "101"});
 			}
+			break;
+		case 7:
+		case 8:
+		case 9: // also another program with our login
+			AddFile(id, rng.Pick(NAMES), rng.Pick(CONTENTS), rng.Pick<std::string>({"me", "you"}), 0, now);
 			break;
 		case 1:
 			issue.project = "10002";
@@ -277,7 +334,7 @@ private:
 		reply.kind = Reply::Kind::ANSWERED;
 		reply.http_status = status;
 		reply.body = body;
-		reply.json = !body.empty() && body[0] == '{';
+		reply.json = !body.empty() && (body[0] == '{' || body[0] == '[');
 		reply.login = Verdict();
 		return reply;
 	}
@@ -343,6 +400,8 @@ private:
 				entitled[c.issue_id].second = issue.text;
 			}
 			answer = Edited(c);
+		} else if (c.op == ChangeOp::UPLOAD) {
+			answer = "[" + AddFile(c.issue_id, c.filename, c.content->bytes, token ? "me" : "", c.seq, now) + "]";
 		} else {
 			const int id = next_id++;
 			issue.children.push_back({id, c.seq});
@@ -400,6 +459,12 @@ private:
 				ignored[step.changes[0]] = true;
 				return Answer(200, Edited(c));
 			}
+			if (how == 5 && c.op == ChangeOp::UPLOAD) { // refused, but not in the form of Jira's API
+				unclear[step.changes[0]] = stopped = Verdict() != LoginVerdict::PROVEN;
+				return Answer(rng.Pick<int>({400, 404, 413}),
+				              rng.Pick<std::string>({"", "Too large for " + TOKEN, "{}",
+				                                     R"({"title":"No","detail":"for s3cret\u002dtoken"})"}));
+			}
 			if (how == 6 && creates) { // some rows fail
 				std::vector<std::string> good;
 				std::string bad;
@@ -427,6 +492,9 @@ private:
 			for (auto i : step.changes) {
 				unclear[i] = true;
 			}
+			if (files_only && colleagues && rng.Int(0, 1)) { // another program with our login, at the same moment
+				AddFile(c.issue_id, c.filename, rng.Pick(CONTENTS), "me", 0, now);
+			}
 			const int fate = rng.Int(0, 2);
 			if (fate == 0) {
 				late.push_back({now + rng.Pick<Millis>({500, 5000, 100000}), step.changes});
@@ -451,7 +519,8 @@ private:
 				return reply;
 			}
 			case 11:
-				return Answer(rng.Pick<int>({400, 404, 409}), rng.Int(0, 1) ? "{}" : "");
+				return Answer(c.op == ChangeOp::UPLOAD ? 409 : rng.Pick<int>({400, 404, 409}),
+				              rng.Int(0, 1) ? "{}" : "");
 			default:
 				return None(Reply::Kind::LOST, rng.Int(0, 9) == 0);
 			}
@@ -481,7 +550,8 @@ private:
 		if (c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION) {
 			return Answer(204);
 		}
-		return Answer(c.op == ChangeOp::UPDATE ? 200 : 201, c.op == ChangeOp::LINK ? "" : answer);
+		return Answer(c.op == ChangeOp::UPDATE || c.op == ChangeOp::UPLOAD ? 200 : 201,
+		              c.op == ChangeOp::LINK ? "" : answer);
 	}
 
 	static std::string AllBad(size_t rows) {
@@ -501,9 +571,29 @@ private:
 		return Answer(good.empty() ? 400 : 201, R"({"issues":[)" + list + R"(],"errors":[)" + bad + "]}");
 	}
 
+	//! Only what can be the lost file is worth its bytes.
+	void CheckDownload(const Step &step, const std::vector<StagedChange> &changes) const {
+		REQUIRE(step.changes.size() == 1);
+		const auto &c = changes[step.changes[0]];
+		REQUIRE((c.op == ChangeOp::UPLOAD && c.status == Status::UNKNOWN && knows_account));
+		REQUIRE(files.count(step.attachment_id));
+		const auto &file = files.at(step.attachment_id);
+		REQUIRE((file.issue == c.issue_id && file.name == c.filename && file.author == "me"));
+		REQUIRE((file.bytes.size() == c.content->bytes.size() && step.max_bytes == file.bytes.size()));
+		REQUIRE((file.seq == c.seq || file.seq == 0));
+		REQUIRE_FALSE(seen_files.at(c.issue_id).count(step.attachment_id));
+	}
+
 	Reply Read(const Step &step, const std::vector<StagedChange> &changes, Millis now) {
+		if (step.kind == Kind::DOWNLOAD) {
+			CheckDownload(step, changes);
+		}
 		if (Chance(faults)) {
 			disturbed = true;
+			if (step.kind == Kind::DOWNLOAD && rng.Int(0, 1)) { // cut off
+				const auto &bytes = files.at(step.attachment_id).bytes;
+				return Answer(200, bytes.substr(0, bytes.size() / 2));
+			}
 			switch (rng.Int(0, 6)) {
 			case 0:
 				return None(Reply::Kind::LOST);
@@ -535,6 +625,8 @@ private:
 		case Kind::RIGHTS:
 			return Answer(200, std::string(R"({"permissions":{"ADMINISTER":{"havePermission":)") +
 			                       (token && administrator ? "true" : "false") + "}}}");
+		case Kind::DOWNLOAD:
+			return token ? Answer(200, files.at(step.attachment_id).bytes) : Answer(404, Refusal("Not found"));
 		case Kind::PROJECT:
 			return token || open_to_nobody ? Answer(200, R"({"id":")" + step.project_id + "\"}")
 			                               : Answer(404, Refusal("No project"));
@@ -572,7 +664,17 @@ private:
 						          R"(","errorMessage":"Oops )" + TOKEN + "\"}";
 						continue;
 					}
-					add(Shown(id));
+					const bool no_files = Chance(faults / 4);
+					disturbed = disturbed || no_files;
+					add(Shown(id, now, no_files));
+					if (step.kind == Kind::READ && changes[i].op == ChangeOp::UPLOAD) {
+						seen_files[id].clear();
+						for (auto &file : files) {
+							if (file.second.issue == id && file.second.shown <= now) {
+								seen_files[id].insert(file.first);
+							}
+						}
+					}
 				}
 			}
 			REQUIRE(!asked.empty());
@@ -590,7 +692,7 @@ private:
 			}
 			const size_t from = step.page_token.empty() ? 0 : std::stoul(step.page_token.substr(1));
 			for (size_t i = from; i < ids.size() && i < from + 3; i++) {
-				add(Shown(ids[i]));
+				add(Shown(ids[i], now));
 			}
 			return Answer(200, R"({"issues":[)" + list + "]," +
 			                       (from + 3 < ids.size()
@@ -615,8 +717,14 @@ private:
 		}
 	}
 
-	std::string Shown(const std::string &id) {
+	std::string Shown(const std::string &id, Millis now, bool no_files = false) {
 		const auto &issue = issues[id];
+		std::string attached;
+		for (auto &file : files) {
+			if (file.second.issue == id && file.second.shown <= now) {
+				attached += (attached.empty() ? "" : ",") + ShownFile(file.first);
+			}
+		}
 		std::string linked;
 		for (auto &link : links) {
 			if (link.from == id || link.to == id) {
@@ -627,10 +735,11 @@ private:
 				          R"(","key":"SUP-)" + other + "\"}}";
 			}
 		}
-		return R"({"id":")" + id + R"(","key":"SUP-)" + id + R"(","fields":{"issuelinks":[)" + linked +
-		       R"(],"project":{"id":")" + issue.project + R"(","key":"P)" + issue.project + R"("},"updated":"u)" +
-		       std::to_string(issue.updated) + R"(","status":{"id":")" + issue.status + R"(","name":"S)" +
-		       issue.status + R"("},"summary":")" + issue.summary + R"(","description":)" + Doc(issue.text) + "}" +
+		return R"({"id":")" + id + R"(","key":"SUP-)" + id + R"(","fields":{"attachment":)" +
+		       (no_files ? "null" : "[" + attached + "]") + R"(,"issuelinks":[)" + linked + R"(],"project":{"id":")" +
+		       issue.project + R"(","key":"P)" + issue.project + R"("},"updated":"u)" + std::to_string(issue.updated) +
+		       R"(","status":{"id":")" + issue.status + R"(","name":"S)" + issue.status + R"("},"summary":")" +
+		       issue.summary + R"(","description":)" + Doc(issue.text) + "}" +
 		       (issue.row ? R"(,"properties":{"duckdb-jira":{"commit":")" + COMMIT + R"(","row":)" +
 		                        std::to_string(issue.row) + "}}"
 		                  : "") +
@@ -641,6 +750,7 @@ private:
 	int faults, colleagues, stopping;
 	Millis lag;
 	bool cuts_headers, dying, open_to_nobody;
+	bool files_only = false;
 	bool token = true;
 	int next_id = 1000;
 	std::map<std::string, Millis> visible;
@@ -716,6 +826,7 @@ void PlayOne(Rng &rng) {
 	}
 	options.notify_users = rng.Int(0, 2) == 0;
 	options.max_retries = rng.Int(0, 3);
+	options.account_id = world.knows_account ? "me" : "";
 	options.redact = [](const std::string &text) {
 		auto out = text;
 		for (auto &secret : {TOKEN, EMAIL}) {
@@ -782,7 +893,8 @@ void PlayOne(Rng &rng) {
 				const auto &issue = world.issues[c.issue_id];
 				const bool text = c.op == ChangeOp::UPDATE && c.fields[0].id == "description";
 				const bool looks = c.op == ChangeOp::DELETE || c.op == ChangeOp::TRANSITION ||
-				                   c.op == ChangeOp::COMMENT || c.op == ChangeOp::LINK || text;
+				                   c.op == ChangeOp::COMMENT || c.op == ChangeOp::LINK || c.op == ChangeOp::UPLOAD ||
+				                   text;
 				REQUIRE(step.look_again == looks);
 				if (looks) {
 					REQUIRE((options.projects.ids.empty() || issue.project == "10000"));
@@ -791,6 +903,9 @@ void PlayOne(Rng &rng) {
 					const auto &other = world.issues[c.linked_id];
 					REQUIRE_FALSE(other.deleted);
 					REQUIRE((options.projects.ids.empty() || other.project == "10000"));
+				}
+				if (c.op == ChangeOp::UPLOAD) { // whatever PROJECTS says: customers may see it elsewhere
+					REQUIRE((issue.project == c.seen.project_id && !issue.deleted));
 				}
 				if (c.op == ChangeOp::TRANSITION) {
 					REQUIRE(issue.status == world.entitled[c.issue_id].first);
@@ -856,7 +971,12 @@ void PlayOne(Rng &rng) {
 			// Jira said yes and did nothing: that is seen by `updated`, unless a colleague moved it or nobody answers
 			const bool ignored = world.ignored[i] && (c.verification == Verification::DIFFERENT ||
 			                                          (c.op == ChangeOp::LINK && !c.error_message.empty()));
-			REQUIRE((world.made[i] || world.held[i] || already || ignored));
+			const bool there = c.op == ChangeOp::UPLOAD && world.IsThere(c);
+			REQUIRE((c.op != ChangeOp::UPLOAD || there));
+			REQUIRE((world.made[i] || world.held[i] || already || ignored || there));
+			for (size_t j = 0; there && j < i; j++) {
+				REQUIRE(changes[j].child_id != c.child_id);
+			}
 			if (c.op == ChangeOp::INSERT && !c.issue_id.empty() && c.verification != Verification::UNVERIFIABLE) {
 				REQUIRE(world.issues[c.issue_id].row == c.seq);
 				REQUIRE(c.key == "SUP-" + c.issue_id);
@@ -880,7 +1000,8 @@ void PlayOne(Rng &rng) {
 			REQUIRE((c.status != Status::APPLIED || c.verification != Verification::DIFFERENT));
 			// but the links of an issue that is gone: nobody can read them back
 			const bool gone = c.op == ChangeOp::LINK && world.DeletesAnEnd(changes, i);
-			REQUIRE((c.status != Status::APPLIED || c.verification != Verification::UNVERIFIABLE || gone));
+			const bool whose = c.op == ChangeOp::UPLOAD && !world.knows_account;
+			REQUIRE((c.status != Status::APPLIED || c.verification != Verification::UNVERIFIABLE || gone || whose));
 		}
 	}
 	INFO(all);

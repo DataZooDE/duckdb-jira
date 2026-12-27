@@ -53,6 +53,8 @@ SCOPES = (
     ("GET POST", rf"{API}/search(/jql)?", READ),
     ("POST", rf"{API}/(search/approximate-count|jql/parse|issue/bulkfetch|changelog/bulkfetch)", READ),
     ("GET", rf"{ISSUE}(/(comment|worklog|changelog|transitions))?", READ),
+    ("GET", rf"{API}/attachment/(content/)?[^/]+", READ),
+    ("POST", rf"{ISSUE}/attachments", WRITE),
     ("POST", rf"{API}/(issue|issue/bulk|issueLink)", WRITE),
     ("PUT DELETE", ISSUE, WRITE),
     ("POST", rf"{ISSUE}/(comment|worklog|transitions)", WRITE),

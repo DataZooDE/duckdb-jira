@@ -5,6 +5,7 @@ Werkzeug's own handler closes every connection (it discards whatever follows a r
 
 from __future__ import annotations
 
+import gzip
 import io
 
 from werkzeug.serving import WSGIRequestHandler, make_server
@@ -45,14 +46,23 @@ class KeepAliveHandler(WSGIRequestHandler):
             app_iter.close()
 
     def _answer(self, code: str, reason: str, headers, data: bytes, broken: bool) -> None:
+        # measured: a site packs the text of a file, and then nothing says how long it is
+        packed = not broken and any(k.lower() == "content-encoding" and v == "gzip" for k, v in headers)
+        if packed:
+            data = gzip.compress(data)
+            data = b"%x\r\n%b\r\n0\r\n\r\n" % (len(data), data)
         # not send_response: the app says what time it is, or says nothing
         self.log_request(int(code))
         self.send_response_only(int(code), reason)
         self.send_header("Server", self.version_string())
         for k, v in headers:
+            if broken and k.lower() == "content-encoding":
+                continue
             if k.lower() not in ("connection", "content-length") or (broken and k.lower() == "content-length"):
                 self.send_header(k, v)
-        if not broken and code != "204":
+        if packed:
+            self.send_header("Transfer-Encoding", "chunked")
+        elif not broken and code != "204":
             self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":

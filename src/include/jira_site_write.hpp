@@ -41,6 +41,9 @@ public:
 	//! A read: repeated like the reads of a scan. Never throws, like Write. The answer to Api().Myself() proves the
 	//! login by its text too, as a proxy can cut the header; if nobody asked before, it says who we are.
 	Reply Read(const Request &request, const datazoo::http::Canceller &canceller);
+	//! As Read, but the body of a 200 comes back as Jira sent it, byte for byte: it is a file, to be compared. It can
+	//! hold anything, so it must not be shown.
+	Reply Download(const Request &request, const datazoo::http::Canceller &canceller);
 	//! A change, with a time-out of 180 s, however it is marked: sent again by the library only after a 429 and if it
 	//! surely was not sent. With `look_again` not even then, and it does not wait for a pause of the site either: that
 	//! is NOT_SENT with retry_after. Once it is out, its answer is waited for, also after a cancel.
@@ -50,6 +53,9 @@ public:
 	//! `answer`: also the status and headers of an answer, for a caller that shows them.
 	Reply Write(const Request &request, const datazoo::http::Canceller &canceller, bool look_again,
 	            Response *answer = nullptr);
+
+	//! Whose login it is; empty if nobody asked while staging.
+	const std::string &AccountId() const;
 
 private:
 	struct State;

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "jira_site_api.hpp"
+#include "jira_upload.hpp"
 
 namespace duckdb {
 namespace jira {
@@ -23,6 +24,14 @@ public:
 	virtual Request Delete(const std::string &issue_id) const = 0;
 	virtual Request Comment(const std::string &issue_id, const std::string &body) const = 0;
 	virtual Request Worklog(const std::string &issue_id, const std::string &body, bool silent) const = 0;
+
+	//! One file. The request keeps the body alive; a repeat reads it from its start.
+	virtual Request Upload(const std::string &issue_id, std::shared_ptr<const UploadBody> body) const = 0;
+	//! Whether the site takes files, and how large one may be.
+	virtual Request UploadSettings() const = 0;
+	//! The bytes of a file, from the site itself: without redirect=false Jira names another host (J-193). More than
+	//! `max_bytes` is an error; 0 is an empty file.
+	virtual Request Download(const std::string &attachment_id, uint64_t max_bytes) const = 0;
 
 	virtual Request Link(const std::string &body) const = 0;
 

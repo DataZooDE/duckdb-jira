@@ -3,15 +3,17 @@
 
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "jira_columns.hpp"
+#include "jira_upload.hpp"
 
 namespace duckdb {
 namespace jira {
 
-enum class ChangeOp { INSERT, UPDATE, TRANSITION, DELETE, COMMENT, WORKLOG, LINK };
+enum class ChangeOp { INSERT, UPDATE, TRANSITION, DELETE, COMMENT, WORKLOG, LINK, UPLOAD };
 enum class ChangeStatus { PENDING, APPLIED, REJECTED, UNKNOWN, SKIPPED };
 enum class Verification { NONE, MATCHED, DIFFERENT, UNVERIFIABLE };
 enum class Mailed { NO, YES, NOT_KNOWN };
@@ -37,13 +39,16 @@ struct StagedChange {
 	size_t seq = 0; //!< from 1, unique in the COMMIT; also the row in the marker of a new issue, comment or worklog
 	size_t statement = 0; //!< creates of one statement share a request
 	ChangeOp op = ChangeOp::UPDATE;
-	std::string table;        //!< issues, comments, worklogs, links
+	std::string table;        //!< issues, comments, worklogs, links, uploads
 	std::string issue_id;     //!< of the issue it changes or adds to; of a new issue once it is known
 	std::string key, summary; //!< for texts and the log
-	std::string child_id;     //!< of the new comment, worklog or link, once it is known
+	std::string child_id;     //!< of the new comment, worklog, link or file, once it is known
 	//! Of a link: the other end, the type's name, and whether issue_id has its outward phrase ("blocks").
 	std::string linked_id, linked_key, link_type;
 	bool link_outward = true;
+	//! Of an upload. The content is shared, as it can be large.
+	std::string filename, media_type;
+	std::shared_ptr<const FileContent> content;
 	std::vector<SentField> fields;    //!< of a transition: only what is on its screen
 	std::string transition_id;        //!< empty: chosen at COMMIT, or the issue was in the wanted status already
 	std::string to_status_id;         //!< of a transition

@@ -56,6 +56,10 @@ public:
 	Response Send(ClientContext &context, const Request &request);
 	//! Send without the last sentence: any answer of the site comes back, whatever its status.
 	Response Ask(ClientContext &context, const Request &request);
+	//! Ask that also hands back why there is no answer, for a caller that can ask for less; `adjust` adds to the
+	//! policy.
+	datazoo::http::Outcome Try(ClientContext &context, const Request &request,
+	                           const std::function<void(datazoo::http::Policy &)> &adjust);
 	//! Kept for jira_metadata_ttl.
 	Myself Me(ClientContext &context, bool fresh = false);
 	//! The answer to Api().Myself(), for Me from now on. Throws like CheckAnswer.

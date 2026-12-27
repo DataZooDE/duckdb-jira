@@ -23,6 +23,7 @@ const duckdb::vector<jira::TableSpec> &jira::FixedTables() {
 		jira::AddCommentTables(out);
 		jira::AddChangelogTable(out);
 		jira::AddLinkTable(out);
+		jira::AddUploadTable(out);
 		return out;
 	}();
 	return tables;

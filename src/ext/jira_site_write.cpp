@@ -69,12 +69,15 @@ struct SiteWriter::State {
 	//! header, but if this change is refused again, no other one helps.
 	string refused_change;
 
-	enum class Way { READ, WRITE, LOOK_AGAIN };
+	enum class Way { READ, DOWNLOAD, WRITE, LOOK_AGAIN };
+	static bool Reads(Way way) {
+		return way == Way::READ || way == Way::DOWNLOAD;
+	}
 	Reply Send(const Request &request, const http::Canceller &canceller, Way way, Response *answer = nullptr);
 	Reply Try(Request request, const http::Canceller &canceller, Way way, bool &may_be_out, Response *answer);
 	bool Authorize(const string &refused, const http::Canceller &canceller, string &header, Reply &failed) const;
 	string WhyRefused(const Request &request, http::Response answer) const;
-	Reply Answered(const Request &request, http::Response &answer);
+	Reply Answered(const Request &request, http::Response &answer, Way way);
 	LoginVerdict Verdict(const Request &request, const http::Response &answer, const Reply &reply);
 };
 
@@ -99,17 +102,18 @@ LoginVerdict SiteWriter::State::Verdict(const Request &request, const http::Resp
 	return failed ? LoginVerdict::DEAD : LoginVerdict::NOT_KNOWN;
 }
 
-Reply SiteWriter::State::Answered(const Request &request, http::Response &answer) {
+Reply SiteWriter::State::Answered(const Request &request, http::Response &answer, Way way) {
 	Reply reply;
 	reply.kind = Reply::Kind::ANSWERED;
 	reply.http_status = answer.status;
-	if (answer.Header("content-type").find("json") != string::npos) {
+	const bool file = way == Way::DOWNLOAD && answer.status == 200;
+	if (!file && answer.Header("content-type").find("json") != string::npos) {
 		ReplaceHalfSurrogates(answer.body);
 		const auto start = answer.body.find_first_not_of(" \t\r\n");
 		reply.json = start != string::npos && (answer.body[start] == '{' || answer.body[start] == '[');
 	}
 	// an e-mail address can be a value there, and is compared with what was sent
-	reply.body = parts.bodies->Redact(std::move(answer.body));
+	reply.body = file ? std::move(answer.body) : parts.bodies->Redact(std::move(answer.body));
 	const auto pause = AskedPause(answer, http::Clock::System().UnixSeconds());
 	reply.retry_after = pause < 0 ? -1 : pause * 1000;
 	reply.for_one_issue = answer.Header("ratelimit-reason") == "jira-per-issue-on-write";
@@ -175,7 +179,7 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 	}
 	request.brief = true; // it does not wait for the streams of a scan
 	auto policy = RetryPolicy(parts.limits, parts.traffic, http::Clock::System());
-	if (way != Way::READ) {
+	if (!Reads(way)) {
 		request.repeat = http::Repeat::NOT_PROCESSED_ONLY; // whatever the caller thinks: never twice
 		request.leave_when_stopped = false;
 	}
@@ -210,9 +214,9 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 	http::Attempt attempt;
 	while (true) {
 		GivenHeader login(*parts.login, header);
-		http::Exchange exchange({way == Way::READ ? *parts.reads : *parts.writes, parts.pool, parts.traffic->governor,
-		                         http::Clock::System()},
-		                        request, stopping, policy, &login);
+		http::Exchange exchange(
+		    {Reads(way) ? *parts.reads : *parts.writes, parts.pool, parts.traffic->governor, http::Clock::System()},
+		    request, stopping, policy, &login);
 		may_be_out = true;
 		attempt = exchange.Run().attempt;
 		if (!attempt.Answered()) {
@@ -220,14 +224,14 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 		}
 		auto &response = attempt.response;
 		const auto kind = KindOf401(response);
-		const auto change = way == Way::READ ? string() : request.method + " " + request.target;
+		const auto change = Reads(way) ? string() : request.method + " " + request.target;
 		const bool may_renew = header != replacement && (change.empty() || change != refused_change);
 		Reply why; // `stop` and what belongs to it
 		if (kind == Unauthorized::SCOPE) {
 			may_be_out = false; // it did not run (RFC 9110, 15.5.2)
 			why.stop = why.cause = WhyRefused(request, response);
 			why.next.when = " after that"; // the reason ends with what is to be done about the scope
-		} else if (may_renew && (way == Way::READ ? ReadWantsNewToken(response) : kind == Unauthorized::TOKEN)) {
+		} else if (may_renew && (Reads(way) ? ReadWantsNewToken(response) : kind == Unauthorized::TOKEN)) {
 			may_be_out = false;
 			string next;
 			if (!Authorize(header, stopping, next, failed)) {
@@ -248,7 +252,7 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 			answer->status = response.status;
 			answer->headers = response.headers;
 		}
-		auto reply = Answered(request, response);
+		auto reply = Answered(request, response, way);
 		if (!why.stop.empty()) {
 			reply.stop = why.stop;
 			reply.next = why.next;
@@ -256,7 +260,7 @@ Reply SiteWriter::State::Try(Request request, const http::Canceller &canceller, 
 		}
 		if (reply.http_status != 401 && reply.login != LoginVerdict::DEAD && (reply.json || reply.http_status == 204)) {
 			replacement.clear();
-			if (way != Way::READ) {
+			if (!Reads(way)) {
 				refused_change.clear();
 			}
 		}
@@ -297,6 +301,14 @@ SiteWriter::~SiteWriter() = default;
 
 Reply SiteWriter::Read(const Request &request, const http::Canceller &canceller) {
 	return state->Send(request, canceller, State::Way::READ);
+}
+
+Reply SiteWriter::Download(const Request &request, const http::Canceller &canceller) {
+	return state->Send(request, canceller, State::Way::DOWNLOAD);
+}
+
+const std::string &SiteWriter::AccountId() const {
+	return state->parts.account_id;
 }
 
 Reply SiteWriter::Write(const Request &request, const http::Canceller &canceller, bool look_again, Response *answer) {

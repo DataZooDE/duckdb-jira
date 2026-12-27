@@ -28,6 +28,31 @@ TEST_CASE("the id stands in brackets for custom fields only", "[error]") {
 	                                  "Story Points (customfield_10016): Operation value must be a number x: y");
 }
 
+TEST_CASE("what cannot be seen, or turns the text around, is in no error text", "[error]") {
+	const std::string turned = "a\xE2\x80\xAEgpj.b"; // U+202E
+	CHECK(OneLine(turned) == "a gpj.b");
+	CHECK(OneLine("a\xC2\x85"
+	              "b\xC2\x9B"
+	              "c\xE2\x80\xA8"
+	              "d\xE2\x81\xA6"
+	              "e\xE2\x81\xA9") == "a b c d e"); // U+0085, U+009B, U+2028, U+2066, U+2069
+	CHECK(OneLine("Gr\xC3\xBC\xC3\x9F"
+	              "e\xC2\xA0\xF0\x9F\x94\xA7") == "Gr\xC3\xBC\xC3\x9F"
+	                                               "e\xC2\xA0\xF0\x9F\x94\xA7");
+
+	CHECK(Shown(turned) == "'agpj.b'");
+	CHECK(Shown("evil\x1B[2J\r\n\xC2\x9B.xml") == "'evil[2J.xml'");
+	CHECK(Shown("it's \xC3\xBC.xml") == "'it's \xC3\xBC.xml'");
+	CHECK(Shown("") == "''");
+	CHECK(Shown("a\xFFz") == "'a'"); // not UTF-8: up to there
+	std::string hundred;
+	for (int i = 0; i < 100; i++) {
+		hundred += "\xC3\xBC";
+	}
+	CHECK(Shown(hundred) == "'" + hundred + "'");
+	CHECK(Shown(hundred + "x") == "'" + hundred + "...'");
+}
+
 TEST_CASE("a message that Jira gives twice is shown once", "[error]") {
 	auto e = ParseError(
 	    400,
@@ -41,6 +66,11 @@ TEST_CASE("other shapes of errors", "[error]") {
 	      "invalid_grant: Token expired");
 	CHECK(DescribeError(ParseError(400, R"(["You are requesting to load too many issues.",5,"Second."])")) ==
 	      "You are requesting to load too many issues. Second."); // issue/bulkfetch
+	CHECK(DescribeError(ParseError(413, R"({"type":"about:blank","title":"Payload Too Large","status":413,)"
+	                                    R"("detail":"Maximum upload size exceeded"})")) ==
+	      "Payload Too Large: Maximum upload size exceeded"); // application/problem+json
+	CHECK(DescribeError(ParseError(404, R"({"title":"Not Found"})")) == "Not Found");
+	CHECK(DescribeError(ParseError(404, R"({"title":7,"detail":"No such file"})")) == "No such file");
 	CHECK(DescribeError(ParseError(500, "")) == "status 500 with an empty body");
 	CHECK(DescribeError(ParseError(500, "{}")) == "status 500 without a message");
 	CHECK(DescribeError(ParseError(400, R"({"errorMessages":[],"errors":{}})")) == "status 400 without a message");

@@ -50,6 +50,7 @@ UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 MAX_JQL = 20000
 MAX_BULK = 50
 MAX_IDS = 1000
+MAX_UPLOAD = 8 << 20  # bytes of the files of one request
 
 
 class Forbidden(Exception):
@@ -67,6 +68,7 @@ class Guard:
     project: str
     run_label: str
     issues: set[str] = field(default_factory=set)  # ids and keys that this run created
+    attachments: set[str] = field(default_factory=set)  # ids of files that this run uploaded
     strict: bool = False
     project_id: str | None = None
     listed: set[str] = field(default_factory=set)  # ids and keys that a search has shown
@@ -86,6 +88,14 @@ class Guard:
     # ---------------------------------------------------------------- decide
     def check(self, method: str, path: str, params: dict[str, Any], body: Any) -> None:
         self.admit(method, path, params, body)
+
+    def check_upload(self, path: str, files: list[tuple[str, bytes]]) -> None:
+        """Files go to an issue of this run and nowhere else."""
+        m = re.fullmatch(rf"{API}/issue/([^/]+)/attachments", path)
+        if not m or m.group(1) not in self.issues:
+            self._refuse("files go to issues of this run only")
+        if not files or sum(len(content) for _, content in files) > MAX_UPLOAD:
+            self._refuse("no file, or too many bytes for a test")
 
     def admit(self, method: str, path: str, params: dict[str, Any], body: Any) -> tuple[dict[str, Any], Any]:
         """The parameters and body to send, or Forbidden. In strict mode the JQL is the one that the guard wrote."""
@@ -251,6 +261,10 @@ class Guard:
     # ---------------------------------------------------------------- the contract suite
     def _contract(self, method: str, path: str, params: dict[str, Any], body: dict[str, Any]) -> bool:
         if method == "GET":
+            if path == f"{API}/attachment/meta":
+                return True
+            if m := re.fullmatch(rf"{API}/attachment/(?:content/)?(\d+)", path):
+                return m.group(1) in self.attachments
             if re.fullmatch(CONFIGURATION, path) or re.fullmatch(rf"{AGILE}/board/\d+/sprint", path):
                 return True
             if path == f"{AGILE}/board":
@@ -320,6 +334,12 @@ class Guard:
 
         mine = (self.project, self.project_id)
         if method == "GET":
+            if m := re.fullmatch(rf"{API}/attachment/content/(\d+)", path):
+                takes("redirect")  # the other way is a redirect to another host
+                return params.get("redirect") == "false" and m.group(1) in self.attachments
+            if m := re.fullmatch(rf"{API}/attachment/(meta|\d+)", path):
+                takes()
+                return m.group(1) == "meta" or m.group(1) in self.attachments
             if re.fullmatch(CONFIGURATION, path):
                 takes()
                 return True
@@ -435,7 +455,12 @@ class Guard:
 
     # ---------------------------------------------------------------- learn
     def learn(self, method: str, path: str, params: dict[str, Any], body: Any, status: int, answer: Any) -> None:
-        """What the answer to an admitted request shows. Only a create makes issues this run's own."""
+        """What the answer to an admitted request shows. Only a create makes issues this run's own, and only an upload or
+        an issue of this run shows files that are."""
+        if method == "POST" and re.fullmatch(rf"{API}/issue/[^/]+/attachments", path):
+            if status == 200 and isinstance(answer, list):
+                self.attachments |= {str(a["id"]) for a in answer}
+            return
         if not isinstance(answer, dict):
             return
         if method == "POST" and path == f"{API}/issue/bulk" and status in (200, 201, 400):
@@ -456,6 +481,7 @@ class Guard:
                 seen = str(issue.get("id"))  # the key of an issue that was asked for by id
                 if seen in self.issues:
                     self.issues |= _names(issue)
+                    self.attachments |= {str(a["id"]) for a in (issue.get("fields") or {}).get("attachment") or []}
                 elif seen in self.listed:
                     self.listed |= _names(issue)
         elif path == f"{API}/changelog/bulkfetch":

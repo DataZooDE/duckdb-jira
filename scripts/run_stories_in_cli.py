@@ -110,7 +110,9 @@ def run(cli: str, extension: str, records: list[Record]) -> list[tuple[str, str]
                               env=os.environ | {"HOME": home}, timeout=600)
     parts = []
     for stream in (done.stdout, done.stderr):
-        cut = re.split(rf"^{MARK}\d+\n", stream, flags=re.M)
+        # not only at the start of a line: DuckDB 2.0 ends a warning, as of COPY ... PARTITION_BY, with a colour code and no
+        # newline
+        cut = re.split(rf"{MARK}\d+\n", stream)
         if len(cut) != len(records) + 2:
             raise ValueError(f"the CLI stopped early (exit code {done.returncode}): {done.stderr[-2000:]}")
         parts.append(cut)

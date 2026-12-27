@@ -124,6 +124,7 @@ TEST_CASE("an id in a path is data, never a path", "[site_api]") {
 		CHECK_THROWS_AS(api->Sprints(bad, 0), std::invalid_argument);
 		CHECK_THROWS_AS(api->OfIssue(bad, true, 0), std::invalid_argument);
 		CHECK_THROWS_AS(api->OfIssue(bad, false, 0), std::invalid_argument);
+		CHECK_THROWS_AS(api->AttachmentContent(bad), std::invalid_argument);
 	}
 	CHECK_THROWS_AS(api->OfIssue(std::string("1\0", 2), true, 0), std::invalid_argument);
 }
@@ -229,6 +230,7 @@ TEST_CASE("on the gateway every request has the prefix before its path", "[site_
 	    {api->OfIssue("1", true, 0), plain->OfIssue("1", true, 0)},
 	    {api->Changelogs({"1"}, {}, ""), plain->Changelogs({"1"}, {}, "")},
 	    {api->ProjectsToBrowse(0), plain->ProjectsToBrowse(0)},
+	    {api->AttachmentContent("1"), plain->AttachmentContent("1")},
 	    {api->Raw("DELETE", "/rest/api/3/issue/1", ""), plain->Raw("DELETE", "/rest/api/3/issue/1", "")},
 	};
 	for (auto &pair : pairs) {
@@ -244,4 +246,12 @@ TEST_CASE("on the gateway every request has the prefix before its path", "[site_
 	// without its slash a path would go on in the cloud id
 	CHECK_THROWS_AS(api->Raw("GET", "0/rest/api/3/myself", ""), std::invalid_argument);
 	CHECK_THROWS_AS(api->Raw("GET", "", ""), std::invalid_argument);
+}
+
+TEST_CASE("the bytes of a file come from the site itself", "[site_api]") {
+	const auto request = Api()->AttachmentContent("10001");
+	CHECK(request.method == "GET");
+	CHECK(request.target == "/rest/api/3/attachment/content/10001?redirect=false");
+	CHECK(request.repeat == Repeat::SAFE);
+	ValidateRequest(request);
 }

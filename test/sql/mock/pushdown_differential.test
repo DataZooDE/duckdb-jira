@@ -7028,7 +7028,7 @@ INSERT INTO results SELECT 506, 'user_id', sent(), (SELECT count(*) FROM copy_j 
 
 # every column of issues has filters
 query T
-SELECT column_name FROM (DESCRIBE j.issues) WHERE column_name NOT IN ('id', 'key', 'project', 'parent', 'labels', 'issue_type', 'status', 'priority', 'resolution', 'assignee', 'reporter', 'creator', 'reviewer', 'customer_tier', 'severity_10035', 'components', 'fix_versions', 'affects_versions', 'regions', 'sprint', 'summary', 'description', 'environment', 'root_cause', 'kuehlmittel_typ', 'created', 'status_category_changed', 'updated', 'resolved', 'promised_at', 'due_date', 'go_live', 'story_points', 'severity_10036', 'old_points', 'time_spent', 'issue_links', 'subtasks');
+SELECT column_name FROM (DESCRIBE j.issues) WHERE column_name NOT IN ('id', 'key', 'project', 'parent', 'labels', 'issue_type', 'status', 'priority', 'resolution', 'assignee', 'reporter', 'creator', 'reviewer', 'customer_tier', 'severity_10035', 'components', 'fix_versions', 'affects_versions', 'regions', 'sprint', 'summary', 'description', 'environment', 'root_cause', 'kuehlmittel_typ', 'created', 'status_category_changed', 'updated', 'resolved', 'promised_at', 'due_date', 'go_live', 'story_points', 'severity_10036', 'old_points', 'time_spent', 'issue_links', 'subtasks', 'attachment');
 ----
 
 # the same rows with and without pushdown; the case's number is in the comment above it

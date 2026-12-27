@@ -293,3 +293,80 @@ def test_what_answers_teach(strict):
     strict.learn("POST", f"{API}/search/jql", {}, {"jql": jql}, 400, {"issues": [{"id": "10099"}]})
     with pytest.raises(Forbidden):
         strict.admit("GET", f"{API}/issue/10099", {}, None)
+
+
+# ---------------------------------------------------------------- files
+@pytest.mark.parametrize("path, files", [
+    (f"{API}/issue/99/attachments", [("a.txt", b"x")]),  # not an issue of this run
+    (f"{API}/issue/OTHER-1/attachments", [("a.txt", b"x")]),
+    (f"{API}/issue/10001/attachments/", [("a.txt", b"x")]),
+    (f"{API}/issue/10001/comment", [("a.txt", b"x")]),
+    (f"{API}/issue/10001/attachments", []),
+    (f"{API}/issue/10001/attachments", [("a.txt", b"x" * (8 << 20) + b"x")]),
+])
+def test_files_go_to_issues_of_the_run_only(path, files):
+    with pytest.raises(Forbidden):
+        files_guard().check_upload(path, files)
+
+
+def test_a_file_for_an_issue_of_the_run():
+    files_guard().check_upload(f"{API}/issue/10001/attachments", [("a.txt", b"x"), ("b.txt", b"")])
+
+
+def test_only_files_of_the_run_are_read():
+    g = files_guard()
+    for path in (f"{API}/attachment/content/7", f"{API}/attachment/7"):
+        with pytest.raises(Forbidden):
+            g.check("GET", path, {}, None)
+        g.attachments.add("7")
+        g.check("GET", path, {}, None)
+        for method in ("DELETE", "PUT", "POST"):
+            with pytest.raises(Forbidden):
+                g.check(method, path, {}, None)
+        g.attachments.clear()
+    g.check("GET", f"{API}/attachment/meta", {}, None)
+
+
+@pytest.mark.parametrize("path, params", [
+    (f"{API}/attachment/content/7", {}), (f"{API}/attachment/content/7", {"redirect": "true"}),
+    (f"{API}/attachment/content/7", {"redirect": "false", "x": "1"}), (f"{API}/attachment/content/8", {"redirect": "false"}),
+    (f"{API}/attachment/8", {}), (f"{API}/attachment/7", {"redirect": "false"}), (f"{API}/attachment/thumbnail/7", {}),
+])
+def test_the_proxy_downloads_only_files_of_the_run_and_without_a_redirect(path, params):
+    g = files_guard()
+    g.strict = True
+    g.attachments.add("7")
+    with pytest.raises(Forbidden):
+        g.admit("GET", path, params, None)
+
+
+def test_what_the_proxy_may_ask_of_files():
+    g = files_guard()
+    g.strict = True
+    g.attachments.add("7")
+    g.admit("GET", f"{API}/attachment/content/7", {"redirect": "false"}, None)
+    g.admit("GET", f"{API}/attachment/7", {}, None)
+    g.admit("GET", f"{API}/attachment/meta", {}, None)
+    for method, path in (("DELETE", f"{API}/attachment/7"), ("POST", f"{API}/issue/10001/attachments")):
+        with pytest.raises(Forbidden):  # an upload is no JSON request: check_upload decides on it
+            g.admit(method, path, {}, {} if method == "POST" else None)
+
+
+def test_which_files_an_answer_makes_the_runs_own():
+    g = files_guard()
+    g.strict = True
+    g.listed |= {"10002"}
+    g.learn("POST", f"{API}/issue/10001/attachments", {}, None, 200, [{"id": "1"}, {"id": "2"}])
+    g.learn("POST", f"{API}/issue/10001/attachments", {}, None, 413, [{"id": "3"}])
+    g.learn("POST", f"{API}/issue/bulkfetch", {}, {}, 200, {"issues": [
+        {"id": "10001", "fields": {"attachment": [{"id": "4"}]}},
+        {"id": "10002", "fields": {"attachment": [{"id": "5"}]}}]})  # listed, not of the run
+    g.learn("POST", f"{API}/search/jql", {}, {"jql": "x"}, 200, {"issues": [
+        {"id": "10002", "fields": {"attachment": [{"id": "6"}]}}]})
+    assert g.attachments == {"1", "2", "4"}
+
+
+def files_guard() -> Guard:
+    g = Guard("DUCKT", "run-1")
+    g.issues |= {"10001", "DUCKT-1"}
+    return g

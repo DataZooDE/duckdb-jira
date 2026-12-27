@@ -12,6 +12,8 @@ namespace jira {
 namespace {
 
 const char *const API = "/rest/api/3";
+//! A refusal is longer than a small file, and has to arrive all the same.
+const uint64_t ROOM_FOR_A_REFUSAL = 64 * 1024;
 
 //! An issue as a part of a path: an id or a key, nothing else.
 std::string Issue(const std::string &id_or_key) {
@@ -26,6 +28,14 @@ std::string ProjectId(const std::string &id) {
 	uint64_t number;
 	if (!ParseIssueId(id, number)) {
 		throw std::invalid_argument("jira: not the id of a project");
+	}
+	return id;
+}
+
+std::string AttachmentId(const std::string &id) {
+	uint64_t number;
+	if (!ParseIssueId(id, number)) { // the same kind of number
+		throw std::invalid_argument("jira: not the id of an attachment");
 	}
 	return id;
 }
@@ -57,6 +67,27 @@ public:
 	}
 	Request Worklog(const std::string &issue_id, const std::string &body, bool silent) const override {
 		return Send("POST", "/issue/" + Issue(issue_id) + "/worklog" + Silently(silent, "?notifyUsers=false"), body);
+	}
+
+	Request Upload(const std::string &issue_id, std::shared_ptr<const UploadBody> body) const override {
+		auto request = Send("POST", "/issue/" + Issue(issue_id) + "/attachments", "");
+		request.headers.push_back({"X-Atlassian-Token", "no-check"}); // Jira refuses files without it (J-198)
+		request.content_type = body->ContentType();
+		request.body_source_bytes = body->Size();
+		request.body_source = [body](uint64_t offset, char *data, size_t size) {
+			return body->Read(offset, data, size);
+		};
+		datazoo::http::ValidateRequest(request);
+		return request;
+	}
+
+	Request UploadSettings() const override {
+		return Send("GET", "/attachment/meta", "");
+	}
+	Request Download(const std::string &attachment_id, uint64_t max_bytes) const override {
+		auto request = Send("GET", "/attachment/content/" + AttachmentId(attachment_id) + "?redirect=false", "");
+		request.max_body_bytes = std::max<uint64_t>(max_bytes, ROOM_FOR_A_REFUSAL);
+		return request;
 	}
 
 	Request Link(const std::string &body) const override {

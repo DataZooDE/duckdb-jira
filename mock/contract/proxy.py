@@ -33,9 +33,10 @@ import httpx
 sys.path[:0] = [p for p in (os.path.dirname(__file__), os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
                 if p not in sys.path]
 
-from guard import (AGILE, API, APP, APP_SECRET, AUTHORIZE, LABEL, LOOPBACK, MADE_UP, RESOURCES, TENANT, TOKEN,  # noqa: E402
-                   UUID, Forbidden, Guard, servers_of)
+from guard import (AGILE, API, APP, APP_SECRET, AUTHORIZE, LABEL, LOOPBACK, MADE_UP, MAX_UPLOAD, RESOURCES,  # noqa: E402
+                   TENANT, TOKEN, UUID, Forbidden, Guard, servers_of)
 from jira_site import CannotCleanUp, credentials as site_credentials  # noqa: E402
+from mock_jira.multipart import parts  # noqa: E402
 
 PLACEHOLDER = "story-login"
 STORY_EMAIL = "story@example.com"
@@ -46,11 +47,15 @@ NOT_LOGGED_IN = b"Client must be authenticated to access this resource."  # to a
 PROJECT_MEMBERS = ("self", "id", "key", "name", "projectTypeKey", "simplified", "style", "archived")
 PASSED_ON = re.compile(r"retry-after|x-ratelimit-.*|ratelimit-.*|x-seraph-loginreason|x-aaccountid")
 BULKFETCHES = (f"{API}/issue/bulkfetch", f"{API}/changelog/bulkfetch")
+UPLOAD = re.compile(rf"{API}/issue/[^/]+/attachments")
+DOWNLOAD = re.compile(rf"{API}/attachment/content/\d+")
+UPLOAD_PATH = re.compile(rf"(/ex/jira/[^/]+)?{UPLOAD.pattern}")  # as it arrives, also through the gateway
+FILE_HEADERS = ("content-type", "content-disposition", "accept-ranges")  # of a download
 # the words of a path that may be written to the log; everything else in a path is replaced
 WORDS = {"rest", "api", "agile", "latest", "1.0", "3", "issue", "search", "jql", "bulk", "bulkfetch", "changelog", "comment",
          "worklog", "transitions", "approximate-count", "parse", "project", "versions", "version", "components", "statuses",
          "board", "sprint", "myself", "serverInfo", "field", "status", "priority", "resolution", "issuetype", "users",
-         "mypermissions", "watchers", "ex", "jira", "oauth", "token", "accessible-resources", "authorize", "_edge", "tenant_info"}
+         "mypermissions", "watchers", "attachments", "attachment", "content", "meta", "ex", "jira", "oauth", "token", "accessible-resources", "authorize", "_edge", "tenant_info"}
 
 
 @dataclass
@@ -58,6 +63,14 @@ class Answer:
     status: int
     content: bytes = b""
     headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Upload:
+    """The body of an upload goes on as it came, so that the site reads the names and heads that the client wrote."""
+    content_type: str
+    raw: bytes
+    check: str | None  # X-Atlassian-Token, only if the client sent it
 
 
 @dataclass(frozen=True)
@@ -142,6 +155,16 @@ def read_body(method: str, raw: bytes) -> dict[str, Any] | None:
     if not isinstance(body, dict):
         raise Refused("the body is not a JSON object")
     return body
+
+
+def read_upload(raw: bytes, sent: dict[str, list[str]]) -> tuple[Upload, list[tuple[str, bytes]]]:
+    types, checks = sent.get("Content-Type") or [], sent.get("X-Atlassian-Token") or []
+    if len(types) != 1 or len(checks) > 1:
+        raise Refused("an upload has one type and at most one check")
+    found = parts(types[0], raw)
+    if not found or any(p.name != "file" or p.filename is None for p in found):
+        raise Refused("this is not how files are uploaded")
+    return Upload(types[0], raw, checks[0] if checks else None), [(p.filename, p.content) for p in found]
 
 
 class Proxy:
@@ -237,24 +260,27 @@ class Proxy:
         return env | ({"JIRA_STORY_POINTS_FIELD": self.points_field} if self.points_field else {})
 
     # ---------------------------------------------------------------- one request
-    def handle(self, method: str, target: str, authorization: list[str], raw: bytes) -> Answer:
+    def handle(self, method: str, target: str, authorization: list[str], raw: bytes,
+               sent: dict[str, list[str]] | None = None) -> Answer:
+        """sent: the headers that matter to an upload."""
         with self._gate:
             if self._closed:
                 self._log(f"refused after the clean-up: {shape(target)}")
                 return message(503, "proxy: refused, not sent: the run is over and was cleaned up")
             self._running += 1
         try:
-            return self._handle(method, target, authorization, raw)
+            return self._handle(method, target, authorization, raw, sent or {})
         finally:
             with self._gate:
                 self._running -= 1
                 self._gate.notify_all()
 
-    def _handle(self, method: str, target: str, authorization: list[str], raw: bytes) -> Answer:
+    def _handle(self, method: str, target: str, authorization: list[str], raw: bytes,
+                sent: dict[str, list[str]]) -> Answer:
         name = method if method in ("GET", "POST", "PUT", "DELETE") else "OTHER"
         where = f"{name} {shape(target)}"
         try:
-            answer = self._forward(method, target, authorization, raw)
+            answer = self._forward(method, target, authorization, raw, sent)
         except (Refused, Forbidden) as e:
             reason = str(e)
             self._log(f"refused {where}: {'not allowed' if '/' in reason else reason}")
@@ -268,12 +294,14 @@ class Proxy:
         self._log(f"{where} -> {answer.status}")
         return answer
 
-    def _forward(self, method: str, target: str, authorization: list[str], raw: bytes) -> Answer:
+    def _forward(self, method: str, target: str, authorization: list[str], raw: bytes,
+                 sent: dict[str, list[str]]) -> Answer:
         path, _, query = target.partition("?")
         if "#" in target or not path.startswith("/"):
             raise Refused("the address is not a plain path")
         params = read_params(query)
-        body = read_body(method, raw)
+        upload = method == "POST" and bool(UPLOAD_PATH.fullmatch(path))
+        body, files = read_upload(raw, sent) if upload else (read_body(method, raw), [])
         if len(authorization) > 1:
             raise Refused("two logins")
         gateway = path.startswith("/ex/")
@@ -286,7 +314,12 @@ class Proxy:
                 raise Refused("this is not the gateway of the test site")
             path = path[len(self.guard.gateway):]
         with self._rules:
-            params, body = self.guard.admit(method, path, params, body)
+            if not upload:
+                params, body = self.guard.admit(method, path, params, body)
+            elif params:
+                raise Refused("an upload takes no parameters")
+            else:
+                self.guard.check_upload(path, files)
         login = self._bearer(authorization) if gateway else self._client_login(authorization)
         if (method, path) == ("GET", f"{API}/project/search"):
             return self._projects(params, login)
@@ -404,7 +437,13 @@ class Proxy:
         if self.host in LOOPBACK and url.endswith(TOKEN):
             headers["X-Mock-Strict"] = "false"  # the mock does not know the parameters that a probe tries out
         content = None
-        if body is not None:
+        if DOWNLOAD.search(url.partition("?")[0]):
+            headers["Accept"] = "*/*"
+        if isinstance(body, Upload):
+            content, headers["Content-Type"] = body.raw, body.content_type
+            if body.check is not None:  # never added by the proxy
+                headers["X-Atlassian-Token"] = body.check
+        elif body is not None:
             content, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
         with self._slots, self._http.stream(method, url, content=content, headers=headers) as r:
             data = bytearray()
@@ -496,6 +535,9 @@ class Proxy:
         headers = {k: v for k, v in r.headers.items() if PASSED_ON.fullmatch(k.lower())}
         if 300 <= r.status_code < 400:
             return message(502, "proxy: the site answered with a redirect, which is not followed")
+        if method == "GET" and DOWNLOAD.fullmatch(path) and r.status_code in (200, 206):  # bytes of the run's own file
+            return Answer(r.status_code, r.content,
+                          headers | {k: v for k, v in r.headers.items() if k.lower() in FILE_HEADERS})
         if not r.content:
             return Answer(r.status_code, b"", headers)
         if r.status_code == 401 and r.content.strip() == NOT_LOGGED_IN:
@@ -589,7 +631,7 @@ class Proxy:
         """A request of the proxy that changes something: through the same rules as a client's."""
         target = path + ("?" + urlencode(params) if params else "")
         login = "Basic " + base64.b64encode(f"{STORY_EMAIL}:{PLACEHOLDER}".encode()).decode()
-        a = self._handle(method, target, [login], b"" if body is None else json.dumps(body).encode())
+        a = self._handle(method, target, [login], b"" if body is None else json.dumps(body).encode(), {})
         return a.status, json.loads(a.content) if a.content else None
 
     def _new(self, summary: str, issuetype: str, labels: tuple[str, ...] = (), **more: Any) -> str:
@@ -756,7 +798,8 @@ class _Handler(BaseHTTPRequestHandler):
                 or (lengths and not re.fullmatch(r"[0-9]{1,12}", lengths[0].strip()))):
             return self._reply(message(400, "proxy: refused, not sent: the length of the body is in doubt"), close=True)
         length = int(lengths[0]) if lengths else 0
-        if length > MAX_BODY:
+        upload = self.command == "POST" and UPLOAD_PATH.fullmatch(target.partition("?")[0])
+        if length > (MAX_UPLOAD + (64 << 10) if upload else MAX_BODY):
             return self._reply(message(413, "proxy: refused, not sent: the body is too large"), close=True)
         raw = self.rfile.read(length)
         if len(raw) != length:
@@ -764,13 +807,14 @@ class _Handler(BaseHTTPRequestHandler):
         own = f":{self.server.server_address[1]}"
         if self.headers.get_all("Host") not in (["127.0.0.1" + own], ["localhost" + own]):
             return self._reply(message(403, "proxy: refused, not sent: this is not the proxy's address"), close=True)
-        self._reply(self.server.proxy.handle(self.command, target, self.headers.get_all("Authorization") or [], raw))
+        sent = {name: self.headers.get_all(name) or [] for name in ("Content-Type", "X-Atlassian-Token")}
+        self._reply(self.server.proxy.handle(self.command, target, self.headers.get_all("Authorization") or [], raw, sent))
 
     def _reply(self, a: Answer, close: bool = False) -> None:
         self.send_response(a.status)
         for name, value in a.headers.items():
             self.send_header(name, value)
-        if a.content:
+        if a.content and not any(name.lower() == "content-type" for name in a.headers):
             self.send_header("Content-Type", "application/json;charset=UTF-8")
         if a.status != 204:
             self.send_header("Content-Length", str(len(a.content)))

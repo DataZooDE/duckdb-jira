@@ -1,7 +1,9 @@
-// The tables comments and worklogs. Jira lists neither for a site: the issues are listed first, and a block of issues
-// brings the few comments that Jira puts into each. If an issue has more, all of them are read from its own list.
+// The tables comments, worklogs and attachments. Jira lists none of them for a site: the issues are listed first, and a
+// block of issues brings the few comments that Jira puts into each. If an issue has more, all of them are read from its
+// own list. Its files come all at once (J-195).
 #include "jira_register.hpp"
 
+#include "jira_attachments.hpp"
 #include "jira_decode.hpp"
 #include "jira_error.hpp"
 #include "jira_issue_fetch.hpp"
@@ -30,11 +32,11 @@ using http::PageStep;
 //! How often the list of one issue is begun, if comments are deleted while it is read.
 constexpr int MOST_BEGINNINGS = 4;
 
-// ------------------------------------------------------------------ the two tables
+// ------------------------------------------------------------------ the three tables
 
 struct Column {
 	//! MEMBER: a value of the comment that DecodeField can read.
-	enum class From { ISSUE_ID, ISSUE_KEY, PROJECT_KEY, MEMBER, SECONDS, VISIBILITY };
+	enum class From { ISSUE_ID, ISSUE_KEY, PROJECT_KEY, MEMBER, WHOLE, VISIBILITY };
 	string name;
 	From from;
 	const char *member; //!< of the comment, in Jira's JSON
@@ -45,6 +47,7 @@ struct ChildTable {
 	string name;       // also of the member that is the list
 	const char *field; // of the issue
 	vector<Column> columns;
+	bool complete = false; //!< the list inside an issue is all of it, a plain list without a total
 };
 
 const ChildTable &Comments() {
@@ -76,15 +79,32 @@ const ChildTable &Worklogs() {
 	                                {"update_author", From::MEMBER, "updateAuthor", FieldKind::USER},
 	                                {"comment", From::MEMBER, "comment", FieldKind::RICH_TEXT},
 	                                {"started", From::MEMBER, "started", FieldKind::TIMESTAMP},
-	                                {"time_spent_seconds", From::SECONDS, "timeSpentSeconds", FieldKind::NUMBER},
+	                                {"time_spent_seconds", From::WHOLE, "timeSpentSeconds", FieldKind::NUMBER},
 	                                {"created", From::MEMBER, "created", FieldKind::TIMESTAMP},
 	                                {"updated", From::MEMBER, "updated", FieldKind::TIMESTAMP}}};
 	return table;
 }
 
+const ChildTable &Attachments() {
+	using From = Column::From;
+	static const ChildTable table {"attachments",
+	                               "attachment",
+	                               {{"id", From::MEMBER, "id", FieldKind::TEXT},
+	                                {"issue_id", From::ISSUE_ID, "", FieldKind::TEXT},
+	                                {"issue_key", From::ISSUE_KEY, "", FieldKind::TEXT},
+	                                {"project_key", From::PROJECT_KEY, "", FieldKind::TEXT},
+	                                {"filename", From::MEMBER, "filename", FieldKind::TEXT},
+	                                {"mime_type", From::MEMBER, "mimeType", FieldKind::TEXT},
+	                                {"size", From::WHOLE, "size", FieldKind::NUMBER},
+	                                {"author", From::MEMBER, "author", FieldKind::USER},
+	                                {"created", From::MEMBER, "created", FieldKind::TIMESTAMP}},
+	                               true};
+	return table;
+}
+
 LogicalType TypeOf(const Column &column) {
 	switch (column.from) {
-	case Column::From::SECONDS:
+	case Column::From::WHOLE:
 		return LogicalType::BIGINT;
 	case Column::From::VISIBILITY:
 		return LogicalType::STRUCT({{"type", LogicalType::VARCHAR}, {"value", LogicalType::VARCHAR}});
@@ -106,7 +126,7 @@ bool ReadVisibility(yyjson_val *value, const LogicalType &type, Value &out) {
 	return true;
 }
 
-bool ReadSeconds(yyjson_val *value, Value &out) {
+bool ReadWhole(yyjson_val *value, Value &out) {
 	if (!yyjson_is_int(value) || (yyjson_is_uint(value) && yyjson_get_uint(value) > uint64_t(INT64_MAX))) {
 		return false;
 	}
@@ -122,7 +142,7 @@ bool Decode(yyjson_val *value, const Column &column, RichText rich_text, Vector 
 	Value read(out.GetType());
 	const bool fits =
 	    !value || yyjson_is_null(value) ||
-	    (column.from == Column::From::SECONDS ? ReadSeconds(value, read) : ReadVisibility(value, out.GetType(), read));
+	    (column.from == Column::From::WHOLE ? ReadWhole(value, read) : ReadVisibility(value, out.GetType(), read));
 	out.SetValue(row, fits ? read : Value(out.GetType()));
 	return fits;
 }
@@ -411,6 +431,17 @@ private:
 			if (issue->project_key.empty()) {
 				throw IOException("Jira's issue/bulkfetch: issue " + issue->id + " came without its project");
 			}
+			if (scan->table.complete) {
+				// a <> is not sent to the search, so it would not keep the project from being read
+				const auto way_on =
+				    ": name the other projects you need, as in WHERE project_key IN ('ABC', 'XYZ'). A <> or "
+				    "NOT IN does not keep " +
+				    issue->project_key + " from being read";
+				for (auto &row : ReadFiles(fields, issue->id, issue->key, issue->project_key, way_on)) {
+					held.rows.push_back({issue, row});
+				}
+				continue;
+			}
 			const auto inside = JsonMember(fields, scan->table.field);
 			if (!inside || yyjson_is_null(inside)) { // it does not say that there are none
 				lists.emplace_back(std::move(issue), scan->table);
@@ -533,7 +564,8 @@ InsertionOrderPreservingMap<string> ToString(TableFunctionToStringInput &input) 
 	auto &bind = input.bind_data->Cast<ChildBind>();
 	auto &sent = bind.issues.sent;
 	out["JQL"] = DescribeJql(bind.issues);
-	const auto how = bind.table->name + ": a request per 100 issues, and more for each issue that has many";
+	const auto how = bind.table->name + ": a request per 100 issues" +
+	                 (bind.table->complete ? "" : ", and more for each issue that has many");
 	out["Reads"] = sent.nothing ? "nothing" : sent.ids_or_keys.empty() ? "ids from the search, then " + how : how;
 	if (!sent.unsent.empty() && !sent.nothing) {
 		out["Checked by DuckDB Alone"] = StringUtil::Join(sent.unsent, "\n");
@@ -594,6 +626,10 @@ OperatorPartitionData Partition(ClientContext &, TableFunctionGetPartitionInput 
 TableSpec SpecOf(const ChildTable &table) {
 	TableSpec spec;
 	spec.name = table.name;
+	if (table.complete) {
+		spec.comment = "The files of issues, without their bytes. Their bytes: jira_attachment_content('<catalog>', "
+		               "'<issue key>'). A new file: INSERT INTO <catalog>.uploads (issue_key, filename, content)";
+	}
 	for (auto &column : table.columns) {
 		spec.columns.push_back(column.name);
 		spec.types.push_back(TypeOf(column));
@@ -626,6 +662,7 @@ TableSpec SpecOf(const ChildTable &table) {
 void AddCommentTables(vector<TableSpec> &out) {
 	out.push_back(SpecOf(Comments()));
 	out.push_back(SpecOf(Worklogs()));
+	out.push_back(SpecOf(Attachments()));
 }
 
 } // namespace jira

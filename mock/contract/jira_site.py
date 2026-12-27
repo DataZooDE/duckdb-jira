@@ -72,6 +72,7 @@ class Site:
     def __init__(self, url: str, user: str, token: str, project: str) -> None:
         self.project = project
         self.url = url.rstrip("/")
+        self.user = user
         self.run_label = "duckdb-jira-run-" + secrets.token_hex(4)
         self.guard = Guard(project, self.run_label)
         REDACT.hide(token, "<token>")
@@ -89,6 +90,41 @@ class Site:
 
     def post(self, path: str, body: Any, **params: Any) -> httpx.Response:
         return self.request("POST", path, params, body)
+
+    def upload(self, issue: str, *files: tuple[str, bytes, str | None], checked: bool = True) -> httpx.Response:
+        """Files as (name, content, type). `checked` False: without the header that Jira wants against forged requests."""
+        path = f"{API}/issue/{issue}/attachments"
+        self.guard.check_upload(path, [(name, content) for name, content, _ in files])
+        parts = [("file", (name, content, kind) if kind else (name, content)) for name, content, kind in files]
+        r = self.http.post(path, files=parts, headers={"X-Atlassian-Token": "no-check"} if checked else {})
+        if r.status_code == 200:
+            self.guard.attachments |= {str(a["id"]) for a in r.json()}
+        return r
+
+    def upload_as_written(self, issue: str, *files: tuple[str, bytes, str | None]) -> httpx.Response:
+        """Like upload, but the name stands between the quotes as it is written here, and a part without a type has no
+        Content-Type: httpx would escape the one and guess the other."""
+        path = f"{API}/issue/{issue}/attachments"
+        self.guard.check_upload(path, [(name, content) for name, content, _ in files])
+        boundary = "contract-" + secrets.token_hex(8)
+        body = b""
+        for name, content, kind in files:
+            head = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            head += f"Content-Type: {kind}\r\n" if kind else ""
+            body += head.encode() + b"\r\n" + content + b"\r\n"
+        r = self.http.post(path, content=body + f"--{boundary}--\r\n".encode(), headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}", "X-Atlassian-Token": "no-check"})
+        if r.status_code == 200:
+            self.guard.attachments |= {str(a["id"]) for a in r.json()}
+        return r
+
+    def download(self, file_id: str, headers: dict[str, str] | None = None, token: str | None = None,
+                 **params: str) -> httpx.Response:
+        """The content of a file of this run. token: a made-up one, to see what a wrong login gets."""
+        path = f"{API}/attachment/content/{file_id}"
+        self.guard.check("GET", path, params, None)
+        more = {"auth": (self.user, token)} if token else {}
+        return self.http.get(path, params=params, headers={"Accept": "*/*"} | (headers or {}), **more)
 
     # ---------------------------------------------------------------- search
     def page(self, jql: str, **more: Any) -> httpx.Response:

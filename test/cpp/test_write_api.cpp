@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include <catch2/catch_test_macros.hpp>
 #include "jira_write_api.hpp"
 
@@ -46,6 +48,36 @@ TEST_CASE("the requests that change Jira", "[write_api]") {
 	CHECK(Write(api->Comment("10001", "{}")) == "POST /rest/api/3/issue/10001/comment {}");
 	CHECK(Write(api->Worklog("10001", "{}", false)) == "POST /rest/api/3/issue/10001/worklog {}");
 	CHECK(Write(api->Worklog("10001", "{}", true)) == "POST /rest/api/3/issue/10001/worklog?notifyUsers=false {}");
+}
+
+TEST_CASE("a file for an issue", "[write_api]") {
+	auto content = std::make_shared<FileContent>();
+	content->bytes = std::string("a\0b", 3);
+	const auto body = std::make_shared<UploadBody>("a.bin", "application/octet-stream", "zz9", content);
+	const auto r = Api()->Upload("10001", body);
+	ValidateRequest(r);
+	CHECK(r.repeat == Repeat::NOT_PROCESSED_ONLY);
+	CHECK(r.method + " " + r.target == "POST /rest/api/3/issue/10001/attachments");
+	CHECK(r.content_type == "multipart/form-data; boundary=zz9");
+	CHECK(std::count(r.headers.begin(), r.headers.end(), std::make_pair(std::string("X-Atlassian-Token"), std::string("no-check"))) == 1);
+	CHECK(r.body.empty());
+	std::string sent(r.body_source_bytes, '\0');
+	REQUIRE(r.body_source(0, &sent[0], sent.size()) == sent.size());
+	CHECK(sent.find(content->bytes + "\r\n--zz9--") != std::string::npos);
+	CHECK_THROWS_AS(Api()->Upload("..", body), std::invalid_argument);
+}
+
+TEST_CASE("what a COMMIT asks about files", "[write_api]") {
+	CHECK(Read(Api()->UploadSettings()) == "GET /rest/api/3/attachment/meta");
+	// from the site itself: else Jira sends us to another host (J-193)
+	const auto r = Api()->Download("10007", 5000000);
+	CHECK(Read(r) == "GET /rest/api/3/attachment/content/10007?redirect=false");
+	CHECK(r.max_body_bytes == 5000000);
+	// a refusal is longer than a small file, and has to arrive all the same
+	CHECK(Api()->Download("10007", 0).max_body_bytes == 64 * 1024);
+	for (std::string bad : {"", "..", "meta", "007", "1/2", "1?x=1", "1 2"}) {
+		CHECK_THROWS_AS(Api()->Download(bad, 5), std::invalid_argument);
+	}
 }
 
 TEST_CASE("links", "[write_api]") {

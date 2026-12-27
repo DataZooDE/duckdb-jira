@@ -33,6 +33,7 @@ ATTACH '' AS a (TYPE jira, SECRET agent);
 query I
 SHOW TABLES FROM j;
 ----
+attachments
 boards
 changelog
 comments
@@ -42,6 +43,7 @@ links
 projects
 sprints
 statuses
+uploads
 users
 versions
 worklogs

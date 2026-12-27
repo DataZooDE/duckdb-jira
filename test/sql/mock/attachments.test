@@ -1,0 +1,242 @@
+# name: test/sql/mock/attachments.test
+# description: the table attachments: every file once or an error; the requests; what WHERE sends
+# group: [jira]
+# JIRA_MOCK_URL2: a pause is remembered per site for the whole process, and some faults ask for one.
+
+require jira
+
+require json
+
+require icu
+
+require-env JIRA_MOCK_URL2
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL2}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, PROJECTS ['DEV']);
+
+statement ok
+ATTACH '' AS sup (TYPE jira, SECRET j, PROJECTS ['SUP']);
+
+statement ok
+CREATE VIEW asked AS
+SELECT replace(CASE r->>'$.path'
+    WHEN '/rest/api/3/search/jql' THEN concat('search ', r->>'$.body.fields', ' ', r->>'$.body.jql')
+    WHEN '/rest/api/3/issue/bulkfetch' THEN concat('fetch ', json_array_length(r->'$.body.issueIdsOrKeys'), ' ', r->>'$.body.fields')
+    ELSE replace(r->>'$.path', '/rest/api/3/', '') END, ' ORDER BY created ASC, key ASC', '') AS request
+FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["JSON"]')) AS r);
+
+# --- the columns
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE j.attachments);
+----
+id	VARCHAR
+issue_id	VARCHAR
+issue_key	VARCHAR
+project_key	VARCHAR
+filename	VARCHAR
+mime_type	VARCHAR
+size	BIGINT
+author	STRUCT(id VARCHAR, "name" VARCHAR)
+created	TIMESTAMP WITH TIME ZONE
+
+query TT
+SELECT column_name, duckdb_type FROM jira_describe('j', 'attachments') WHERE column_name IN ('size', 'filename');
+----
+filename	VARCHAR
+size	BIGINT
+
+query T
+SELECT comment FROM duckdb_tables() WHERE database_name = 'j' AND table_name = 'attachments';
+----
+The files of issues, without their bytes. Their bytes: jira_attachment_content('<catalog>', '<issue key>'). A new file: INSERT INTO <catalog>.uploads (issue_key, filename, content)
+
+# --- the rows
+
+query TTTTT
+SELECT issue_key, project_key, filename, mime_type, size FROM j.attachments ORDER BY id;
+----
+SUP-2	SUP	pressures.csv	text/csv	51
+SUP-2	SUP	invoice.xml	application/xml	141
+SUP-3	SUP	orders.edi	NULL	144
+SUP-4	SUP	report.pdf	application/pdf	272
+SUP-5	SUP	log.txt	text/plain	10
+SUP-5	SUP	log.txt	text/plain	11
+SUP-11	SUP	confidential.txt	text/plain	19
+
+query II
+SELECT count(*), count(DISTINCT id) FROM j.attachments;
+----
+7	7
+
+query III
+SELECT count(author.id), count(author.name), count(created) FROM j.attachments;
+----
+7	7	7
+
+query I
+SELECT count(*) FROM dev.attachments;
+----
+0
+
+query I
+SELECT count(*) FROM sup.attachments;
+----
+7
+
+query I
+SELECT count(*) FROM jira_conversion_failures();
+----
+0
+
+# --- the requests: ids, then blocks of 100 issues, and nothing for each file or issue; no "attachments IS NOT EMPTY"
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT filename FROM j.attachments;
+
+query T
+FROM asked;
+----
+search ["id"] project IS NOT EMPTY
+fetch 81 ["project","attachment"]
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+SELECT count(*) FROM j.attachments WHERE issue_key = 'SUP-5';
+----
+2
+
+query T
+FROM asked;
+----
+fetch 1 ["project","attachment"]
+
+# a lower bound for `created` chooses issues by `updated`
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+SELECT id FROM j.attachments WHERE created >= TIMESTAMPTZ '2026-01-10';
+
+query T
+SELECT request FROM asked WHERE request LIKE 'search%';
+----
+<REGEX>:search \["id"\] updated >= "2026-01-(09|10) \d\d:\d\d"
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.attachments WHERE issue_key IN ('SUP-2', 'SUP-3');
+----
+physical_plan	<REGEX>:(?s).*"Reads": "attachments: a request per 100 issues".*
+
+# the filter that the error about a hidden field names reaches Jira, a <> does not
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.attachments WHERE project_key IN ('SUP', 'OPS');
+----
+physical_plan	<REGEX>:(?s).*"JQL": "project IN .*
+
+query II
+EXPLAIN (FORMAT json) SELECT id FROM j.attachments WHERE project_key <> 'DEV';
+----
+physical_plan	<REGEX>:(?s).*"JQL": "none .*
+
+# --- more issues than a block, many files on one
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"add_attachment": "DEV-4", "filename": "a.txt", "content": "a"}, {"add_attachment": "DEV-4", "filename": "a.txt", "content": "b"}, {"add_attachment": "DEV-4", "filename": "Übergabe ☎.txt"}]');
+
+query III
+SELECT filename, mime_type, size FROM dev.attachments ORDER BY id;
+----
+a.txt	NULL	1
+a.txt	NULL	1
+Übergabe ☎.txt	NULL	0
+
+# --- what goes wrong: an error, never fewer files
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}}}]}}]');
+
+statement error
+SELECT id FROM j.attachments;
+----
+Jira's issue DEV-1 came without its list of attachments (the field may be hidden in project DEV): name the other projects you need, as in WHERE project_key IN ('ABC', 'XYZ'). A <> or NOT IN does not keep DEV from being read
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "attachment": {"total": 0}}}]}}]');
+
+statement error
+SELECT id FROM j.attachments;
+----
+Jira's attachments of issue 10001 came without a list, so some could be missing
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "attachment": [{"filename": "x"}]}}]}}]');
+
+statement error
+SELECT id FROM j.attachments;
+----
+Jira's attachments of issue 10001 came with one that has no usable id
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "attachment": [{"id": "5"}, {"id": "5"}]}}]}}]');
+
+statement error
+SELECT id FROM j.attachments;
+----
+Jira's attachments of issue 10001 came with 5 twice, so another could be missing
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/bulkfetch", "set": {"issues": [{"id": "10001", "key": "DEV-1", "fields": {"project": {"id": "10000", "key": "DEV"}, "attachment": [{"id": "7", "size": "big"}]}}]}}]');
+
+query TTT
+SELECT id, size, filename FROM j.attachments;
+----
+7	NULL	NULL
+
+query TTTT
+SELECT table_name, column_name, id, value FROM jira_conversion_failures();
+----
+attachments	size	7	"big"
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+# --- read-only, and writing
+
+statement error
+INSERT INTO j.attachments (issue_key, filename) VALUES ('SUP-2', 'x');
+----
+INSERT INTO attachments is not supported on an attached Jira site. To attach a file: INSERT INTO j.uploads (issue_key, filename, content)
+
+statement error
+UPDATE j.attachments SET filename = 'y' WHERE id = '10001';
+----
+UPDATE attachments is not supported on an attached Jira site, as Jira cannot change a file. To replace one, delete it with jira_request('j', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE, then INSERT INTO j.uploads (issue_key, filename, content)
+
+statement error
+DELETE FROM sup.attachments WHERE id = '10001';
+----
+DELETE FROM attachments is not supported on an attached Jira site. To delete a file: jira_request('sup', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');

@@ -1,0 +1,252 @@
+# name: test/sql/mock/uploads.test
+# description: the table uploads: what the catalog shows of it, that it cannot be read, and what is refused before a row is read
+# group: [jira]
+
+require jira
+
+require json
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS j (TYPE jira, SECRET j);
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+statement ok
+ATTACH '' AS jd (TYPE jira, SECRET j, READ_ONLY false, ALLOW_DELETE true);
+
+# --- what the catalog shows, also of one that is read-only
+
+foreach catalog j jw
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE ${catalog}.uploads);
+----
+issue_id	VARCHAR
+issue_key	VARCHAR
+filename	VARCHAR
+mime_type	VARCHAR
+content	UNION("text" VARCHAR, bytes BLOB)
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ${catalog}.uploads);
+----
+issue_id	VARCHAR
+issue_key	VARCHAR
+filename	VARCHAR
+mime_type	VARCHAR
+content	UNION("text" VARCHAR, bytes BLOB)
+
+query TTTTTTT
+SELECT * FROM jira_describe('${catalog}', 'uploads');
+----
+issue_id	NULL	NULL	NULL	VARCHAR	false	NULL
+issue_key	NULL	NULL	NULL	VARCHAR	false	NULL
+filename	NULL	NULL	NULL	VARCHAR	false	NULL
+mime_type	NULL	NULL	NULL	VARCHAR	false	NULL
+content	NULL	NULL	NULL	UNION("text" VARCHAR, bytes BLOB)	false	NULL
+
+query T
+SELECT name FROM (SHOW TABLES FROM ${catalog}) WHERE name = 'uploads';
+----
+uploads
+
+query TT
+SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = '${catalog}' AND table_name = 'uploads';
+----
+uploads	BASE TABLE
+
+query TI
+SELECT column_name, ordinal_position FROM information_schema.columns WHERE table_catalog = '${catalog}' AND table_name = 'uploads' ORDER BY 2;
+----
+issue_id	1
+issue_key	2
+filename	3
+mime_type	4
+content	5
+
+query T
+SELECT comment FROM duckdb_tables() WHERE database_name = '${catalog}' AND table_name = 'uploads';
+----
+Takes INSERT only: each row is a new file for an issue, sent at COMMIT. The files that are there: attachments; their bytes: jira_attachment_content()
+
+endloop
+
+# --- it cannot be read, whatever is around the scan
+
+statement error
+SELECT * FROM jw.uploads;
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('jw', '<issue key>')
+
+statement error
+SELECT count(*) FROM j.uploads WHERE issue_key = 'DEV-1';
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('j', '<issue key>')
+
+statement error
+SELECT 1 WHERE EXISTS (FROM j.uploads);
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('j', '<issue key>')
+
+statement error
+CREATE TABLE copied AS FROM j.uploads;
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('j', '<issue key>')
+
+statement error
+PREPARE p AS FROM j.uploads WHERE false;
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('j', '<issue key>')
+
+statement error
+EXPLAIN FROM j.uploads;
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('j', '<issue key>')
+
+statement error
+INSERT INTO jw.uploads FROM jw.uploads;
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('jw', '<issue key>')
+
+# a name with a quote stays one text
+statement ok
+ATTACH '' AS "it's" (TYPE jira, SECRET j);
+
+statement error
+FROM "it's".uploads;
+----
+Binder Error: uploads only takes INSERT. The files are in attachments, their bytes in jira_attachment_content('it''s', '<issue key>')
+
+# --- only INSERT, and without what it cannot do
+
+statement error
+INSERT INTO j.uploads (issue_key, filename, content) VALUES ('DEV-4', 'a.txt', 'x');
+----
+<REGEX>:.*Binder Error: 'j' is attached read-only\. To change issues, attach the site once more for writing: ATTACH '[^']+' AS j_write \(TYPE jira, SECRET j, READ_ONLY false\).*
+
+statement error
+UPDATE j.uploads SET filename = 'b.txt';
+----
+Binder Error: UPDATE uploads is not supported on an attached Jira site, as uploads holds no rows to change. To replace a file of attachments, delete it with jira_request('j', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE, then INSERT INTO j.uploads (issue_key, filename, content)
+
+statement error
+DELETE FROM j.uploads WHERE issue_key = 'DEV-4';
+----
+Binder Error: DELETE FROM uploads is not supported on an attached Jira site, as uploads holds no rows to delete. To delete a file of attachments: jira_request('j', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE
+
+statement error
+UPDATE jw.uploads SET filename = 'b.txt';
+----
+Binder Error: UPDATE uploads is not supported on an attached Jira site, as uploads holds no rows to change. To replace a file of attachments, delete it with jira_request('jw', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE, then INSERT INTO jw.uploads (issue_key, filename, content)
+
+statement error
+DELETE FROM jw.uploads WHERE issue_key = 'DEV-4';
+----
+Binder Error: DELETE FROM uploads is not supported on an attached Jira site, as uploads holds no rows to delete. To delete a file of attachments: jira_request('jw', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE
+
+statement error
+UPDATE jd.uploads SET filename = 'b.txt';
+----
+Binder Error: UPDATE uploads is not supported on an attached Jira site, as uploads holds no rows to change. To replace a file of attachments, delete it with jira_request('jd', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE, then INSERT INTO jd.uploads (issue_key, filename, content)
+
+statement error
+DELETE FROM jd.uploads WHERE issue_key = 'DEV-4';
+----
+Binder Error: DELETE FROM uploads is not supported on an attached Jira site, as uploads holds no rows to delete. To delete a file of attachments: jira_request('jd', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE
+
+# the name of the catalog can be pasted, whatever is in it
+foreach table uploads attachments
+
+statement error
+DELETE FROM "it's".${table} WHERE issue_key = 'DEV-4';
+----
+jira_request('it''s', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE
+
+statement error
+UPDATE "it's".${table} SET filename = 'b.txt';
+----
+jira_request('it''s', 'DELETE', '/rest/api/3/attachment/<id>') in a catalog with ALLOW_DELETE, then INSERT INTO "it's".uploads (issue_key, filename, content)
+
+endloop
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-4', 'a.txt', 'x') RETURNING filename;
+----
+Binder Error: RETURNING is not supported on Jira: the files are known after COMMIT. Read them with SELECT id, key FROM jira_last_commit(): id is the file, key its issue
+
+statement error
+MERGE INTO jw.uploads t USING (SELECT 'DEV-1' AS key) s ON t.issue_key = s.key WHEN MATCHED THEN UPDATE SET filename = 'b.txt';
+----
+Binder Error: MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name. To leave out those that are there, compare with jw.attachments by issue_id and filename first: see "Uploading files" in the reference
+
+statement error
+MERGE INTO "it's".uploads t USING (SELECT 'DEV-1' AS key) s ON t.issue_key = s.key WHEN MATCHED THEN UPDATE SET filename = 'b.txt';
+----
+Binder Error: MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name. To leave out those that are there, compare with "it's".attachments by issue_id and filename first: see "Uploading files" in the reference
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-4', 'a.txt', 'x') ON CONFLICT DO NOTHING;
+----
+<REGEX>:.*(MERGE and ON CONFLICT are not supported for uploads, as Jira keeps files of the same name\. To leave out those that are there, compare with jw\.attachments by issue_id and filename first: see "Uploading files" in the reference|There are no UNIQUE/PRIMARY KEY constraints).*
+
+# --- the advice of these texts works
+
+statement ok
+CREATE TABLE outbox AS FROM (VALUES ('10004', 'a.txt', 'one'), ('10004', 'b.txt', 'two')) t(issue_id, filename, content);
+
+query I
+INSERT INTO jw.uploads (issue_id, filename, content) SELECT issue_id, filename, content FROM outbox WHERE filename = 'a.txt';
+----
+1
+
+query II
+SELECT l.key, a.filename FROM (SELECT id, key FROM jira_last_commit()) l JOIN jw.attachments a ON a.id = l.id AND a.issue_key = l.key;
+----
+DEV-4	a.txt
+
+query I
+INSERT INTO jw.uploads (issue_id, filename, content) SELECT issue_id, filename, content FROM outbox
+ANTI JOIN (FROM jw.attachments WHERE issue_id = '10004') USING (issue_id, filename);
+----
+1
+
+query T
+SELECT filename FROM jw.attachments WHERE issue_key = 'DEV-4' ORDER BY id::BIGINT;
+----
+a.txt
+b.txt
+
+# --- a copy of the whole database, and an export: uploads is empty there
+
+statement ok
+ATTACH ':memory:' AS copy_of_j;
+
+statement ok
+COPY FROM DATABASE j TO copy_of_j;
+
+query III
+SELECT (SELECT count(*) FROM copy_of_j.uploads), (SELECT count(*) FROM copy_of_j.attachments) = (SELECT count(*) FROM j.attachments), (SELECT count(*) FROM copy_of_j.issues) > 10;
+----
+0	true	true
+
+statement ok
+EXPORT DATABASE j TO '__TEST_DIR__/export_of_j' (FORMAT csv);
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/export_of_j/uploads.csv');
+----
+1

@@ -1,5 +1,6 @@
 #define DUCKDB_EXTENSION_MAIN
 
+#include "jira_attachments.hpp"
 #include "jira_extension.hpp"
 #include "jira_register.hpp"
 
@@ -64,6 +65,7 @@ const vector<TableSpec> &FixedTables() {
 		AddChangelogTable(out);
 		AddStatusTable(out);
 		AddLinkTable(out);
+		AddUploadTable(out);
 		return out;
 	}();
 	return tables;
@@ -90,6 +92,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	jira::RegisterCatalog(loader);
 	jira::RegisterPing(loader);
 	jira::RegisterDescribe(loader);
+	jira::RegisterAttachmentContent(loader);
 	jira::RegisterConversionFailures(loader);
 	jira::RegisterRequest(loader);
 	jira::RegisterTextFunctions(loader);

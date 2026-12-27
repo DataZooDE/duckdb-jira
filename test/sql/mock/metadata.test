@@ -37,6 +37,7 @@ SELECT jira_mock('DELETE', '/__mock/requests');
 query I
 SHOW TABLES FROM j;
 ----
+attachments
 boards
 changelog
 comments
@@ -46,6 +47,7 @@ links
 projects
 sprints
 statuses
+uploads
 users
 versions
 worklogs
@@ -53,6 +55,7 @@ worklogs
 query II
 SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'j' ORDER BY ALL;
 ----
+attachments	BASE TABLE
 boards	BASE TABLE
 changelog	BASE TABLE
 comments	BASE TABLE
@@ -62,6 +65,7 @@ links	BASE TABLE
 projects	BASE TABLE
 sprints	BASE TABLE
 statuses	BASE TABLE
+uploads	BASE TABLE
 users	BASE TABLE
 versions	BASE TABLE
 worklogs	BASE TABLE
@@ -160,7 +164,7 @@ summary	false
 statement error
 SELECT * FROM jira_describe('j', 'isues');
 ----
-Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, projects, users, versions, components, boards, sprints, comments, worklogs, changelog, statuses
+Catalog Error: jira_describe: 'j' has no table 'isues'. Its tables: issues, projects, users, versions, components, boards, sprints, comments, worklogs, attachments, changelog, statuses, links
 
 statement error
 SELECT * FROM jira_describe('memory', 'issues');

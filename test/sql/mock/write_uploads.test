@@ -1,0 +1,528 @@
+# name: test/sql/mock/write_uploads.test
+# description: INSERT INTO uploads: what is staged, what is refused with nothing staged, and what arrives in Jira byte for byte
+# group: [jira]
+
+require jira
+
+require json
+
+require core_functions
+
+require-env JIRA_MOCK_URL
+
+require-env JIRA_MOCK_HOST
+
+statement ok
+SET GLOBAL jira_allow_insecure_loopback = true;
+
+statement ok
+SELECT jira_mock('POST', '/__mock/reset');
+
+statement ok
+CREATE SECRET j (TYPE jira, SITE '${JIRA_MOCK_URL}', EMAIL 'admin@example.com', API_TOKEN 'mock-token');
+
+statement ok
+ATTACH '' AS jw (TYPE jira, SECRET j, READ_ONLY false);
+
+# the files that this test made, as the mock holds them
+statement ok
+CREATE TABLE before AS SELECT unnest(from_json(jira_mock('GET', '/__mock/attachments'), '[{"id": "VARCHAR"}]')).id AS id;
+
+statement ok
+CREATE VIEW files AS SELECT f.* FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/attachments'), '[{"id": "VARCHAR", "issue": "VARCHAR", "filename": "VARCHAR", "size": "BIGINT", "mime_type": "VARCHAR", "sha256": "VARCHAR"}]')) AS f) WHERE f.id NOT IN (SELECT id FROM before);
+
+statement ok
+CREATE VIEW asked AS SELECT r->>'method' AS method, r->>'path' AS path FROM (SELECT unnest(from_json(jira_mock('GET', '/__mock/requests'), '["json"]')) AS r);
+
+statement ok
+CREATE VIEW sent AS SELECT path FROM asked WHERE method = 'POST' AND path LIKE '%/attachments';
+
+# --- nothing before COMMIT, nothing after ROLLBACK
+
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'dropped.txt', 'x'), ('DEV-4', 'too.txt', 'y');
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM sent), (SELECT count(*) FROM files);
+----
+0	0
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT (SELECT count(*) FROM sent), (SELECT count(*) FROM files);
+----
+0	0
+
+# --- COMMIT sends one request for each file, in their order; the settings of the site are read once for a statement
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('dev-1', 'one.xml', '<a/>'), ('DEV-4', 'two.csv', 'a;b');
+----
+2
+
+query I
+SELECT count(*) FROM sent;
+----
+0
+
+query I
+INSERT INTO jw.uploads (issue_id, filename, mime_type, content) SELECT id, 'three.edi', 'application/EDIFACT', 'UNA'::BLOB FROM jw.issues WHERE key = 'DEV-2';
+----
+1
+
+query I
+SELECT count(*) FROM asked WHERE path = '/rest/api/3/attachment/meta';
+----
+2
+
+statement ok
+COMMIT;
+
+query I
+SELECT regexp_replace(path, '^.*/issue/(.*)/attachments$', '\1') FROM sent;
+----
+10001
+10004
+10002
+
+query IIII
+SELECT issue, filename, size, mime_type FROM files ORDER BY id::BIGINT;
+----
+DEV-1	one.xml	4	text/xml
+DEV-4	two.csv	3	text/csv
+DEV-2	three.edi	3	application/EDIFACT
+
+query IIIIIIIII
+SELECT seq, table_name, op, key, summary, status, verification, may_have_mailed, http_status FROM jira_last_commit() ORDER BY seq;
+----
+1	uploads	insert	DEV-1	one.xml	applied	matched	true	200
+2	uploads	insert	DEV-4	two.csv	applied	matched	true	200
+3	uploads	insert	DEV-2	three.edi	applied	matched	true	200
+
+# id is the file's
+query I
+SELECT count(*) FROM jira_last_commit() l JOIN files f ON f.id = l.id AND f.issue = l.key AND f.filename = l.summary;
+----
+3
+
+# --- the same bytes, whichever way they come
+
+statement ok
+CREATE TABLE wanted (filename VARCHAR, bytes BLOB, is_text BOOLEAN);
+
+statement ok
+INSERT INTO wanted VALUES
+  ('0 bytes.bin', ''::BLOB, false), ('1 byte.bin', '\x00'::BLOB, false),
+  ('0 bytes.txt', ''::BLOB, true), ('1 byte.txt', 'x'::BLOB, true),
+  ('all.bin', (SELECT unhex(string_agg(printf('%02x', i), '' ORDER BY i)) FROM range(256) t(i)), false),
+  ('line ends.bin', '\x0D\x0A--\x0D\x0A\x0D\x0A'::BLOB, false),
+  ('escape.txt', encode('\x41'), true),
+  ('umlauts äöü.txt', encode('Größe: 5 µm'), true),
+  ('zero.txt', encode('a' || chr(0) || 'b'), true),
+  ('emoji 🔧.txt', encode('🔧'), true);
+
+statement ok
+INSERT INTO wanted SELECT 'large.txt', encode(repeat('0123456789abcdef', 200000)), true;
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-6', filename, bytes FROM wanted WHERE NOT is_text;
+----
+4
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-6', filename, decode(bytes) FROM wanted WHERE is_text;
+----
+7
+
+query II
+SELECT count(*), count(*) FILTER (f.sha256 = sha256(w.bytes) AND f.size = octet_length(w.bytes) AND f.mime_type = CASE WHEN w.is_text THEN 'text/plain' ELSE 'application/octet-stream' END)
+FROM wanted w LEFT JOIN files f ON f.issue = 'DEV-6' AND f.filename = w.filename;
+----
+11	11
+
+# text and bytes in one VALUES, BY NAME, from a CTE, and prepared
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-7', 'text', '\x41'), ('DEV-7', 'bytes', '\x41'::BLOB);
+----
+2
+
+query I
+INSERT INTO jw.uploads BY NAME SELECT 'by name' AS filename, 'ü' AS content, 'text/x-german' AS mime_type, 'DEV-7' AS issue_key;
+----
+1
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) WITH files AS (SELECT 'cte' AS n, '\xFF'::BLOB AS b) SELECT 'DEV-7', n, b FROM files;
+----
+1
+
+statement ok
+PREPARE put AS INSERT INTO jw.uploads (issue_key, filename, content) VALUES ($1, $2, $3);
+
+query I
+EXECUTE put('DEV-7', 'prepared text', 'ß');
+----
+1
+
+query I
+EXECUTE put('DEV-7', 'prepared bytes', '\xDF'::BLOB);
+----
+1
+
+# every column by its place, with a NULL where none is needed
+query I
+INSERT INTO jw.uploads VALUES (NULL, 'DEV-7', 'places', NULL, 'x');
+----
+1
+
+query IIII
+SELECT filename, size, mime_type, sha256 = sha256(CASE filename WHEN 'text' THEN encode('\x41') WHEN 'bytes' THEN 'A'::BLOB WHEN 'by name' THEN encode('ü') WHEN 'cte' THEN '\xFF'::BLOB WHEN 'prepared text' THEN encode('ß') WHEN 'prepared bytes' THEN '\xDF'::BLOB ELSE 'x'::BLOB END) FROM files WHERE issue = 'DEV-7' ORDER BY filename;
+----
+by name	2	text/x-german	true
+bytes	1	application/octet-stream	true
+cte	1	application/octet-stream	true
+places	1	text/plain	true
+prepared bytes	1	application/octet-stream	true
+prepared text	2	text/plain	true
+text	4	text/plain	true
+
+# a query that mixes both itself: DuckDB makes bytes of the text, and four characters become one; encode() keeps them
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-8', 'mixed', '\x41' UNION ALL SELECT 'DEV-8', 'encoded', encode('\x41') UNION ALL SELECT 'DEV-8', 'bytes', '\xFF'::BLOB;
+----
+3
+
+query III
+SELECT filename, size, mime_type FROM files WHERE issue = 'DEV-8' ORDER BY filename;
+----
+bytes	1	application/octet-stream
+encoded	4	application/octet-stream
+mixed	1	application/octet-stream
+
+# --- what is needed
+
+statement ok
+CREATE TABLE made AS SELECT count(*) AS n FROM files;
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename) VALUES ('DEV-1', 'a.txt');
+----
+Binder Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; content is missing
+
+statement error
+INSERT INTO jw.uploads (content) VALUES ('x');
+----
+Binder Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; issue_key and filename are missing
+
+statement error
+INSERT INTO jw.uploads DEFAULT VALUES;
+----
+Binder Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; issue_key, filename and content are missing
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a' || i, CASE WHEN i < 3 THEN 'x' END FROM range(1, 5) t(i);
+----
+Invalid Input Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; content is NULL in row 3
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a' || i, CASE WHEN i < 3 THEN '\xFF'::BLOB END FROM range(1, 5) t(i);
+----
+Invalid Input Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; content is NULL in row 3
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a' || i, CASE WHEN i < 3 THEN 'x'::UNION("text" VARCHAR, bytes BLOB) END FROM range(1, 5) t(i);
+----
+Invalid Input Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; content is NULL in row 3
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.txt', 'x'), ('DEV-1', NULL, 'x');
+----
+Invalid Input Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; filename is NULL in row 2
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES (NULL, 'a.txt', 'x');
+----
+Invalid Input Error: INSERT INTO uploads needs issue_key or issue_id, filename, and content; issue_key is NULL in row 1
+
+# --- the issue
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.txt', 'x'), ('DEV-999', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: issue 'DEV-999' does not exist, or secret 'j' may not see it
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('the pump', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: 'the pump' is not the key of an issue
+
+statement error
+INSERT INTO jw.uploads (issue_id, filename, content) VALUES ('DEV-1', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: 'DEV-1' is not the id of an issue
+
+statement error
+INSERT INTO jw.uploads (issue_key, issue_id, filename, content) VALUES ('DEV-1', '10004', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: issue_key 'DEV-1' and issue_id '10004' name two different issues
+
+statement ok
+ATTACH '' AS dev (TYPE jira, SECRET j, READ_ONLY false, PROJECTS ['DEV']);
+
+statement error
+INSERT INTO dev.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.txt', 'x'), ('HR-1', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: this catalog is attached with PROJECTS ['DEV'], and HR-1 is not in them
+
+# --- the name and the type
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'fine.txt', 'x'), ('DEV-1', 'out/RE-1.edi', 'x');
+----
+Invalid Input Error: INSERT uploads: Jira would store 'out/RE-1.edi' as 'out_RE-1.edi'. For a path use parse_filename(filename), else replace the character, for example replace(number, '/', '-')
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', '', 'x');
+----
+Invalid Input Error: INSERT uploads: the filename is empty
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a' || chr(10) || 'b', 'x');
+----
+Invalid Input Error: INSERT uploads: the filename has a control character, such as a line break
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', repeat('a', 256), 'x');
+----
+Invalid Input Error: INSERT uploads: the filename has 256 characters; Jira takes at most 255
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', repeat('ü', 255), 'x');
+----
+Invalid Input Error: INSERT uploads: the filename has 510 bytes in UTF-8; with its type, Jira takes 426. Characters such as ü have two or more
+
+foreach type xml text/ /xml text/xml;charset=utf-8 text/x%0d%0aX:y
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, mime_type, content) VALUES ('DEV-1', 'a.txt', url_decode('${type}'), 'x');
+----
+Invalid Input Error: INSERT uploads.mime_type: 
+
+endloop
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, mime_type, content) VALUES ('DEV-1', 'a.txt', 'text/xml; charset=utf-8', 'x');
+----
+Invalid Input Error: INSERT uploads.mime_type: 'text/xml; charset=utf-8' is not a media type such as application/xml, without parameters. Leave mime_type out for the type of the file's extension
+
+# whoever chose the name or type does not steer the terminal that shows the text
+statement error
+INSERT INTO jw.uploads (issue_key, filename, mime_type, content) VALUES ('DEV-1', 'a.txt', 'text' || chr(27) || '[2J' || chr(8238) || chr(155) || 'lmx', 'x');
+----
+Invalid Input Error: INSERT uploads.mime_type: 'text[2Jlmx' is not a media type such as application/xml, without parameters. Leave mime_type out for the type of the file's extension
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a/' || chr(8238) || 'fdp.exe', 'x');
+----
+Invalid Input Error: INSERT uploads: Jira would store 'a/fdp.exe' as 'a_fdp.exe'. For a path use parse_filename(filename), else replace the character, for example replace(number, '/', '-')
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'scan' || chr(27) || '[2J.pdf', repeat('x', 268435457);
+----
+Invalid Input Error: INSERT uploads: 'scan[2J.pdf' has 268435457 bytes; a transaction holds at most 256 MB, so this file cannot be uploaded from here
+
+# --- a site that takes no files, or no large ones
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"upload_limit": 5}');
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'five.txt', '12345'), ('DEV-1', 'six.txt', '123456');
+----
+Invalid Input Error: INSERT uploads: 'six.txt' has 6 bytes; this site takes at most 5 in one file
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-9', 'five.txt', '12345');
+----
+1
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"attachments_enabled": false}');
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: attachments are switched off on this site. An administrator of Jira can switch them on
+
+# without a row nobody is asked
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+query I
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a.txt', 'x' WHERE false;
+----
+0
+
+query I
+SELECT count(*) FROM asked WHERE path LIKE '/rest/%';
+----
+0
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"attachments_enabled": true, "upload_limit": 1073741824}');
+
+# an answer without the settings is not taken for "no limit"
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/attachment/meta", "set": {"uploadLimit": null}}]');
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'a.txt', 'x');
+----
+IO Error: Jira answered GET /rest/api/3/attachment/meta without enabled and uploadLimit
+
+# --- a transaction holds 256 MB
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'scan.pdf', repeat('x', 268435457);
+----
+Invalid Input Error: INSERT uploads: 'scan.pdf' has 268435457 bytes; a transaction holds at most 256 MB, so this file cannot be uploaded from here
+
+# (range gives the rows, so that the text is made only once)
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'part ' || i, x FROM (SELECT repeat('x', 100000000) AS x), range(3) t(i);
+----
+Invalid Input Error: INSERT uploads: this transaction would hold more than 256 MB: upload fewer files in one statement, or COMMIT in between
+
+# --- the most changes of a transaction, over all its statements
+
+statement ok
+SET jira_max_write_rows = 2;
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) SELECT 'DEV-1', 'a' || i, 'x' FROM range(3) t(i);
+----
+Invalid Input Error: This transaction would send 3 changes to Jira; jira_max_write_rows allows 2. Narrow the statement, or SET jira_max_write_rows = 3
+
+statement ok
+RESET jira_max_write_rows;
+
+# --- what customers may see
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"project_type": "SUP", "type": "service_desk"}]');
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-1', 'fine.txt', 'x'), ('SUP-2', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: SUP-2 is in a service desk, where the customer may see a new file. Nothing was staged. Attach it in Jira
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"project_type": "SUP", "type": "customer_service"}]');
+
+statement error
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('SUP-2', 'a.txt', 'x');
+----
+Invalid Input Error: INSERT uploads: SUP-2 is in a project of the type 'customer_service', where a customer may see a new file. Nothing was staged. Attach it in Jira
+
+# none of these reached Jira but the file of five bytes
+query I
+SELECT (SELECT count(*) FROM files) - (SELECT n FROM made);
+----
+1
+
+# --- a batch where Jira refuses one: nothing more goes to its issue, the files of other issues stay
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-3', 'a.txt', '1234567'), ('DEV-10', 'b.txt', '123456789'), ('DEV-10', 'c.txt', '1'), ('DEV-11', 'd.txt', '12345678');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/config', '{"upload_limit": 8}');
+
+statement error
+COMMIT;
+----
+Failed to commit: Jira rejected 1 of 4 changes; 2 were applied and stay applied (Jira has no rollback) and 1 was skipped (not sent). First rejected: upload of 'b.txt' to DEV-10: Payload Too Large: Maximum upload size exceeded. See jira_last_commit()
+
+query IIIIII
+SELECT seq, summary, status, http_status, id IS NOT NULL, error_message FROM jira_last_commit() ORDER BY seq;
+----
+1	a.txt	applied	200	true	NULL
+2	b.txt	rejected	413	false	Payload Too Large: Maximum upload size exceeded
+3	c.txt	skipped	NULL	false	not sent: an earlier change of DEV-10 was not applied
+4	d.txt	applied	200	true	NULL
+
+query II
+SELECT filename, size FROM files WHERE issue IN ('DEV-3', 'DEV-10', 'DEV-11') ORDER BY filename;
+----
+a.txt	7
+d.txt	8
+
+# --- at COMMIT the issue is looked at again
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"project_type": "SUP", "type": "service_desk"}]');
+
+statement ok
+SELECT jira_mock('DELETE', '/__mock/requests');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-2', 'internal.txt', 'x');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-2", "to": "SUP"}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was not sent; none was applied. First: upload of 'internal.txt' to DEV-2: DEV-2 is now in project SUP, where a new file may be shown to a customer. If it may, send only this file again. See jira_last_commit()
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO dev.uploads (issue_key, filename, content) VALUES ('DEV-6', 'internal.txt', 'x');
+
+statement ok
+SELECT jira_mock('POST', '/__mock/change', '[{"move": "DEV-6", "to": "SUP"}]');
+
+statement error
+COMMIT;
+----
+1 of 1 changes was not sent; none was applied. First: upload of 'internal.txt' to DEV-6: DEV-6 is now in project SUP. See jira_last_commit()
+
+query I
+SELECT count(*) FROM sent;
+----
+0
+
+# --- a lost answer: sent once, found by its bytes
+
+statement ok
+SELECT jira_mock('POST', '/__mock/faults', '[{"path": "/rest/api/3/issue/DEV-4/attachments", "method": "POST", "drop": "after"}]');
+
+statement ok
+INSERT INTO jw.uploads (issue_key, filename, content) VALUES ('DEV-4', 'lost.txt', 'Größe');
+
+query IIII
+SELECT status, verification, (SELECT count(*) FROM sent), (SELECT count(*) FROM files WHERE filename = 'lost.txt') FROM jira_last_commit();
+----
+applied	matched	1	1
