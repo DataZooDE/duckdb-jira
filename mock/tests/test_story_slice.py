@@ -138,9 +138,10 @@ FIRST = {
     1: {"first_five_minutes", "quality_engineer"},
     2: {"support_lead"},
     3: {"scrum_master", "limited_user"},
-    4: {"flow_analyst", "blocked_work"},
+    4: {"flow_analyst", "blocked_work", "files_analyst"},
     5: {"my_own_login", "service_job"},
-    6: {"team_writes", "workflow_rules", "bulk_import", "bulk_update"},
+    6: {"team_writes", "workflow_rules", "bulk_import", "bulk_update", "files_billing", "files_rerun",
+        "files_service_desk"},
     7: {"mirror_a_project"},
 }
 READING = {1, 2, 3, 4}
