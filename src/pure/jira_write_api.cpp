@@ -59,6 +59,18 @@ public:
 		return Send("POST", "/issue/" + Issue(issue_id) + "/worklog" + Silently(silent, "?notifyUsers=false"), body);
 	}
 
+	Request Upload(const std::string &issue_id, std::shared_ptr<const UploadBody> body) const override {
+		auto request = Send("POST", "/issue/" + Issue(issue_id) + "/attachments", "");
+		request.headers.push_back({"X-Atlassian-Token", "no-check"}); // Jira refuses files without it (J-198)
+		request.content_type = body->ContentType();
+		request.body_source_bytes = body->Size();
+		request.body_source = [body](uint64_t offset, char *data, size_t size) {
+			return body->Read(offset, data, size);
+		};
+		datazoo::http::ValidateRequest(request);
+		return request;
+	}
+
 	Request Link(const std::string &body) const override {
 		return Send("POST", "/issueLink", body);
 	}
