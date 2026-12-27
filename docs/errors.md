@@ -245,6 +245,7 @@ Errors of files ([files of issues](reference.md#files-of-issues)):
 | `no attachment ... in the issues given` | the file was deleted, or belongs to another issue: look in `attachments` |
 | `more than jira_max_attachment_bytes` | run the `SET` that the message names, or leave the file out with a `WHERE` on `size` |
 | `is not there any more`, `its list says` | the file changed or went away while the statement ran: run it again |
+| `came without its list of attachments` | the field may be hidden in that project: name the other projects you need with `project_key =` or `IN` (`<>` and `NOT IN` do not keep it from being read), or leave the issue out of the list |
 | `Jira's attachments of issue` | Jira's answer could lose a file: run it again, and report it if it stays. Attachments may be switched off on the site |
 | `attachments is not supported` | add a file with `INSERT INTO <catalog>.uploads`; delete one with `jira_request` in a catalog with `ALLOW_DELETE` |
 | `a value of DuckDB holds at most` | the file is too long to be read into DuckDB: leave it out with a `WHERE` on `size` |

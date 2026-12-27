@@ -405,7 +405,16 @@ CommitParts Site::ForCommit(ClientContext &context) const {
 	return parts;
 }
 
-Response Site::Ask(ClientContext &context, const Request &request_p) {
+Response Site::Ask(ClientContext &context, const Request &request) {
+	auto outcome = Try(context, request, nullptr);
+	if (!outcome.attempt.Answered()) {
+		NoAnswer(request, outcome);
+	}
+	return std::move(outcome.attempt.response);
+}
+
+http::Outcome Site::Try(ClientContext &context, const Request &request_p,
+                        const std::function<void(http::Policy &)> &adjust) {
 	http::RequireExternalAccess(context, CANNOT);
 	state->CheckSecret(context);
 	auto request = request_p;
@@ -422,6 +431,9 @@ Response Site::Ask(ClientContext &context, const Request &request_p) {
 
 	auto policy = RetryPolicy(limits, traffic, http::Clock::System());
 	RenewWhereItHelps(policy);
+	if (adjust) {
+		adjust(policy);
+	}
 	const auto remember = policy.observe;
 	const auto logger = context.logger;
 	const auto redactor = state->login->Texts();
@@ -441,10 +453,7 @@ Response Site::Ask(ClientContext &context, const Request &request_p) {
 		canceller.Check(); // knows why
 		throw InterruptException();
 	}
-	if (!outcome.attempt.Answered()) {
-		NoAnswer(request, outcome);
-	}
-	return std::move(outcome.attempt.response);
+	return outcome;
 }
 
 Response Site::Send(ClientContext &context, const Request &request) {

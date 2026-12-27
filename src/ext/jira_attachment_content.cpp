@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb_compat.hpp"
 
 #include <unordered_map>
@@ -31,11 +32,18 @@ namespace jira {
 
 namespace http = datazoo::http;
 
-std::vector<yyjson_val *> ReadFiles(yyjson_val *fields, const string &issue_id) {
+std::vector<yyjson_val *> ReadFiles(yyjson_val *fields, const string &issue_id, const string &issue_key,
+                                    const string &project_key, const string &way_on) {
 	const auto fail = [&](const string &what) {
 		throw IOException("Jira's attachments of issue " + issue_id + " " + what);
 	};
 	const auto list = JsonMember(fields, "attachment");
+	// missing is not empty: a field configuration may hide the field in one project
+	if (!list || yyjson_is_null(list)) {
+		throw IOException("Jira's issue " + issue_key +
+		                  " came without its list of attachments (the field may be hidden in project " + project_key +
+		                  ")" + way_on);
+	}
 	if (!yyjson_is_arr(list)) {
 		fail("came without a list, so some could be missing");
 	}
@@ -248,9 +256,15 @@ public:
 		IssueFetch fetch(fetching, std::move(names));
 		while (!fetch.IsDone()) {
 			const auto request = fetch.Next();
-			auto answer = site->Ask(context, request);
+			auto outcome = site->Try(context, request, GiveUpHeavyBlocks);
+			if (!outcome.attempt.Answered()) {
+				if (fetch.Failed(outcome)) {
+					continue; // half as many at a time
+				}
+				site->NoAnswer(request, outcome);
+			}
 			FetchedPage page;
-			if (!fetch.Accept(answer, proof, page)) {
+			if (!fetch.Accept(outcome.attempt.response, proof, page)) {
 				continue;
 			}
 			for (auto found : page.issues) {
@@ -279,7 +293,7 @@ private:
 		const auto types = Types();
 		DataChunk chunk;
 		chunk.Initialize(Allocator::Get(context), vector<LogicalType>(types.begin(), types.begin() + CONTENT));
-		for (auto value : ReadFiles(fields, issue.id)) {
+		for (auto value : ReadFiles(fields, issue.id, issue.key, project_key, "")) {
 			chunk.Reset();
 			File file;
 			file.id = JsonText(value, "id");
@@ -628,13 +642,17 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	}
 	auto options = site.ScanOptions(context);
 	options.ranges = listed->files.size();
-	options.open = [listed](size_t range) {
-		return std::unique_ptr<PageSource>(new Download(listed, listed->files[range]));
-	};
+	// every download under way holds its file, and twice while it is copied, whatever room DuckDB has: fewer of them
+	// then
 	int64_t largest = 1;
 	for (auto &file : listed->files) {
 		largest = MaxValue(largest, file.size);
 	}
+	const auto room = BufferManager::GetBufferManager(context).GetMaxMemory() / (2 * static_cast<idx_t>(largest));
+	options.streams = MaxValue<size_t>(1, MinValue<size_t>(options.streams, room));
+	options.open = [listed](size_t range) {
+		return std::unique_ptr<PageSource>(new Download(listed, listed->files[range]));
+	};
 	options.expected_page_bytes = static_cast<size_t>(largest);
 	state->pages = make_uniq<http::PagedScan>(context, std::move(options), "Jira cannot be reached");
 	return std::move(state);

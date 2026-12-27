@@ -124,6 +124,7 @@ TEST_CASE("an id in a path is data, never a path", "[site_api]") {
 		CHECK_THROWS_AS(api->Sprints(bad, 0), std::invalid_argument);
 		CHECK_THROWS_AS(api->OfIssue(bad, true, 0), std::invalid_argument);
 		CHECK_THROWS_AS(api->OfIssue(bad, false, 0), std::invalid_argument);
+		CHECK_THROWS_AS(api->AttachmentContent(bad), std::invalid_argument);
 	}
 	CHECK_THROWS_AS(api->OfIssue(std::string("1\0", 2), true, 0), std::invalid_argument);
 }
@@ -253,6 +254,4 @@ TEST_CASE("the bytes of a file come from the site itself", "[site_api]") {
 	CHECK(request.target == "/rest/api/3/attachment/content/10001?redirect=false");
 	CHECK(request.repeat == Repeat::SAFE);
 	ValidateRequest(request);
-	// an id from an answer never becomes a path of its own
-	CHECK_THROWS(Api()->AttachmentContent("1/../2?x"));
 }
