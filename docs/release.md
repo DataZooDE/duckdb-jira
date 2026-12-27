@@ -6,9 +6,8 @@ The first release reads, writes and keeps copies. A release is a tag `vYYYY.MM.D
 
 - [ ] The repository `DataZooDE/duckdb-jira` is public, with `main` pushed.
 - [ ] Repository variables: `DEPLOY_S3_BUCKET` (the bucket behind get.erpl.io) and `DEPLOY_ROLE_ARN` (the AWS role the
-      deploy assumes through OIDC). Both are those of the sibling extensions, whose workflows name the role. The role's
-      trust policy must accept this repository: check it before the tag, a refusal shows only in the deploy job. No
-      repository secret is needed.
+      deploy assumes through OIDC), the same as in the sibling extensions. The role accepts every repository of the
+      organisation. No repository secret is needed.
 - [ ] Only maintainers can push tags `v*`: a tag publishes.
 
 ## The version
@@ -73,48 +72,23 @@ Both versions must be the tag without its `v`. Then run the README's first queri
 
 ## The README
 
-Change it only when the thing it says is true: after "Check the published files", and again after the descriptor is
-merged. `make test_readme` accepts the `INSTALL` blocks: they are marked as not run.
+The pages install from get.erpl.io. In the tests `LOAD jira;` loads the build under test, and the `INSTALL` blocks are
+marked as not run. After the community pull request is merged, and `INSTALL jira FROM community` works:
 
-- [ ] "Install": replace the paragraph that begins "The extension is not in an extension repository yet" with the text
-      below, and keep what follows it (the build) under its heading "Build it yourself".
-- [ ] "Quick start": replace the first sentence (it begins "The extension is not in an extension repository
-      yet, so first build it") with the `INSTALL` block that applies, followed by "The `LOAD` line below is for your own
-      build; after `INSTALL` write `LOAD jira;`." Keep the block with the `LOAD` of the build: the tests run it. Say that
-      `-unsigned` is needed for get.erpl.io or a build only.
-- [ ] "What it does not do yet": remove "No ready-made download".
-- [ ] `plugins/jira/skills/jira-connect/SKILL.md`, step 1, says that the extension is built from source: name the
-      installed extension there too.
-- [ ] The guides in `docs/` say "You need a build of the extension" above their first block: name the installed extension
-      there too.
-- [ ] Badges: add the community extension and release badges once their targets exist.
-
-Until the community pull request is merged, leave out the first block and its sentence.
+- [ ] README, "Quick start" and "Install": put this first, and keep get.erpl.io as the place where a release is first:
 
 ````markdown
-The extension is in DuckDB's community repository, for DuckDB 2.0.1 and 1.5.6:
-
 <!-- not run: installs from a repository -->
 ```sql
 INSTALL jira FROM community;
 LOAD jira;
 ```
-
-A release is there first at get.erpl.io, for Linux (x86-64 and ARM), macOS on ARM and Windows on x86-64. These files are
-not signed, so start DuckDB with `duckdb -unsigned`, which turns off the signature check for every extension that the
-process loads:
-
-<!-- not run: installs from a repository -->
-```sql
-INSTALL jira FROM 'https://get.erpl.io';
-LOAD jira;
-```
-
-### Build it yourself
-
-It needs a C++ toolchain, CMake, Ninja and [vcpkg](https://github.com/microsoft/vcpkg) for OpenSSL and zlib. The build is
-for DuckDB 2.0.1; the code is also tested with DuckDB 1.5.6 (`scripts/test_on_1.5.6.sh`).
 ````
+
+- [ ] Say that `-unsigned` is needed for get.erpl.io or a build only, and remove "No signed files" from "What it does not
+      do yet".
+- [ ] `plugins/jira/skills/jira-connect/SKILL.md`, step 1, and `jira-mirror/SKILL.md`: the same.
+- [ ] Badges: the community extension.
 
 ## What stays unverified
 

@@ -21,30 +21,46 @@ Run the steps in this order: a step uses the tables of the steps before it.
 
 ## Run it
 
-You need this repository with the extension built (see the README at its root), a DuckDB CLI of the same version,
-`curl`, and for the mock `python3` and [uv](https://docs.astral.sh/uv/).
+You need a clone of this repository (no build, no submodules), a DuckDB CLI 2.0.1 or 1.5.6, `curl`, and for the mock
+`python3` and [uv](https://docs.astral.sh/uv/). Install the extension once, then run the steps:
 
 ```bash
+duckdb -unsigned -c "INSTALL jira FROM 'https://get.erpl.io'"
 export DUCKDB=/path/to/duckdb          # if "duckdb" on the PATH is another version
 examples/support-to-development/run.sh          # all steps, against the mock
 examples/support-to-development/run.sh 03 04    # single steps; they read support.duckdb
 ```
 
-`JIRA_EXTENSION` names the extension file, if it is not in `build/release`. The results below are from the mock with
+`run.sh` starts DuckDB with `-unsigned`, as the extension's files are not signed. It takes the extension from
+`build/release` if you built one, else the installed one; `JIRA_EXTENSION` names another file. The results below are from the mock with
 "now" fixed at 30 June 2026 (`AS_OF`).
 
 ### Against your own site
 
 ```bash
 export JIRA_SITE=yourname JIRA_EMAIL=you@example.com
-read -rs JIRA_TOKEN && export JIRA_TOKEN      # the token stays out of your shell history
+read -rs JIRA_TOKEN && export JIRA_TOKEN
+```
+
+Paste the token and press Enter; nothing is shown, and it stays out of your shell history. Then:
+
+```bash
 examples/support-to-development/run.sh
 ```
 
-Set these first, in `settings.sql`:
+Before you start `run.sh`, set these in `settings.sql`:
 
 - the two project keys, and the column of `j.issues` that names the customer. The example reads a text field called
-  "Customer"; `SELECT * FROM jira_describe('j', 'issues') WHERE custom` lists what your site has.
+  "Customer". With the three variables above set, this lists what your site has:
+
+  ```bash
+  cd examples/support-to-development
+  duckdb -unsigned -c "LOAD jira" -c ".read settings.sql" -c ".read 00_connect.sql" \
+    -c "SELECT column_name, duckdb_type FROM jira_describe('j', 'issues') WHERE custom"
+  ```
+
+  If the type is a `STRUCT` (a select list), write `(COLUMNS(...)).name AS customer` in `01_copy.sql`. The error
+  `resulted in an empty set of columns` means that no column has the name you set.
 - the names of your bug issue types, link types, priorities and resolutions. Jira translates these names into the
   language of the account that logs in. Statuses need no setting: the queries use their category (`new`,
   `indeterminate`, `done`).
@@ -184,7 +200,8 @@ about it Highest, development rates the bug Medium. The vibration (DEV-5) is rat
 
 ## 04: what if a release is late
 
-The step takes the oldest release that is not released; `LATE_RELEASE=4.3 run.sh 04` asks about another.
+The step takes the oldest release that is not released; `LATE_RELEASE=4.3 examples/support-to-development/run.sh 04`
+asks about another. Step 06 reads its result, so run 04 again without it before you go on.
 
 ```text
 ┌─────────┬──────────────┬────────────────────┐

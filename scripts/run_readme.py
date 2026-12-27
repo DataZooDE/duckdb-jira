@@ -24,8 +24,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-#: as the page writes it for a reader who built the extension
-LOAD = "LOAD 'build/release/extension/jira/jira.duckdb_extension';"
+#: as the page writes it for a reader who installed the extension
+LOAD = "LOAD jira;"
 ERROR = re.compile(r"^[A-Z][A-Za-z ]* Error: ")
 
 
@@ -53,8 +53,8 @@ def parse(text: str) -> tuple[list[dict], list[dict]]:
                 last = examples[-1] if examples else None
                 if last and last["shown"] is None and not "".join(lines[last["end"] + 1:i]).strip():
                     last["shown"] = body
-            elif language != "bash":
-                raise Failure(f"line {at}: a fence of another kind than sql, text or bash: {line}")
+            elif language not in ("bash", "powershell"):
+                raise Failure(f"line {at}: a fence of another kind than sql, text, bash or powershell: {line}")
             i, mark = end, None
         elif line.startswith("|") and mark:
             rows = []

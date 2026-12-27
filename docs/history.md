@@ -6,12 +6,12 @@ What happened to an issue: its changes, the time it spent in each status, what w
 The columns of these tables are on the [tables](tables.md) page.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
-the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+the projects `DEV` and `SUP`. You need the [extension installed](../README.md#install) and your API token in the
 environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 ```
@@ -41,7 +41,6 @@ ORDER BY created, id::BIGINT;
 ├──────────┼───────────┼─────────────┼────────────────────────────┤
 │ status   │ To Do     │ In Progress │ 2026-01-05 09:30:17.345+00 │
 └──────────┴───────────┴─────────────┴────────────────────────────┘
-
 ```
 
 The category of the status that a change led to comes from `statuses`, joined by the id. That is also right for a status
@@ -59,7 +58,6 @@ WHERE c.issue_key = 'DEV-1' AND c.field_id = 'status';
 ├───────────┼─────────────┼───────────────┤
 │ To Do     │ In Progress │ indeterminate │
 └───────────┴─────────────┴───────────────┘
-
 ```
 
 ### Time in status
@@ -103,7 +101,6 @@ SELECT status, since, until FROM stays WHERE issue_key = 'DEV-1' ORDER BY since,
 │ To Do       │ 2026-01-05 07:30:12.345+00 │ 2026-01-05 09:30:17.345+00 │
 │ In Progress │ 2026-01-05 09:30:17.345+00 │ NULL                       │
 └─────────────┴────────────────────────────┴────────────────────────────┘
-
 ```
 
 For the time spent per status, count an open stay up to now:

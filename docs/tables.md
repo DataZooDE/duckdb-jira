@@ -5,12 +5,12 @@
 The tables of an attached site, the columns of `issues`, and their types.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
-the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+the projects `DEV` and `SUP`. You need the [extension installed](../README.md#install) and your API token in the
 environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 ```
@@ -52,7 +52,8 @@ A user (`lead`, `author`, `update_author`) is `STRUCT(id, name)`; `id` is the ac
   give all statuses that project `X` uses.
 - **Join statuses by `id`, not by name.** The same name can occur with several ids, as when team-managed projects make
   their own "To Do". `GROUP BY name` adds them up, which is often wanted; `GROUP BY id` does not.
-- `statuses.category` is Jira's key, as `status.category` of an issue: `new`, `indeterminate`, `done` or `undefined`.
+- `statuses.category` is Jira's key, as `status.category` of an issue: `new`, `indeterminate`, `done`, or
+  `undefined` for a status without a category.
   The words on Jira's screen are refused.
 - With `PROJECTS`, `statuses` shows the statuses of these projects and all shared ones. Jira does not say there which
   projects use a shared status, so some can belong to workflows outside. A status of a team-managed project outside is

@@ -6,12 +6,12 @@
 or links. Run it every night, and your reports read the copy instead of waiting for Jira. It only reads from Jira.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
-the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+the projects `DEV` and `SUP`. You need the [extension installed](../README.md#install) and your API token in the
 environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 ATTACH 'jira.duckdb' AS lake;
@@ -79,16 +79,18 @@ SELECT target, mode, committed, error FROM lake._jira.sync_runs ORDER BY started
 
 ## The nightly script
 
-Each table has its own call. Save this as `nightly.sql`:
+The script logs in as a [service account](connect.md#service-accounts). A mirror belongs to one user, the one whose login
+made it, so the script has a database of its own, `nightly.duckdb`, and not the copy made above. Each table has its own
+call. Save this as `nightly.sql`:
 
 <!-- nightly -->
 <!-- not run: a file of its own, in a session of its own; the tests run it twice -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET robot (TYPE jira, PROVIDER service_account, SITE 'acme.atlassian.net',
   API_TOKEN getenv('JIRA_SERVICE_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, SECRET robot, PROJECTS ['DEV', 'SUP']);
-ATTACH 'jira.duckdb' AS lake;
+ATTACH 'nightly.duckdb' AS lake;
 CALL jira_sync('j', 'issues', target := 'lake.main.issues');
 CALL jira_sync('j', 'comments', target := 'lake.main.comments');
 CALL jira_sync('j', 'worklogs', target := 'lake.main.worklogs');
@@ -96,7 +98,7 @@ CALL jira_sync('j', 'changelog', target := 'lake.main.changelog');
 CALL jira_sync('j', 'links', target := 'lake.main.links');
 ```
 
-and run it from cron, with the token of a [service account](connect.md#service-accounts) in `JIRA_SERVICE_TOKEN`:
+and run it from cron, with the token of the service account in `JIRA_SERVICE_TOKEN`:
 
 ```bash
 duckdb -unsigned -bail < nightly.sql
@@ -105,9 +107,14 @@ duckdb -unsigned -bail < nightly.sql
 With `-bail` the first failure stops the script and the exit code is not zero. The tables after it keep what they had, so
 they can be older than the ones before it.
 
-A mirror belongs to one user: the one whose login made it. A run with another login, also a service account after your
-own token, is refused: `... mirrors <then>, not <now>; use another target, or full := true to load it anew`. So make the
-first copy with the login that will keep it.
+- Install the extension once as the user that cron runs as: `INSTALL jira FROM 'https://get.erpl.io';`.
+- Cron does not know the variables of your shell. Let the job read the token from a file that only this user can read.
+- Cron starts in the home directory: change to the folder of the database first, or write its whole path in the script.
+- The logins of service accounts are not yet tried on a real site. With your own API token, use the secret of the
+  [quick start](../README.md#quick-start) in the script.
+
+A run with another login than the one that made the mirror is refused:
+`... mirrors <then>, not <now>; use another target, or full := true to load it anew`.
 
 ## Comments, worklogs, history and links
 
@@ -137,7 +144,8 @@ If your user may not see some comments of an issue, the table `comments` is an [
 and so is its copy. Leave that issue out: `query := 'project = SUP AND key != SUP-7'`.
 
 The other tables (`projects`, `users`, `statuses`, `sprints`, ...) are short and read whole. Copy them with one line:
-`CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints`.
+`CREATE OR REPLACE TABLE lake.main.sprints AS FROM j.sprints`. `attachments` cannot be mirrored: the same line works for
+it, but it reads every issue each time, and it copies the list of files, not their bytes.
 
 ## What you can choose
 

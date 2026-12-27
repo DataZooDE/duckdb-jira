@@ -13,7 +13,7 @@ RUNNER = Path(__file__).resolve().parent / "run_readme.py"
 
 SETUP = """<!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET j (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV']);
 ```

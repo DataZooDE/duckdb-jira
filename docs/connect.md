@@ -5,12 +5,12 @@
 The ways to log in, their secrets, `ATTACH` and its options, and the network.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
-the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+the projects `DEV` and `SUP`. You need the [extension installed](../README.md#install) and your API token in the
 environment variable `JIRA_TOKEN` ([how to make one](#the-api-token)). The session starts with:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 ```
@@ -42,7 +42,7 @@ The login is the e-mail address of your Atlassian account and an API token. To m
 3. Name it, choose an expiry date and copy it. Atlassian shows it only once.
 
 Do not type the token into the CLI: the CLI saves its history. Set the environment variable `JIRA_TOKEN` before you start
-DuckDB and read it with `getenv`, a function of the CLI. In Python, pass it as a parameter, so that it
+DuckDB, in a way that [leaves it in no history](../README.md#quick-start), and read it with `getenv`, a function of the CLI. In Python, pass it as a parameter, so that it
 is not in the text of the statement:
 
 ```text
@@ -126,7 +126,10 @@ SELECT key FROM mine.issues WHERE key = 'DEV-1';
 └───────┘
 ```
 
-`ATTACH` and queries before the first `jira_login` are an error that names the call.
+Before the first `jira_login`, `ATTACH` fails and tells you to run it.
+
+A `PERSISTENT` secret is there in every later session. If there is a second secret for the site, such as the `acme` that the
+guides make, name one in each `ATTACH`: `(TYPE jira, SECRET acme)`. `DROP PERSISTENT SECRET me` removes the stored one.
 
 | Option of the secret | Default | Meaning |
 |---|---|---|
@@ -152,9 +155,9 @@ If DuckDB runs on another computer than your browser, take two steps in the same
 CALL jira_login('me', open_browser := false);
 ```
 
-Open the address of the column `url` in any browser and sign in. A terminal also shows it in one piece; the table of the
-CLI cuts a long address, so type `.mode line` first where it was not printed (`.mode duckbox` switches back). The browser then goes to `http://localhost:65000/...`,
-which does not load there. Copy that whole address from the address bar and give it back within `jira_login_timeout`:
+Open the address in any browser and sign in. In a terminal it is printed above the result. If it is not, type `.mode line`
+and run the call again, because the table of the CLI cuts long values (`.mode duckbox` switches back). The browser then
+goes to `http://localhost:65000/...`, which does not load there. Copy that whole address from the address bar and give it back within `jira_login_timeout`:
 
 <!-- not run: needs the address that your browser ended on -->
 ```sql

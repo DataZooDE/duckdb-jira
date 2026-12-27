@@ -6,17 +6,26 @@ The errors you are likely to meet, with their full text. Conditions on lists and
 [tables](tables.md#lists-and-structs) page.
 
 The examples run top to bottom as one session and are tested against a mock Jira. The data is invented: a pump maker with
-the projects `DEV` and `SUP`. You need a [build of the extension](../README.md#install) and your API token in the
+the projects `DEV` and `SUP`. You need the [extension installed](../README.md#install) and your API token in the
 environment variable `JIRA_TOKEN` ([connect](connect.md)). The session starts with:
 
 <!-- runs -->
 ```sql
-LOAD 'build/release/extension/jira/jira.duckdb_extension';
+LOAD jira;
 CREATE SECRET acme (TYPE jira, SITE 'acme.atlassian.net', EMAIL 'you@example.com', API_TOKEN getenv('JIRA_TOKEN'));
 ATTACH 'acme.atlassian.net' AS j (TYPE jira, PROJECTS ['DEV', 'SUP']);
 ```
 
 ## By error
+
+At the first `ATTACH`:
+
+| Message | What to do |
+|---|---|
+| `no Jira secret for <site>. Create one: CREATE SECRET (...)` | make the secret; without `PERSISTENT` it ends with DuckDB |
+| `several Jira secrets for <site>: acme, me. Name one: ATTACH ...` | add `SECRET acme` to the `ATTACH`, as the message shows |
+| `'<site>' is not the site of secret 'acme'` | correct the address, or name the right secret |
+| `project 'DEV' does not exist, or secret 'acme' may not see it` | choose from the projects that the message lists |
 
 A wrong token:
 
